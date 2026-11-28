@@ -192,7 +192,16 @@ jobs:
       - name: Run the browser tests
         env:
           DERBYNET_SCREENSHOT_DIR: ${{ runner.temp }}/screenshots
-        run: uv run pytest -v -rs -n auto -m browser ui
+        run: uv run pytest -v -rs -n auto -m browser ui --junit-xml="$RUNNER_TEMP/junit.xml"
+
+      # Each test's outcome, which a dev image run is diffed against (#549).
+      - name: Upload the per-test outcomes
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-ui-${{ matrix.database }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: warn
 
       - name: Upload the screenshots
         if: always()
@@ -238,13 +247,49 @@ jobs:
       # One pytest-xdist worker per core of the runner.
       - name: Test
         if: ${{ !matrix.endpoints }}
-        run: uv run pytest -v -rs -n auto
+        run: uv run pytest -v -rs -n auto --junit-xml="$RUNNER_TEMP/junit.xml"
+
+      # Each test's outcome, which a dev image run is diffed against (#549).
+      - name: Upload the per-test outcomes
+        if: ${{ always() && !matrix.endpoints }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-pytest-${{ matrix.database }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: warn
 
       - name: Test the legacy API with the test endpoints on
         if: ${{ matrix.endpoints }}
         env:
           DERBYNET_ENABLE_TEST_ENDPOINTS: '1'
         run: uv run pytest -v -rs -n auto legacy_api
+
+  # The dev image and its wrapper (#549, D146): builds the image from
+  # server/docker/dev/ through server/tools/dev.sh and runs ruff, plan/tests
+  # and the browser harness tests in it, so a change to uv.lock or the image
+  # that breaks the wrapper fails here.
+  dev-image:
+    name: dev image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DERBYNET_TEST_PREFIX: ci
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # plan/tests read origin/master, as in plan-checks.yml.
+          fetch-depth: 0
+
+      - name: Build the image and lint through the wrapper
+        run: tools/dev.sh sh -c 'uv sync --locked && uv run ruff check && uv run ruff format --check'
+
+      # From the checkout's root, as plan-checks.yml runs them.
+      - name: Test the plan tools through the wrapper
+        working-directory: .
+        run: server/tools/dev.sh python3 -I -m unittest discover -s plan/tests
+
+      - name: Run the browser harness tests through the wrapper
+        run: tools/dev.sh uv run pytest -v -rs -n auto -m browser ui/tests/browser/test_harness.py
 
   # The shell suites of testing/ against a running Django server.  The groups
   # keep testing/exercise-one-database.sh order within each group.  Every step

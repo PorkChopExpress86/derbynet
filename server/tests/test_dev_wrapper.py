@@ -1,0 +1,595 @@
+"""`server/tools/dev.sh` (#549, D146) runs a command in the dev image with
+the checkout at its host path. A stand-in `docker` records each call, so
+these tests read what the wrapper asks Docker for: the names it gives its
+network, containers and volumes (D115), the Postgres sibling `--pg` starts,
+the mounts of `--lock`, `--gh` and a worktree's `.git`, and what it removes
+when it exits, after a signal too."""
+
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "server" / "tools" / "dev.sh"
+CONTEXT = ROOT / "server" / "docker" / "dev"
+WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
+
+# Records each call's arguments, each on its own line, then a `--` line.
+# An image exists only when STUB_IMAGE_EXISTS is set, and a build fails
+# when STUB_BUILD_FAILS is; the foreground `run` saves its environment in
+# run-env and
+# waits up to STUB_RUN_SLEEP seconds and exits STUB_STATUS, or 137 as soon
+# as an `rm` has run, as `docker rm -f` ends a real run; `exec` (pg_isready)
+# fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
+# seconds after recording itself.
+DOCKER = """#! /bin/bash
+{ printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
+case "$1" in
+  image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
+  build) [ -z "$STUB_BUILD_FAILS" ]; exit ;;
+  run)
+    [ "$2" = -d ] && exit 0
+    env > "$(dirname "$0")/run-env"
+    for _ in $(seq $((${STUB_RUN_SLEEP:-0} * 10))); do
+      [ -e "$(dirname "$0")/removed" ] && exit 137
+      sleep 0.1
+    done
+    exit "${STUB_STATUS:-0}" ;;
+  exec)
+    n=$(cat "$(dirname "$0")/pg-tries" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$(dirname "$0")/pg-tries"
+    [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
+  rm)
+    sleep "${STUB_RM_SLEEP:-0}"
+    echo rm-done >> "$(dirname "$0")/calls"
+    touch "$(dirname "$0")/removed" ;;
+esac
+exit 0
+"""
+
+# Logged in as `octo` with token `gho_stub`, unless STUB_GH_LOGGED_OUT.
+GH = """#! /bin/bash
+echo "gh $*" >> "$(dirname "$0")/calls"
+[ -z "$STUB_GH_LOGGED_OUT" ] || exit 1
+case "$1 $2" in
+  "auth token") echo gho_stub ;;
+  "auth status") echo octo ;;
+esac
+"""
+
+
+def checkout(tmp_path, playwright="1.64.0"):
+    """A git checkout holding the wrapper, the image's files and a uv.lock
+    pinning `playwright`, and a linked worktree of it."""
+    clone = tmp_path / "clone"
+    (clone / "server" / "tools").mkdir(parents=True)
+    (clone / "server" / "docker" / "dev").mkdir(parents=True)
+    (clone / "server" / "tools" / "dev.sh").write_text(SCRIPT.read_text())
+    for name in ("Dockerfile", "entrypoint.sh"):
+        (clone / "server" / "docker" / "dev" / name).write_text(
+            (CONTEXT / name).read_text()
+        )
+    (clone / "server" / "uv.lock").write_text(
+        f'[[package]]\nname = "pillow"\nversion = "9.9.9"\n\n'
+        f'[[package]]\nname = "playwright"\nversion = "{playwright}"\n'
+    )
+    env = {**os.environ, "HOME": str(tmp_path)}
+    for argv in (
+        ["init", "-q", "-b", "main"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"],
+        ["worktree", "add", "-q", str(tmp_path / "wt")],
+    ):
+        subprocess.run(
+            ["git", "-C", str(clone), *argv], check=True, capture_output=True, env=env
+        )
+    return clone.resolve(), (tmp_path / "wt").resolve()
+
+
+def stubs(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, text in (("docker", DOCKER), ("gh", GH)):
+        if (bin_dir / name).exists():
+            continue
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    return bin_dir
+
+
+def environment(tmp_path, env):
+    bin_dir = stubs(tmp_path)
+    runtime = tmp_path / "run"
+    runtime.mkdir(exist_ok=True)
+    return {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "DERBYNET_TEST_PREFIX": "r1",
+        **env,
+    }
+
+
+def calls_of(tmp_path):
+    """Each docker call as its argument list; each gh call as a string."""
+    path = tmp_path / "bin" / "calls"
+    found, current = [], []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        if line == "--":
+            found.append(current)
+            current = []
+        elif line.startswith("gh ") or line == "rm-done":
+            found.append(line)
+        else:
+            current.append(line)
+    return found
+
+
+def dev(tmp_path, *args, cwd, env=None):
+    """dev.sh from `cwd` with the stand-ins first on PATH: its result and
+    the calls it made."""
+    here = Path(cwd).resolve()
+    (script,) = [
+        p / "server" / "tools" / "dev.sh"
+        for p in (here, *here.parents)
+        if (p / "server" / "tools" / "dev.sh").exists()
+    ][:1]
+    result = subprocess.run(
+        ["bash", str(script), *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, env or {}),
+    )
+    return result, calls_of(tmp_path)
+
+
+def the_run(calls):
+    """The foreground `docker run` of the command."""
+    (run,) = [c for c in calls if c[:2] == ["run", "--rm"]]
+    return run
+
+
+def options(run, flag):
+    return [run[i + 1] for i, arg in enumerate(run[:-1]) if arg == flag]
+
+
+def test_the_command_runs_as_the_host_ids_in_the_folder_with_prefixed_names(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "uv", "run", "pytest", "-x", cwd=clone / "server", env={}
+    )
+
+    assert result.returncode == 0, result.stderr
+    run = the_run(calls)
+    pid = re.fullmatch(r"r1-dev-(\d+)", options(run, "--name")[0]).group(1)
+    assert options(run, "--network") == [f"r1-dev-{pid}"]
+    assert ["network", "create", f"r1-dev-{pid}"] in calls
+    assert run[-4:] == ["uv", "run", "pytest", "-x"]
+    assert options(run, "-w") == [str(clone / "server")]
+    env = options(run, "-e")
+    assert f"DEV_UID={os.getuid()}" in env and f"DEV_GID={os.getgid()}" in env
+    assert "DERBYNET_TEST_PREFIX=r1" in env
+    # tini reaps the zombies of xdist and Chromium; Chromium needs more
+    # /dev/shm than docker's 64 MB.
+    assert "--init" in run and "--shm-size=2g" in run
+    assert sorted(options(run, "-v")) == sorted(
+        [f"{clone}:{clone}", "r1-dev-venv:/venv", "r1-dev-cache:/home/dev/.cache"]
+    )
+    # Every volume is named with the prefix, or the run passes --rm (D115).
+    for call in calls:
+        if isinstance(call, list) and call[0] == "run":
+            assert "--rm" in call
+
+
+def test_no_option_starts_postgres_or_calls_gh(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "true", cwd=clone)
+
+    assert not any(isinstance(c, str) and c.startswith("gh ") for c in calls)
+    assert [c for c in calls if c[:2] == ["run", "-d"]] == []
+    assert not any("DATABASE_URL" in e for e in options(the_run(calls), "-e"))
+
+
+def test_it_exits_with_the_command_status_and_removes_what_it_made(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--pg", "false", cwd=clone, env={"STUB_STATUS": "3"})
+
+    assert result.returncode == 3
+    name = options(the_run(calls), "--name")[0]
+    pid = name.rsplit("-", 1)[1]
+    assert ["rm", "-f", "-v", name, f"r1-dev-pg-{pid}"] in calls
+    assert ["network", "rm", name] in calls
+
+
+def server_yml_postgres():
+    """The pytest job's Postgres image, password and database."""
+    job = WORKFLOW.read_text().split("\n  pytest:\n", 1)[1].split("\n  shell:\n")[0]
+    image = re.search(r"image: .*&& '([^']+)'", job).group(1)
+    password = re.search(r"POSTGRES_PASSWORD: (\S+)", job).group(1)
+    database = re.search(r"POSTGRES_DB: (\S+)", job).group(1)
+    url = re.search(r"DATABASE_URL: .*'(postgres://[^']+)'", job).group(1)
+    return image, password, database, url
+
+
+def test_pg_starts_the_pytest_job_s_postgres_on_the_run_s_network(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--pg", "true", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    image, password, database, url = server_yml_postgres()
+    (pg,) = [c for c in calls if c[:2] == ["run", "-d"]]
+    name = options(pg, "--name")[0]
+    assert "--rm" in pg and pg[-1] == image
+    assert options(pg, "--network") == options(the_run(calls), "--network")
+    assert sorted(options(pg, "-e")) == sorted(
+        [f"POSTGRES_PASSWORD={password}", f"POSTGRES_DB={database}"]
+    )
+    assert any(c[:2] == ["exec", name] and "pg_isready" in c for c in calls)
+    # CI's URL with the sibling's name for localhost.
+    assert f"DATABASE_URL={url.replace('localhost', name)}" in options(
+        the_run(calls), "-e"
+    )
+
+
+@pytest.mark.parametrize("write", [False, True], ids=["read-only", "git-write"])
+def test_a_worktree_mounts_the_main_git_at_its_path(tmp_path, write):
+    clone, worktree = checkout(tmp_path)
+    args = ["--git-write"] if write else []
+    result, calls = dev(tmp_path, *args, "git", "status", cwd=worktree / "server")
+
+    assert result.returncode == 0, result.stderr
+    mode = "" if write else ":ro"
+    assert sorted(options(the_run(calls), "-v")) == sorted(
+        [
+            f"{worktree}:{worktree}",
+            f"{clone}/.git:{clone}/.git{mode}",
+            "r1-dev-venv:/venv",
+            "r1-dev-cache:/home/dev/.cache",
+        ]
+    )
+
+
+def test_a_folder_outside_the_checkout_is_refused(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result = subprocess.run(
+        ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+
+    assert result.returncode == 2
+    assert f"inside the checkout {clone}" in result.stderr
+    assert calls_of(tmp_path) == []
+
+
+def test_the_image_is_built_with_the_locked_playwright_and_tagged_by_it(tmp_path):
+    clone, _ = checkout(tmp_path / "a", playwright="1.64.0")
+    _, calls = dev(tmp_path / "a", "true", cwd=clone)
+    (build,) = [c for c in calls if c[0] == "build"]
+    assert "PLAYWRIGHT_VERSION=1.64.0" in build
+    tag = options(build, "-t")[0]
+    assert tag.startswith("r1-dev:") and tag in the_run(calls)
+
+    other, _ = checkout(tmp_path / "b", playwright="1.65.0")
+    _, calls = dev(tmp_path / "b", "true", cwd=other)
+    (build,) = [c for c in calls if c[0] == "build"]
+    assert "PLAYWRIGHT_VERSION=1.65.0" in build
+    assert options(build, "-t")[0] != tag
+
+
+def test_a_changed_dockerfile_or_entrypoint_takes_a_new_tag(tmp_path):
+    clone, _ = checkout(tmp_path)
+    tags = []
+    for name in (None, "Dockerfile", "entrypoint.sh"):
+        if name:
+            path = clone / "server" / "docker" / "dev" / name
+            path.write_text(path.read_text() + "# changed\n")
+        (tmp_path / "bin" / "calls").unlink(missing_ok=True)
+        _, calls = dev(tmp_path, "true", cwd=clone)
+        (build,) = [c for c in calls if c[0] == "build"]
+        tags.append(options(build, "-t")[0])
+
+    assert len(set(tags)) == 3, tags
+
+
+def test_an_image_already_built_is_not_built_again(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "true", cwd=clone, env={"STUB_IMAGE_EXISTS": "1"})
+
+    assert [c for c in calls if c[0] == "build"] == []
+
+
+def test_lock_mounts_the_lock_folder_at_its_host_path(tmp_path):
+    clone, _ = checkout(tmp_path)
+    lock = tmp_path / "locks" / "load.lock"
+    env = {"DERBYNET_LOAD_LOCK": str(lock), "DERBYNET_BROWSER_FONT": "X"}
+    _, without = dev(tmp_path, "true", cwd=clone, env=env)
+    (tmp_path / "bin" / "calls").unlink()
+    _, calls = dev(tmp_path, "--lock", "true", cwd=clone, env=env)
+
+    # Without --lock the host's path is not passed on; other variables are.
+    assert not any("DERBYNET_LOAD_LOCK" in e for e in options(the_run(without), "-e"))
+    assert "DERBYNET_BROWSER_FONT" in options(the_run(without), "-e")
+    folder = lock.parent.resolve()
+    assert f"{folder}:{folder}" in options(the_run(calls), "-v")
+    assert f"DERBYNET_LOAD_LOCK={folder}/load.lock" in options(the_run(calls), "-e")
+
+
+def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
+    clone, _ = checkout(tmp_path)
+    seen = tmp_path / "seen"
+    # The stand-in's run copies the folder it is given, before the exit.
+    copy = (
+        'for a in "$@"; do case "$a" in *:/run/dev-gh:ro) '
+        f'cp -r "${{a%%:*}}" {seen};; esac; done'
+    )
+    stubs(tmp_path)
+    (tmp_path / "bin" / "docker").write_text(
+        DOCKER.replace("for _ in $(seq", f"{copy}\n    for _ in $(seq")
+    )
+    result, calls = dev(tmp_path, "--gh", "true", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    run = the_run(calls)
+    (mount,) = [v for v in options(run, "-v") if v.endswith(":/run/dev-gh:ro")]
+    folder = Path(mount.split(":")[0])
+    assert folder.parent == tmp_path / "run"
+    assert "GH_CONFIG_DIR=/run/dev-gh" in options(run, "-e")
+    assert not any("gho_stub" in arg for arg in run)
+    assert "gh auth token --hostname github.com" in calls
+    assert "gho_stub" not in (tmp_path / "bin" / "run-env").read_text()
+    hosts = (seen / "hosts.yml").read_text()
+    assert "user: octo" in hosts and "oauth_token: gho_stub" in hosts
+    assert not folder.exists()
+
+
+def test_gh_with_no_host_login_stops_and_leaves_no_folder(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "--gh", "true", cwd=clone, env={"STUB_GH_LOGGED_OUT": "1"}
+    )
+
+    assert result.returncode == 2
+    assert "not logged in" in result.stderr
+    assert list((tmp_path / "run").iterdir()) == []
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+def wait_for(predicate, what):
+    for _ in range(200):
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def start(tmp_path, clone, env):
+    return subprocess.Popen(
+        ["bash", str(clone / "server" / "tools" / "dev.sh"), "--pg", "sleep", "30"],
+        cwd=clone,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment(tmp_path, env),
+    )
+
+
+def running(tmp_path):
+    return any(c[:2] == ["run", "--rm"] for c in calls_of(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "sig, code", [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)]
+)
+def test_a_signal_removes_the_containers_and_network(tmp_path, sig, code):
+    clone, _ = checkout(tmp_path)
+    proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30"})
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.send_signal(sig)
+
+    assert proc.wait(timeout=30) == code
+    calls = calls_of(tmp_path)
+    name = options(the_run(calls), "--name")[0]
+    assert ["rm", "-f", "-v", name, name.replace("-dev-", "-dev-pg-")] in calls
+    assert ["network", "rm", name] in calls
+
+
+def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path):
+    clone, _ = checkout(tmp_path)
+    proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30", "STUB_RM_SLEEP": "1"})
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.send_signal(signal.SIGTERM)
+    wait_for(
+        lambda: any(c[0] == "rm" for c in calls_of(tmp_path) if isinstance(c, list)),
+        "the cleanup's rm",
+    )
+    proc.send_signal(signal.SIGTERM)
+
+    assert proc.wait(timeout=30) == 143
+    calls = calls_of(tmp_path)
+    assert "rm-done" in calls
+    assert ["network", "rm", options(the_run(calls), "--name")[0]] in calls
+
+
+def test_after_a_sigkill_the_next_run_takes_names_of_its_own(tmp_path):
+    clone, _ = checkout(tmp_path)
+    proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30"})
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.kill()
+    proc.wait(timeout=30)
+    killed = options(the_run(calls_of(tmp_path)), "--name")[0]
+    (tmp_path / "bin" / "calls").unlink()
+
+    result, calls = dev(tmp_path, "--pg", "true", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    name = options(the_run(calls), "--name")[0]
+    assert name != killed
+    assert ["network", "create", name] in calls
+
+
+def test_the_command_reads_the_wrapper_s_stdin(tmp_path):
+    clone, _ = checkout(tmp_path)
+    stubs(tmp_path)
+    (tmp_path / "bin" / "docker").write_text(
+        DOCKER.replace(
+            "for _ in $(seq", 'cat > "$(dirname "$0")/stdin"\n    for _ in $(seq'
+        )
+    )
+    result = subprocess.run(
+        ["bash", str(clone / "server" / "tools" / "dev.sh"), "cat"],
+        cwd=clone,
+        input="from the host\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "bin" / "stdin").read_text() == "from the host\n"
+
+
+def test_pg_waits_until_postgres_answers_on_tcp(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--pg", "true", cwd=clone, env={"STUB_PG_FAILS": "2"})
+
+    assert result.returncode == 0, result.stderr
+    assert len([c for c in calls if c[0] == "exec"]) == 4
+    assert all("-h" in c and "127.0.0.1" in c for c in calls if c[0] == "exec")
+
+
+def test_pg_that_never_answers_stops_before_the_command(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--pg",
+        "true",
+        cwd=clone,
+        env={"STUB_PG_FAILS": "99", "DERBYNET_PG_WAIT": "2"},
+    )
+
+    assert result.returncode == 2
+    assert "was not ready after 2 s" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+    pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
+    assert ["rm", "-f", "-v", pg.replace("-dev-pg-", "-dev-"), pg] in calls
+
+
+def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "-e", "A=b c", "true", cwd=clone)
+    assert "A=b c" in options(the_run(calls), "-e")
+
+    result, _ = dev(tmp_path, "-e", "A", "true", cwd=clone)
+    assert result.returncode == 2
+    assert "-e takes VAR=VALUE, not 'A'" in result.stderr
+
+
+def test_after_double_dash_a_command_may_start_with_a_dash(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--", "--pg", "x", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    assert the_run(calls)[-2:] == ["--pg", "x"]
+    assert [c for c in calls if c[:2] == ["run", "-d"]] == []
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ([], "give a COMMAND to run"),
+        (["--pg"], "give a COMMAND to run"),
+        (["--bogus", "true"], "no such option: --bogus"),
+    ],
+    ids=["nothing", "options-only", "unknown-option"],
+)
+def test_a_call_it_cannot_run_stops_with_2_before_docker(tmp_path, args, message):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, *args, cwd=clone)
+
+    assert result.returncode == 2
+    assert message in result.stderr and "Usage: " in result.stderr
+    assert calls == []
+
+
+def test_help_prints_the_usage_and_calls_no_docker(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "-h", "true", cwd=clone)
+
+    assert result.returncode == 0
+    assert result.stdout.startswith("Usage: server/tools/dev.sh [--pg]")
+    assert calls == []
+
+
+def test_a_failed_build_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "true", cwd=clone, env={"STUB_BUILD_FAILS": "1"})
+
+    assert result.returncode == 2
+    assert "the build of r1-dev:" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+def test_a_lock_folder_it_cannot_make_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    (tmp_path / "file").write_text("")
+    lock = tmp_path / "file" / "locks" / "load.lock"
+    result, calls = dev(
+        tmp_path, "--lock", "true", cwd=clone, env={"DERBYNET_LOAD_LOCK": str(lock)}
+    )
+
+    assert result.returncode == 2
+    assert f"cannot make the load lock's folder {lock.parent}" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+def test_a_copy_outside_git_stops_with_2(tmp_path):
+    clone, _ = checkout(tmp_path)
+    copy = tmp_path / "copy"
+    (copy / "server").mkdir(parents=True)
+    for part in ("tools", "docker", "uv.lock"):
+        subprocess.run(
+            ["cp", "-r", str(clone / "server" / part), str(copy / "server")],
+            check=True,
+        )
+    result, calls = dev(
+        tmp_path, "true", cwd=copy, env={"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    )
+
+    assert result.returncode == 2
+    assert f"{copy} is not a git checkout" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+@pytest.mark.parametrize("tty", [True, False], ids=["terminal", "pipe"])
+def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty):
+    clone, _ = checkout(tmp_path)
+    leader, follower = os.openpty() if tty else os.pipe()
+    io = {"stdin": follower, "stdout": follower} if tty else {"stdin": leader}
+    try:
+        result = subprocess.run(
+            ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+            cwd=clone,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            env=environment(tmp_path, {}),
+            **({"stdout": subprocess.DEVNULL} | io),
+        )
+    finally:
+        os.close(leader)
+        os.close(follower)
+
+    assert result.returncode == 0, result.stderr
+    assert ("-t" in the_run(calls_of(tmp_path))) is tty
