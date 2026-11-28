@@ -245,6 +245,9 @@ jobs:
           FONT: ${{ matrix.font }}
           LOOPS_PER_CPU: ${{ needs.plan.outputs.loops_per_cpu }}
           DATABASE_URL: ${{ contains(matrix.args, '--postgres') && 'postgres://postgres:postgres@localhost:5432/derbynet' || '' }}
+          # The runner has the dev image's Python and uv, so
+          # tools/pytest-postgres.sh runs pytest on DATABASE_URL here.
+          DERBYNET_DEV_TOOLS: '1'
         run: |
           lscpu
           echo "nproc: $(nproc)"

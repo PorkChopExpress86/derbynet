@@ -1,7 +1,9 @@
 """`server/tools/pytest-postgres.sh` runs pytest on Postgres through the dev
-wrapper's `--pg` sibling (#551, D146), and uses a DATABASE_URL that names a
-Postgres as it is, as `tools/dev.sh --pg` and a CI service set it. Stand-ins
-for `tools/dev.sh` and `uv` record what the script asks of them."""
+wrapper's `--pg` sibling (#551, D146). Where DERBYNET_DEV_TOOLS says uv is
+at hand, in the dev image or on a CI runner, it uses a DATABASE_URL that
+names a Postgres as it is, as `tools/dev.sh --pg` and a CI service set it.
+Stand-ins for `tools/dev.sh` and `uv` record what the script asks of
+them."""
 
 import shutil
 import subprocess
@@ -10,6 +12,8 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "pytest-postgres.sh"
+# What the dev image and a CI runner with uv set.
+DEV_TOOLS = {"DERBYNET_DEV_TOOLS": "1"}
 
 # Each stand-in records its name, its folder, its DATABASE_URL and its
 # arguments, one per line, and exits STUB_STATUS.
@@ -71,7 +75,7 @@ def test_a_postgres_database_url_runs_uv_pytest_there(tmp_path, scheme):
     script, path = tree(tmp_path, docker=False)
     url = f"{scheme}://postgres:postgres@pg:5432/derbynet"
     ready = tmp_path / "ready"
-    env = {"DATABASE_URL": url, "DERBYNET_PG_READY_FILE": str(ready)}
+    env = {"DATABASE_URL": url, "DERBYNET_PG_READY_FILE": str(ready), **DEV_TOOLS}
     result, calls = run(tmp_path, script, path, env)
 
     assert result.returncode == 0, result.stderr
@@ -81,19 +85,40 @@ def test_a_postgres_database_url_runs_uv_pytest_there(tmp_path, scheme):
     assert ready.exists()
 
 
+def test_a_hosts_postgres_database_url_still_runs_under_dev_sh_pg(tmp_path):
+    """The host has no uv to run pytest with (PR #559 review, M5)."""
+    script, path = tree(tmp_path)
+    url = "postgres://postgres:postgres@localhost:5432/derbynet"
+    result, calls = run(tmp_path, script, path, {"DATABASE_URL": url})
+
+    assert result.returncode == 0, result.stderr
+    assert calls[0] == f"dev.sh in {tmp_path / 'server'}"
+
+
 def test_a_database_url_of_another_database_is_refused(tmp_path):
     script, path = tree(tmp_path)
-    result, calls = run(tmp_path, script, path, {"DATABASE_URL": "sqlite:///x.db"})
+    env = {"DATABASE_URL": "sqlite:///x.db", **DEV_TOOLS}
+    result, calls = run(tmp_path, script, path, env)
 
     assert result.returncode == 2
     assert "DATABASE_URL names no Postgres ('sqlite:...')" in result.stderr
     assert calls == []
 
 
-def test_with_no_docker_and_no_database_url_it_says_to_use_pg(tmp_path):
+def test_in_the_dev_image_with_no_database_url_it_says_to_use_pg(tmp_path):
+    script, path = tree(tmp_path)
+    result, calls = run(tmp_path, script, path, DEV_TOOLS)
+
+    assert result.returncode == 2
+    said = "no DATABASE_URL: in the dev image, run it under tools/dev.sh --pg"
+    assert said in result.stderr
+    assert calls == []
+
+
+def test_outside_the_image_with_no_docker_it_says_so(tmp_path):
     script, path = tree(tmp_path, docker=False)
     result, calls = run(tmp_path, script, path, {})
 
     assert result.returncode == 2
-    assert "run it under tools/dev.sh --pg" in result.stderr
+    assert "no docker here: outside the dev image" in result.stderr
     assert calls == []

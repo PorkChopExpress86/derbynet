@@ -31,7 +31,9 @@ RUN test -n "$PLAYWRIGHT_VERSION" \
  && rm -rf /var/lib/apt/lists/* /root/.cache
 # HOME and the volumes' mount points belong to the runtime user, whom the
 # entrypoint makes owner of them; the rest of the image stays root's.
-ENV HOME=/home/dev XDG_CACHE_HOME=/home/dev/.cache \
+# DERBYNET_DEV_TOOLS says python3 is 3.14 and uv is here, so plan/bin's
+# Python tools and tools/pytest-postgres.sh run here, not through dev.sh.
+ENV DERBYNET_DEV_TOOLS=1 HOME=/home/dev XDG_CACHE_HOME=/home/dev/.cache \
     UV_PROJECT_ENVIRONMENT=/venv UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=/usr/local/bin/python3.14 UV_LINK_MODE=copy \
     GH_NO_UPDATE_NOTIFIER=1 \

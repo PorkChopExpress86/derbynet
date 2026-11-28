@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
 """Plans and sums a CI load run (.github/workflows/ci-load.yml, #415): a
 head's repeats under load, split across GitHub's runners so they run at once
 rather than one after another under the laptop's load lock.

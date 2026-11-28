@@ -1,0 +1,35 @@
+#!/bin/bash
+#
+# Runs one of plan/bin's Python tools, whose shebang hands it here, so a host
+# with no Python runs them as the docs give them (D146, #551).
+#
+# Usage: plan/bin/dev-python TOOL [ARGUMENT ...]
+#
+# Where DERBYNET_DEV_TOOLS is set, python3 is 3.14: the dev image sets it,
+# and so does a CI job that installs Python itself.  There TOOL runs under
+# `python3 -I`.  Anywhere else it runs the same way in the dev image through
+# server/tools/dev.sh, with --gh for a tool that calls gh and --git-write for
+# one that fetches origin, so a worktree's fetch can write its .git.
+
+set -e -o pipefail
+
+tool=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+shift
+if [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
+  exec python3 -I "$tool" "$@"
+fi
+name=$(basename "$tool")
+if ! command -v docker >/dev/null; then
+  echo "$name: no docker here: outside the dev image it runs there through" \
+       "server/tools/dev.sh, which needs docker" >&2
+  exit 2
+fi
+opts=()
+case $name in
+  ci-failures | ci-suites | commit-closes | pr-evidence | pr-overlap | ticket-overlap)
+    opts+=(--gh) ;;
+esac
+case $name in
+  affected-tests | pr-overlap) opts+=(--git-write) ;;
+esac
+exec "$(dirname "$tool")/../../server/tools/dev.sh" "${opts[@]}" python3 -I "$tool" "$@"

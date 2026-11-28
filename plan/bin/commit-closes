@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
 """Refuses a closing keyword in the message of a commit a push would send,
 before GitHub reads it (#439).
 

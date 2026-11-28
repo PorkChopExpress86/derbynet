@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
 """Lists each test that failed on a PR's current checks, and whether it also
 failed on a recent master run: a known flake, not the PR's doing.
 
