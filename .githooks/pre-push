@@ -285,18 +285,17 @@ if [ ${#shas[@]} -eq 1 ]; then
     # A TERM first, which the copy's dev.sh traps to remove its container
     # and network; a KILL would leave both (#551). Then a KILL for each
     # process still there after KILL_WAIT seconds.
-    if [ ${#procs[@]} -gt 0 ]; then
-      kill -TERM "${procs[@]}" 2>/dev/null || true
-      for _ in $(seq $((KILL_WAIT * 5))); do
-        live=
-        for proc in "${procs[@]}"; do
-          ! kill -0 "$proc" 2>/dev/null || live=1
-        done
-        [ -n "$live" ] || break
-        sleep 0.2
+    # With no processes, each kill fails quietly and the wait ends at once.
+    kill -TERM "${procs[@]}" 2>/dev/null || true
+    for _ in $(seq $((KILL_WAIT * 5))); do
+      live=
+      for proc in "${procs[@]}"; do
+        ! kill -0 "$proc" 2>/dev/null || live=1
       done
-      kill -KILL "${procs[@]}" 2>/dev/null || true
-    fi
+      [ -n "$live" ] || break
+      sleep 0.2
+    done
+    kill -KILL "${procs[@]}" 2>/dev/null || true
     git worktree remove --force --force "$left" 2>/dev/null || true
     rm -rf "$left"
     git worktree prune 2>/dev/null || true

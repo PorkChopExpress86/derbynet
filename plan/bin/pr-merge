@@ -173,18 +173,17 @@ sweep_leftovers() {
         esac
       done
     fi
-    if [ ${#pids[@]} -gt 0 ]; then
-      kill -TERM "${pids[@]}" 2>/dev/null || true
-      for _ in $(seq $((KILL_WAIT * 5))); do
-        live=
-        for pid in "${pids[@]}"; do
-          ! kill -0 "$pid" 2>/dev/null || live=1
-        done
-        [ -n "$live" ] || break
-        sleep 0.2
+    # With no pids, each kill fails quietly and the wait ends at once.
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    for _ in $(seq $((KILL_WAIT * 5))); do
+      live=
+      for pid in "${pids[@]}"; do
+        ! kill -0 "$pid" 2>/dev/null || live=1
       done
-      kill -KILL "${pids[@]}" 2>/dev/null || true
-    fi
+      [ -n "$live" ] || break
+      sleep 0.2
+    done
+    kill -KILL "${pids[@]}" 2>/dev/null || true
     git worktree remove --force --force "$dir" 2>/dev/null || true
     rm -rf "$dir"
     git worktree prune 2>/dev/null || true

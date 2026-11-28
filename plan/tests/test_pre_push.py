@@ -478,6 +478,17 @@ class ChainedPush(unittest.TestCase):
         wrapped = "eval '" + command.replace("'", "'\"'\"'") + "' && :"
         self.refused(push('notes/x.md', PASSING, wrapped))
 
+    def test_a_wrappers_argument_is_no_command(self):
+        """Only the argument after a shell's -c is a command: the hook runs
+        under `bash FILE ARGUMENT ...`, whose ARGUMENT names pytest and a
+        push."""
+        shell = ("f=$(mktemp -d)/wrap.sh; "
+                 "printf 'shift; bash \"$@\"; exit $?\\n' >\"$f\"; "
+                 "bash() { command bash \"$f\" 'pytest, then git push' \"$@\"; }")
+        result = push('notes/x.md', PASSING, shell)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('pre-push: plan/tests', result.stderr)
+
     def test_pytest_in_a_message_a_comment_or_after_the_push_is_let_through(self):
         for shell in (': git commit -m "uv run pytest passed" && : git push',
                       ": git commit -F - <<'MSG'\nuv run pytest passed\nMSG\n: git push",

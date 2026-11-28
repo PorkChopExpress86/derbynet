@@ -159,7 +159,8 @@ while [ "${pid:-0}" -gt 1 ]; do
     ENV+=(-e DEV_HOST_TIMEOUT=1)
     break
   fi
-  pid=$(ps -o ppid= -p "$pid" | tr -d ' ') || pid=1
+  # Empty once the process is gone, which ends the walk.
+  pid=$(ps -o ppid= -p "$pid" | tr -d ' ' || true)
 done
 
 if [ -n "$LOCK_WANTED" ]; then
