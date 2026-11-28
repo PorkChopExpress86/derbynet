@@ -813,3 +813,27 @@ def test_it_says_when_a_timeout_runs_it(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")
+
+
+def test_it_says_when_a_timeout_is_a_grandparent_of_it(tmp_path):
+    """A shell between `timeout` and the wrapper, as a script that runs it
+    as one of several commands: the walk up the parents reaches `timeout`."""
+    clone, _ = checkout(tmp_path)
+    result = subprocess.run(
+        [
+            "timeout",
+            "50",
+            "bash",
+            "-c",
+            'bash "$1" true; :',
+            "sh",
+            str(clone / "server" / "tools" / "dev.sh"),
+        ],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")
