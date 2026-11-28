@@ -1129,3 +1129,24 @@ def test_each_mutant_listed_over_the_repos_scripts_parses():
             if m.span and not parses(text[: m.span[0]] + m.new + text[m.span[1] :]):
                 broken.append(str(m))
     assert broken == []
+
+
+def test_a_script_that_does_not_parse_keeps_its_mutants(tmp_path):
+    """Only a mutant that breaks a script that parsed is dropped; with
+    nothing to compare, mutate.py's own `bash -n` check judges it."""
+    (tmp_path / "x.sh").write_text('if true; then\n[ -n "$1" ] || die "no"\n')
+    diff = shell("if true; then", '[ -n "$1" ] || die "no"', path="x.sh")
+    found = [m[1:] for m in listed_in(diff, tmp_path)]
+    assert ("fallback", '|| die "no"', "|| true") in found
+
+
+def test_a_script_that_parses_keeps_each_mutant_that_does(tmp_path):
+    (tmp_path / "x.sh").write_text('[ -n "$1" ] || die "no"\n')
+    diff = shell('[ -n "$1" ] || die "no"', path="x.sh")
+    assert [m[1:] for m in listed_in(diff, tmp_path)] == [
+        ("fallback", '|| die "no"', "|| true")
+    ]
+
+
+def listed_in(diff: str, root: Path) -> list[tuple[int, str, str, str]]:
+    return [(m.line, m.kind, m.old, m.new) for m in om.mutants(diff, root)]
