@@ -906,3 +906,142 @@ def test_a_guard_and_call_outside_a_js_file_move_nowhere(tmp_path, name):
         f"+{x}\n" for x in text.splitlines()
     )
     assert [m for m in om.mutants(diff, tmp_path) if m.kind == "moved"] == []
+
+
+# ----- shell scripts (#549 retro) ---------------------------------------------
+# #549's review found twelve branches of tools/dev.sh with no test: refusals
+# (`die`), case arms and `||` fallbacks, which no listed mutant reached, since
+# the lister read no shell (#549 retro).
+
+
+def shell(*lines: str, path: str = "server/tools/x.sh") -> str:
+    return f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(
+        f"+{line}\n" for line in lines
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            'mkdir -p "$D" || die "cannot make $D"',
+            [("fallback", '|| die "cannot make $D"', "|| true")],
+        ),
+        (
+            "  docker exec x pg_isready && break",
+            [("follow-on", "&& break", "&& true")],
+        ),
+        (
+            '[ $# -gt 0 ] || { usage >&2; die "give a COMMAND"; }',
+            [("fallback", '|| { usage >&2; die "give a COMMAND"; }', "|| true")],
+        ),
+        # A fallback that already does nothing, and a line that goes on.
+        ("rm -f x || true", []),
+        ("docker exec x pg_isready ||", []),
+        # An operator inside quotes, a command substitution or a comment.
+        ("echo 'a || b' \"c && d\" $(e || f)  # g || h", []),
+    ],
+)
+def test_a_shell_fallback_never_runs(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            'if [ -n "$GH" ]; then',
+            [
+                ("condition", '[ -n "$GH" ]', "true"),
+                ("condition", '[ -n "$GH" ]', "false"),
+            ],
+        ),
+        # A while made true, or an until made false, would never end.
+        ("while [ $# -gt 0 ]; do", [("condition", "[ $# -gt 0 ]", "false")]),
+        ("until [ -s f ]; do", [("condition", "[ -s f ]", "true")]),
+    ],
+)
+def test_a_shell_condition_is_made_true_and_false(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+@pytest.mark.parametrize(
+    ("line", "new"),
+    [
+        ("    --pg) PG_WANTED=1; shift ;;", "shift"),
+        ('    -e) EXTRA+=(-e "$2"); shift 2 ;;', "shift 2"),
+        ('    DERBYNET_*) ENV+=(-e "$var") ;;', ":"),
+        # The stop stays, so an option loop still ends.
+        ('    -*) usage >&2; die "no such option: $1" ;;', 'die "no such option: $1"'),
+        ('  *) die "run it from inside $ROOT" ;;', ":"),
+    ],
+)
+def test_a_case_arm_does_nothing_but_move_on(line, new):
+    body = line.split(") ", 1)[1].rsplit(" ;;", 1)[0]
+    assert [m[1:] for m in listed(shell(line))] == [("arm", body, new)]
+
+
+@pytest.mark.parametrize(
+    "line", ["    *) break ;;", '  "$ROOT"/*) ;;', "    --) shift; break ;;"]
+)
+def test_an_arm_that_only_moves_on_lists_nothing(line):
+    assert listed(shell(line)) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            '    die "the build of $IMAGE failed"',
+            [("stop", 'die "the build of $IMAGE failed"', ":")],
+        ),
+        ('  exit "$status"', [("stop", 'exit "$status"', ":")]),
+        # A function named die is no stop, nor is a comment.
+        ("die() {", []),
+        ("# die here", []),
+    ],
+)
+def test_a_shell_stop_does_nothing(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+def test_a_shell_line_is_read_as_no_javascript():
+    """`if ((n > 1))` is no JavaScript `if (`."""
+    assert listed(shell("if ((n > 1)); then")) == [
+        (1, "condition", "((n > 1))", "true"),
+        (1, "condition", "((n > 1))", "false"),
+    ]
+
+
+def test_a_script_with_a_bash_shebang_is_shell(tmp_path):
+    (tmp_path / "tool").write_text("#!/usr/bin/env bash\nx || die y\n")
+    (tmp_path / "py").write_text("#!/usr/bin/env python3\nx = a or b\n")
+    assert om.is_shell(tmp_path, "tool")
+    assert not om.is_shell(tmp_path, "py")
+    assert om.is_shell(None, "a.sh")
+    assert not om.is_shell(None, "tool")
+
+
+def test_549s_dev_sh_lists_the_branches_its_review_found_untested():
+    """Round 1 of #549's review named dev.sh's -e, --, -h, no-COMMAND and
+    unknown-option refusals, and the build and Postgres-not-ready stops."""
+    shown = subprocess.run(
+        ["git", "show", "27c4c192:server/tools/dev.sh"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if shown.returncode:
+        pytest.skip(f"27c4c192 is not in this clone: {shown.stderr.strip()}")
+    lines = shown.stdout.split("\n")
+    rows = {
+        (m.kind, m.old, m.new)
+        for m in om.mutants(shell(*lines, path="server/tools/dev.sh"))
+    }
+    for want in [
+        ("fallback", "|| die \"-e takes VAR=VALUE, not '${2:-}'\"", "|| true"),
+        ("arm", 'usage >&2; die "no such option: $1"', 'die "no such option: $1"'),
+        ("fallback", '|| { usage >&2; die "give a COMMAND to run"; }', "|| true"),
+        ("stop", 'die "the build of $IMAGE failed"', ":"),
+    ]:
+        assert want in rows, sorted(rows)

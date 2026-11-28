@@ -71,10 +71,11 @@ count of each in its tally line (`0 listed: none for the diff, so the round
 is hand mutants` when none is listed, #519 retro),
 and exits 0 when every one is KILLED, 1 when one survived, and 2 when one
 was refused or errored, or none is listed. It mutates `.py`, `.js` and
-`.css` files and Python scripts, and names each other file whose mutants
-it skips: a `min()` a Markdown file quotes, and a test file's own
-conditions, since `affected-tests` prints this line with no `--file` and
-#336 retro's last diff held 115 in its three test files. A test file that
+`.css` files, Python scripts and shell scripts (#549 retro), and names
+each other file whose mutants it skips: a `min()` a Markdown file
+quotes, and a test file's own conditions, since `affected-tests` prints
+this line with no `--file` and #336 retro's last diff held 115 in its
+three test files. A test file that
 `--file` names has the mutants of its helpers run, outside its test
 functions, for a guard that lives beside its tests, such as #345's scanner
 in `tests/test_docker_checks.py` (#345 retro). A mutant whose text occurs
@@ -594,9 +595,12 @@ def _listing():
 
 
 def _unparsed(path: Path, saved: bytes, mutated: bytes) -> str | None:
-    """Why a mutant of a Python file that parsed no longer parses, or None.
-    A test that loads the file only when it runs fails on a broken file, and
-    reads as KILLED: #345's m28 lost a newline to `$(...)` (#345 retro)."""
+    """Why a mutant of a Python file or shell script that parsed no longer
+    parses, or None. A test that loads the file only when it runs fails on a
+    broken file, and reads as KILLED: #345's m28 lost a newline to `$(...)`
+    (#345 retro). A shell script is read by `bash -n`."""
+    if _listing().is_shell(Path.cwd(), str(path)):
+        return _unparsed_shell(saved, mutated)
     if not _listing().is_python(Path.cwd(), str(path)):
         return None
     try:
@@ -607,6 +611,18 @@ def _unparsed(path: Path, saved: bytes, mutated: bytes) -> str | None:
         ast.parse(mutated)
     except SyntaxError as err:
         return f"the mutant does not parse as Python (line {err.lineno}: {err.msg})"
+    return None
+
+
+def _unparsed_shell(saved: bytes, mutated: bytes) -> str | None:
+    def bash_n(text: bytes) -> str | None:
+        done = subprocess.run(["bash", "-n"], input=text, capture_output=True)
+        return done.stderr.decode(errors="replace").strip() if done.returncode else None
+
+    if bash_n(saved) is not None:
+        return None
+    if (why := bash_n(mutated)) is not None:
+        return f"the mutant does not parse as shell ({why})"
     return None
 
 
@@ -698,7 +714,11 @@ def listed(args) -> int:
                     found.append(m)
                     continue
                 why = "in a test function"
-        elif m.path.endswith(SOURCES) or listing.is_python(root, m.path):
+        elif (
+            m.path.endswith(SOURCES)
+            or listing.is_python(root, m.path)
+            or listing.is_shell(root, m.path)
+        ):
             found.append(m)
             continue
         else:
