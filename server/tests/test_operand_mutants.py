@@ -940,6 +940,8 @@ def shell(*lines: str, path: str = "server/tools/x.sh") -> str:
         ("docker exec x pg_isready ||", []),
         # An operator inside quotes, a command substitution or a comment.
         ("echo 'a || b' \"c && d\" $(e || f)  # g || h", []),
+        # Nested brackets close one at a time.
+        ('echo $(f "$(g)" || h)', []),
         ("# die here || x", []),
         ("  # die here || x", []),
         ('echo "a \\" || b"', []),
@@ -992,6 +994,8 @@ def test_a_shell_condition_is_made_true_and_false(line, found):
         # A `;` inside quotes splits no statement.
         ('    -x) die "a; b" ;;', ":"),
         ('    -x) echo "a; b"; shift ;;', "shift"),
+        # A fallback inside an arm splits no statement.
+        ('    -x) die "a" || true ;;', ":"),
     ],
 )
 def test_a_case_arm_does_nothing_but_move_on(line, new):
