@@ -27,15 +27,16 @@ Preconditions:
 
 ## The timer under `VERIFY_SERVER=django`
 
-Django has no `/fake-timer.php` until #50, and the Race Dashboard is `/dashboard/` (`coordinator.php` redirects there). Play the timer with curl, as `run_heat` in `testing/common.sh` does, in a cookie jar of its own:
+Django has no `/fake-timer.php` until #50, and the Race Dashboard is `/dashboard/` (`coordinator.php` redirects there). Play the timer with curl, as `run_heat` in `testing/common.sh` does, in a cookie jar of its own, from the dev image on the run's network (run from the checkout's root):
 
 ```bash
+server/tools/dev.sh --network verify-v1-net bash -c '
 T=.claude/verify-evidence/v1/timer-cookies.txt
-B=http://127.0.0.1:8090/action.php
-curl -s -c $T -b $T $B --data 'action=role.login&name=Timer&password='
-curl -s -c $T -b $T $B --data 'action=timer-message&message=HELLO'
-curl -s -c $T -b $T $B --data 'action=timer-message&message=STARTED'
-curl -s -c $T -b $T $B --data 'action=timer-message&message=FINISHED&lane1=2.111&lane2=2.222&lane3=2.333&lane4=2.444'
+B=http://verify-v1-server:8000/action.php
+curl -sS -c $T -b $T $B --data "action=role.login&name=Timer&password="
+curl -sS -c $T -b $T $B --data "action=timer-message&message=HELLO"
+curl -sS -c $T -b $T $B --data "action=timer-message&message=STARTED"
+curl -sS -c $T -b $T $B --data "action=timer-message&message=FINISHED&lane1=2.111&lane2=2.222&lane3=2.333&lane4=2.444"'
 ```
 
 Each FINISHED records the current heat and answers `heat-ready` for the next. The page's stable handles (`[data-heat-text]`, `[data-lane="1"] [data-result]`, `[data-holding]`) are the ones `server/ui/tests/browser/test_dashboard.py` drives.

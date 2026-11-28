@@ -22,7 +22,7 @@ The shell suites in `testing/` run against Django one by one as their endpoints 
 - `.githooks/pre-push` runs plan/tests on every push, and the `server` workflow's lint checks and `server/tools/source-checks.sh` before a push that changes `server/`; such a push took 5 to 8 min (retro-311's two pushes, 2026-11-15).
 - `plan/lint-issues.py` lints every plan issue body live from GitHub, and checks issue state against merged PRs and dependencies.
 - `plan/bin/pr-wait` and `plan/bin/pr-merge` wait for checks and merge only the head that passed.
-- `.claude/skills/verify/` is a project skill that launches an isolated PHP or Django server on port 8090 and drives it with the Playwright MCP.
+- `.claude/skills/verify/` is a project skill that launches an isolated PHP or Django server on port 8090, the Django one in a container of the dev image, and drives it with its scripted Playwright driver, `bin/drive`, or the Playwright MCP.
 
 ## Open questions for the owner
 

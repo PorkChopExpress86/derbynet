@@ -27,8 +27,6 @@ HOST_SCRIPTS = {
 }
 # Commands, by file and start, that need the host, and why.
 HOST_COMMANDS = {
-    ('.claude/skills/verify/SKILL.md', 'uv run --directory server python script.py'):
-        'drives a server on a host port, and dev.sh publishes none',
     ('docs/developer-guide.md', 'uv run python manage.py'):
         'the shell suite reaches the server on 127.0.0.1, and dev.sh publishes no port',
     ('server/README.md', 'uv run python manage.py'):

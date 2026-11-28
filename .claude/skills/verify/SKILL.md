@@ -7,7 +7,7 @@ description: Drive DerbyNet's web UI, PHP or the Django port, in a real browser 
 
 DerbyNet is a pinewood derby race manager served over HTTP: manager pages (setup, check-in, race dashboard, standings) and kiosk pages for TVs. Today the server is PHP (`website/`). The Django port under `server/` must pass the same journeys.
 
-Drive it with the Playwright MCP browser tools (`mcp__plugin_playwright_playwright__browser_*`). When the session lists none, write a Python Playwright script and run it with `uv run --directory server python script.py`: `server/` installs Playwright and Chromium for its browser tests (`uv run playwright install chromium` once), and `server/ui/tests/browser/conftest.py` shows the login, the phone and desktop sizes, and the error listeners. Seed preconditions with the legacy API; drive the feature under test through the browser.
+Drive a Django run with `bin/drive`, a scripted Playwright driver that runs in the dev image ([Drive](#drive)); the host needs only `docker`, `bash`, `git` and `gh` (D146). The Playwright MCP browser tools (`mcp__plugin_playwright_playwright__browser_*`) are optional, and drive the same server at its published port. Seed preconditions with the legacy API; drive the feature under test through the browser.
 
 ## Launch
 
@@ -22,9 +22,9 @@ VERIFY_RUN=v1 VERIFY_PORT=8090 .claude/skills/verify/bin/seed     # baseline bel
 
 `launch` builds the PHP image from this checkout with `testing/docker/run-suite.sh` (minutes the first time, seconds after) and refuses a name or port already in use. A fresh instance redirects every page to `setup.php` until `seed` creates the event.
 
-`VERIFY_SERVER=django` runs `server/` from this checkout, a worktree too, with no Docker. Its database and settings live in `server/var/verify-<VERIFY_RUN>/`, and its log in the evidence folder as `server.log`. It runs with DEBUG off, as on race day, so `runserver --insecure` serves the static files. `seed` works the same, and `/login.php` redirects to the Django login page.
+`VERIFY_SERVER=django` runs `server/` from this checkout, a worktree too, in a container of the dev image (`server/tools/dev.sh --detach`, #552). The container is `verify-<VERIFY_RUN>-server` on the network `verify-<VERIFY_RUN>-net`, and its venv and cache are the volumes `verify-<VERIFY_RUN>-dev-venv` and `-dev-cache`, which a first launch syncs in about 15 s. Its runserver listens on port 8000 of every address of the container, so the run's network reaches it at `http://verify-<VERIFY_RUN>-server:8000/`, and Docker publishes it on `127.0.0.1:$VERIFY_PORT` of the host for the Playwright MCP and `bin/phone`. `launch` refuses a port another container publishes, naming it, and docker refuses one another program listens on. `VERIFY_PORT=0` lets Docker pick a free port: `launch` prints it, and every helper reads it back with `docker port`. `VERIFY_RUN` takes lower-case letters, digits and `-`, since the server's name is a Host header. Its database and settings live in `server/var/verify-<VERIFY_RUN>/`, and its log in the evidence folder as `server.log`. It runs with DEBUG off, as on race day, so `runserver --insecure` serves the static files. `seed` runs in the dev image on the run's network, so its cookie jar names the server by that name, and `/login.php` redirects to the Django login page.
 
-The Django server keeps the code and templates it started with. After each edit under `server/`, run `VERIFY_RUN=v1 VERIFY_PORT=8090 VERIFY_SERVER=django .claude/skills/verify/bin/restart` before driving again; the database, seed included, stays.
+The Django server keeps the code and templates it started with. After each edit under `server/`, run `VERIFY_RUN=v1 VERIFY_PORT=8090 VERIFY_SERVER=django .claude/skills/verify/bin/restart` before driving again; the database, seed included, stays. A restart keeps the host port too: `restart` stops runserver inside the running container and the container's loop (`bin/serve`) starts it again, while a `docker restart` would publish a Docker-picked port under a new number and leave `bin/phone`'s proxy pointing at nothing.
 
 Baseline after `seed`: event `Verify`, 4 lanes, racers `Ava`..`Hal Verify` in dens `Lions` (cars 101-104) and `Tigers` (201-204), all checked in. Role passwords: RaceCoordinator `doyourbest`, RaceCrew `murphy`, Photo `flashbulb`.
 
@@ -48,9 +48,34 @@ It restarts the server trusting the tailnet origin, so logins and forms posted f
 VERIFY_RUN=v1 VERIFY_PORT=8090 .claude/skills/verify/bin/doctor
 ```
 
-Requires `doctor: ok`: the run's container (or runserver process) is running and owns port 8090, `index.php` answers, and it prints the checked-out commit. For Django it also checks that `static/ui/app.css` loads. Run it first whenever a page behaves unexpectedly.
+Requires `doctor: ok`: the run's container is running and publishes port 8090, `index.php` answers, and it prints the checked-out commit. A port another container publishes fails, naming that container. For Django it asks the server inside its container and also checks that `static/ui/app.css` loads. Run it first whenever a page behaves unexpectedly.
 
 ## Drive
+
+On Django, write a Python script that defines `drive(page, shot)`, inside the checkout (the evidence folder is git-ignored), and run it with `bin/drive`:
+
+```python
+# .claude/verify-evidence/v1/pages.py
+import re
+from playwright.sync_api import expect
+from drive import log_in
+
+def drive(page, shot):
+    log_in(page, "RaceCoordinator")
+    page.goto("/dashboard/")
+    expect(page.locator("[data-intermission]")).to_contain_text("Up next: Lions, Round 2")
+    shot("dashboard")
+    page.context.clear_cookies()
+    page.goto("/kiosk.php")
+    expect(page).to_have_url(re.compile(r"address="))
+    shot("kiosk")
+```
+
+```bash
+VERIFY_RUN=v1 VERIFY_SERVER=django .claude/skills/verify/bin/drive .claude/verify-evidence/v1/pages.py
+```
+
+It runs the script in the dev image on the run's network, against `http://verify-v1-server:8000/`, twice: on a touch phone at 390x844 and on a desktop at 1280x800, the browser tests' sizes. Each pass gets a fresh context whose `base_url` is the server. `shot(name)` saves `<name>-phone.png` or `<name>-desktop.png` in the evidence folder, and `drive.log` there starts with the head commit and lists each shot. A console error or a page error fails the run, which prints what it caught after a crash too, and exits 1. Chromium treats the server's origin as secure, so the camera pages work. The steps below are the same for the MCP tools, which reach the server at `http://127.0.0.1:$VERIFY_PORT/`.
 
 1. Log in through the UI. On PHP: open `/login.php`, click the role button (`RaceCoordinator`), type the password in the textbox, press Enter; the page moves to `/index.php`. On Django, do what `log_in()` in `server/ui/tests/browser/conftest.py` does: open `/login/?all` (it lists every role, not only the interactive ones), click `button[data-role="RaceCoordinator"]`, fill the field labelled `Password`, press Enter, and wait for the URL to end in `/`.
 2. Open the feature's page and use `browser_snapshot` refs for clicks. Stable handles are listed per feature in `features/`.
@@ -64,9 +89,9 @@ Read [features/README.md](features/README.md) and the matching feature file befo
 
 Save proof under `.claude/verify-evidence/<VERIFY_RUN>/` (git-ignored, kept by cleanup):
 
-- A screenshot after the action: `browser_take_screenshot` with `filename: .claude/verify-evidence/v1/<feature>-<step>.png`.
-- A second, read-only view of the stored state: the legacy API, with the cookie jar `seed` logged in as RaceCoordinator, as in `curl -s -b .claude/verify-evidence/v1/cookies.txt 'http://127.0.0.1:8090/action.php?query=racer.list' > .claude/verify-evidence/v1/racer-list-after.json`. Django answers most queries only after a login (D5).
-- Console errors: `browser_console_messages` with `level: error`. Any error fails the proof. A Playwright script registers its `console` and `pageerror` listeners before its first `goto` and prints what they caught in a `finally`, so a script that crashes still reports them.
+- A screenshot after the action: `shot("<feature>-<step>")` in a `bin/drive` script, or `browser_take_screenshot` with `filename: .claude/verify-evidence/v1/<feature>-<step>.png`.
+- A second, read-only view of the stored state: the legacy API, with the cookie jar `seed` logged in as RaceCoordinator. On Django the jar names the server by its network name, so ask from the dev image on the run's network: `server/tools/dev.sh --network verify-v1-net curl -sS -b .claude/verify-evidence/v1/cookies.txt -o .claude/verify-evidence/v1/racer-list-after.json 'http://verify-v1-server:8000/action.php?query=racer.list'`, run from the checkout's root. On PHP: `curl -s -b .claude/verify-evidence/v1/cookies.txt 'http://127.0.0.1:8090/action.php?query=racer.list' > .claude/verify-evidence/v1/racer-list-after.json`. Django answers most queries only after a login (D5).
+- Console errors: `bin/drive` fails on any, and with the MCP tools `browser_console_messages` with `level: error`. Any error fails the proof.
 
 Exercise the real user path; the API is for seeding and for the second view only.
 
@@ -76,8 +101,8 @@ Exercise the real user path; the API is for seeding and for the second view only
 VERIFY_RUN=v1 VERIFY_PORT=8090 .claude/skills/verify/bin/cleanup
 ```
 
-Removes the run's container, volume, and images, or stops its Django server and deletes its database, and keeps `.claude/verify-evidence/v1/`. Close the browser with `browser_close`.
+Removes the run's containers, network, volumes and images, and its Django database, and keeps `.claude/verify-evidence/v1/`. For Django it then checks that `docker ps -a`, `docker volume ls` and `docker network ls` list nothing named `verify-v1-`, and fails naming what is left. Close an MCP browser with `browser_close`.
 
 ## Changing the helpers
 
-Each `bin/` script fails out loud. Every `curl` runs with `-sS` or ends in `|| fail "..."`, which `server/tests/test_silent_curl.py` checks for a captured reply. Every loop has a bound. A success line prints only after a check of the end state it reports. #537's first seed raced on with no bound while a heat stayed current, and on PHP it printed `intermission: none` and exited 0 without checking that Round 1 ran (#537 retro).
+`server/tests/test_verify_helpers.py` runs each helper against a stand-in `docker` and `dev.sh`, and `server/ui/tests/browser/test_verify_driver.py` runs `drive.py`. Each `bin/` script fails out loud. Every `curl` runs with `-sS` or ends in `|| fail "..."`, which `server/tests/test_silent_curl.py` checks for a captured reply. Every loop has a bound. A success line prints only after a check of the end state it reports. #537's first seed raced on with no bound while a heat stayed current, and on PHP it printed `intermission: none` and exited 0 without checking that Round 1 ran (#537 retro).

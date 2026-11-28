@@ -4,7 +4,7 @@
 # Django check runs with only docker, bash, git and gh on the host and each
 # test gets the outcome CI gets at the same head (D146).
 #
-# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
+# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [--network NET [--detach NAME]] [-p SPEC]... [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
 #
 #   cd server && tools/dev.sh uv run pytest -n auto
 #   cd server && tools/dev.sh --pg uv run pytest -n auto
@@ -45,6 +45,16 @@
 #                the first with `gh auth status --json` (Ubuntu's 2.45 lacks
 #                it), and refuses an older one.
 #   --git-write  mounts a worktree's main .git writable.
+#   --network NET  joins the network NET, which the caller made and
+#                removes, instead of making one, so the command reaches a
+#                container of the caller's by name, as the verify skill's
+#                helpers reach its server (#552).
+#   --detach NAME  needs --network and takes no --pg: runs COMMAND in the
+#                background as the container NAME, with no --rm, and exits 0
+#                once docker has started it, leaving it to the caller to
+#                remove; a container docker made but could not start is
+#                removed.
+#   -p SPEC      publishes a port of the container as `docker run -p` does.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
 # It exits with COMMAND's status, or 2 with a message when it cannot start
@@ -68,13 +78,20 @@ die() {
 # The first gh with `gh auth status --json`, which --gh reads (its 2.81.0
 # release notes).
 GH_MIN=2.81.0
-PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=()
+PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=() JOIN= DETACH= PUBLISH=()
+# `takes OPTION VALUE`: VALUE is a word, not missing or the next option.
+takes() {
+  [[ -n "${2:-}" && "$2" != -* ]] || die "$1 takes a value, not '${2:-}'"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --pg) PG_WANTED=1; shift ;;
     --lock) LOCK_WANTED=1; shift ;;
     --gh) GH_WANTED=1; shift ;;
     --git-write) GIT_MODE=; shift ;;
+    --network) takes "$1" "${2:-}"; JOIN="$2"; shift 2 ;;
+    --detach) takes "$1" "${2:-}"; DETACH="$2"; shift 2 ;;
+    -p) takes "$1" "${2:-}"; PUBLISH+=(-p "$2"); shift 2 ;;
     -e)
       [[ "${2:-}" == [A-Za-z_]*=* ]] || die "-e takes VAR=VALUE, not '${2:-}'"
       EXTRA+=(-e "$2"); shift 2 ;;
@@ -89,6 +106,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -gt 0 ] || { usage >&2; die "give a COMMAND to run"; }
+# What dev.sh makes goes when it exits, and a detached container outlives it.
+if [ -n "$DETACH" ] && { [ -z "$JOIN" ] || [ -n "$PG_WANTED" ]; }; then
+  die "--detach needs --network and takes no --pg: what dev.sh makes goes when it exits"
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 CONTEXT="$ROOT/server/docker/dev"
@@ -99,17 +120,22 @@ case "$WORKDIR/" in
 esac
 
 PREFIX="${DERBYNET_TEST_PREFIX:-derbynet}"
-NAME="$PREFIX-dev-$$"
-NETWORK="$NAME"
+NAME="${DETACH:-$PREFIX-dev-$$}"
+NETWORK="${JOIN:-$NAME}"
 PG="$PREFIX-dev-pg-$$"
 GH_DIR=
+# Set once the detached container has started, which cleanup then leaves.
+STARTED=
 
 # Removes what the run made, by name, whatever exists of it; a second
 # signal during it is ignored.
 cleanup() {
   trap '' TERM INT HUP
-  docker rm -f -v "$NAME" "$PG" >/dev/null 2>&1 || true
-  docker network rm "$NETWORK" >/dev/null 2>&1 || true
+  local gone=()
+  [ -n "$STARTED" ] || gone+=("$NAME")
+  gone+=("$PG")
+  docker rm -f -v "${gone[@]}" >/dev/null 2>&1 || true
+  [ -n "$JOIN" ] || docker network rm "$NETWORK" >/dev/null 2>&1 || true
   rm -rf -- "$GH_DIR"
 }
 trap cleanup EXIT
@@ -192,7 +218,8 @@ if [ -n "$GH_WANTED" ]; then
   ENV+=(-e GH_CONFIG_DIR=/run/dev-gh)
 fi
 
-docker network create "$NETWORK" >/dev/null || die "cannot create the network $NETWORK"
+[ -n "$JOIN" ] || docker network create "$NETWORK" >/dev/null ||
+  die "cannot create the network $NETWORK"
 
 if [ -n "$PG_WANTED" ]; then
   # --rm removes the anonymous volume of the image's VOLUME with it (D115).
@@ -217,12 +244,21 @@ if [ -n "$PG_WANTED" ]; then
   ENV+=(-e "DATABASE_URL=postgres://postgres:postgres@$PG:5432/derbynet")
 fi
 
+if [ -n "$DETACH" ]; then
+  # No --rm: the volumes are named (D115), and the image declares no VOLUME.
+  docker run -d --init --name "$NAME" --network "$NETWORK" --shm-size=2g \
+    "${PUBLISH[@]}" "${MOUNTS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
+    "$IMAGE" "$@" >/dev/null || die "docker could not start $NAME"
+  STARTED=1
+  exit 0
+fi
+
 TTY=()
 if [ -t 0 ] && [ -t 1 ]; then TTY=(-t); fi
 # In the background, so a signal reaches the traps at once; `<&0` keeps
 # this script's stdin, which bash gives a background command as /dev/null.
 docker run --rm -i "${TTY[@]}" --init --name "$NAME" --network "$NETWORK" \
-  --shm-size=2g "${MOUNTS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
+  --shm-size=2g "${PUBLISH[@]}" "${MOUNTS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
   "$IMAGE" "$@" <&0 &
 status=0
 wait "$!" || status=$?

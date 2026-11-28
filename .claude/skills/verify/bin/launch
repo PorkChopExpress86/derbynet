@@ -2,29 +2,52 @@
 # Starts a fresh, empty instance at http://127.0.0.1:$VERIFY_PORT (default
 # 8090).  Ready when it prints "ready".  VERIFY_SERVER=php (default) builds the
 # PHP image from this checkout and needs a regular clone, not a git worktree.
-# VERIFY_SERVER=django runs server/ from this checkout, a worktree too, with a
-# database of its own under server/var/verify-$VERIFY_RUN.
+# VERIFY_SERVER=django runs server/ from this checkout, a worktree too, in a
+# container of the dev image (bin/serve), with a database of its own under
+# server/var/verify-$VERIFY_RUN; VERIFY_PORT=0 lets Docker pick its port.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 source "$BIN/env.sh"
-if [ "$KIND" = php ] && grep -qx "$SERVER" <<<"$(docker ps -a --format '{{.Names}}')"; then
+if grep -qx "$SERVER" <<<"$(docker ps -a --format '{{.Names}}')"; then
   echo "$SERVER already exists; run bin/cleanup first, or pick another VERIFY_RUN" >&2
   exit 1
 fi
-if grep -q ":$PORT\b" <<<"$(ss -ltn)"; then
-  echo "port $PORT is taken; set VERIFY_PORT" >&2
-  exit 1
-fi
-if [ "$KIND" = django ]; then
-  [ -e "$DJANGO_STATE" ] && { echo "$DJANGO_STATE exists; run bin/cleanup first, or pick another VERIFY_RUN" >&2; exit 1; }
-  mkdir -p "$DJANGO_STATE/data" "$DJANGO_STATE/config"
-  cd "$REPO/server"
-  uv sync --locked -q > "$EVIDENCE/launch.log" 2>&1 || { tail -20 "$EVIDENCE/launch.log" >&2; exit 1; }
-  start_django
+if [ "$KIND" = php ]; then
+  if grep -q ":$PORT\b" <<<"$(ss -ltn)"; then
+    echo "port $PORT is taken; set VERIFY_PORT" >&2
+    exit 1
+  fi
+  "$REPO/testing/docker/run-suite.sh" harness assets server > "$EVIDENCE/launch.log" 2>&1 \
+    || { tail -20 "$EVIDENCE/launch.log" >&2; exit 1; }
+  "$BIN/doctor"
   echo ready "$BASE"
   exit 0
 fi
-"$REPO/testing/docker/run-suite.sh" harness assets server > "$EVIDENCE/launch.log" 2>&1 \
-  || { tail -20 "$EVIDENCE/launch.log" >&2; exit 1; }
-"$BIN/doctor"
+[ -e "$DJANGO_STATE" ] && { echo "$DJANGO_STATE exists; run bin/cleanup first, or pick another VERIFY_RUN" >&2; exit 1; }
+publish="127.0.0.1:$PORT:8000"
+if [ "${VERIFY_PORT:-8090}" = 0 ]; then
+  publish="127.0.0.1::8000"
+else
+  owner=$(docker ps --filter "publish=$PORT" --format '{{.Names}}')
+  if [ -n "$owner" ]; then
+    echo "port $PORT is published by $owner; set VERIFY_PORT, or VERIFY_PORT=0 to let Docker pick" >&2
+    exit 1
+  fi
+fi
+mkdir -p "$DJANGO_STATE/data" "$DJANGO_STATE/config"
+docker network create "$NETWORK" > "$EVIDENCE/launch.log" 2>&1 \
+  || { cat "$EVIDENCE/launch.log" >&2; exit 1; }
+# A port another program listens on fails here, in docker's words.
+in_image --detach "$SERVER" -p "$publish" "$BIN/serve" >> "$EVIDENCE/launch.log" 2>&1 || {
+  tail -5 "$EVIDENCE/launch.log" >&2
+  echo "the server did not start on $publish; run bin/cleanup, then set VERIFY_PORT, or VERIFY_PORT=0 to let Docker pick" >&2
+  exit 1
+}
+source "$BIN/env.sh"
+for _ in $(seq "$WAIT"); do
+  answers login.php > /dev/null && break
+  [ "$(docker inspect -f '{{.State.Running}}' "$SERVER" 2>/dev/null)" = true ] || break
+  sleep 1
+done
+"$BIN/doctor" || { tail -20 "$EVIDENCE/server.log" >&2; exit 1; }
 echo ready "$BASE"
