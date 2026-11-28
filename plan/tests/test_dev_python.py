@@ -55,7 +55,8 @@ class DevPython(unittest.TestCase):
         (image / 'python3').symlink_to(sys.executable)
         self.image = image
         self.dev_log, self.host_log = self.tmp / 'dev-ran', self.tmp / 'host-ran'
-        env = {k: v for k, v in os.environ.items() if k != 'DERBYNET_DEV_TOOLS'}
+        env = dict(os.environ)
+        env.pop('DERBYNET_DEV_TOOLS', None)
         self.env = {**env, 'PATH': f'{host}:{os.environ["PATH"]}',
                     'DEV_PATH': f'{image}:{os.environ["PATH"]}',
                     'STUB_DEV_LOG': str(self.dev_log), 'STUB_HOST_LOG': str(self.host_log)}
@@ -77,6 +78,12 @@ class DevPython(unittest.TestCase):
 
     def ran(self, log):
         return log.read_text().splitlines() if log.exists() else []
+
+    def test_the_hosts_python_and_uv_are_stand_ins(self):
+        for name in ('python3', 'python3.14', 'uv'):
+            with self.subTest(name):
+                self.assertEqual(self.run_tool([name, '--version']).returncode, 127)
+        self.assertEqual(len(self.ran(self.host_log)), 3)
 
     def test_each_tool_runs_bare_through_dev_sh_with_no_host_python(self):
         for tool, opts in TOOLS.items():
@@ -137,6 +144,3 @@ class DevPython(unittest.TestCase):
                 if re.search(r'(^|[\s;&|(])(python3(\.\d+)?|uv) ', code) and 'dev.sh' not in code:
                     self.fail(f'plan/bin/{path.name}:{n} runs {line.strip()!r} on the host')
 
-
-if __name__ == '__main__':
-    unittest.main()

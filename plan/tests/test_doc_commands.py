@@ -155,16 +155,23 @@ class DocCommands(unittest.TestCase):
     def test_prose_says_which_spans_are_commands(self):
         text = ('Run `tools/x.sh --quick`, and its lines through `uv run pytest`;\n'
                 '`tools/x.sh` names it, it runs through `uv`, such as `pytest (pg)`.\n'
+                'Run `tools/r.sh`, or run `tools/s.sh`.\n'
                 '```sh\ncd server && uv run python \\\n  -m tools.y\n```\n'
-                '    python3 -I z.py\n')
+                '    python3 -I z.py \\')
         self.assertEqual(list(commands(text)),
-                         [(1, 'tools/x.sh --quick'), (1, 'uv run pytest'),
-                          (5, 'cd server && uv run python    -m tools.y'), (7, 'python3 -I z.py')])
+                         [(1, 'tools/x.sh --quick'), (1, 'uv run pytest'), (3, 'tools/r.sh'),
+                          (3, 'tools/s.sh'), (6, 'cd server && uv run python    -m tools.y'),
+                          (8, 'python3 -I z.py \\')])
 
     def test_each_part_of_a_command_line_counts(self):
         self.assertEqual(list(programs('cd server && X=1 uv run a | sudo python3 b')),
                          ['cd', 'uv', 'python3'])
+        self.assertEqual(list(programs('exec a; env b; bash c; sh d; time e')),
+                         ['a', 'b', 'c', 'd', 'e'])
 
+    def test_an_exception_names_its_file_and_its_command(self):
+        command = 'uv run python manage.py migrate'
+        self.assertTrue(excepted('docs/developer-guide.md', command))
+        self.assertFalse(excepted('docs/other.md', command))
+        self.assertFalse(excepted('docs/developer-guide.md', 'uv run pytest'))
 
-if __name__ == '__main__':
-    unittest.main()
