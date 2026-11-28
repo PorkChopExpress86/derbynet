@@ -1939,3 +1939,19 @@ def test_a_shell_mutant_that_does_not_parse_is_refused(project):
     assert run.returncode == 2, run.stdout + run.stderr
     assert "the mutant does not parse as shell (" in run.stderr
     assert (project / "tool").read_text() == SCRIPT
+
+
+def test_a_shell_script_that_did_not_parse_is_not_refused_for_it(project):
+    with_script(project)
+    # An `if` with no `fi`, after the shebang that makes it a shell script.
+    (project / "tool").write_text(SCRIPT.replace("\n", "\nif true; then\n", 1))
+    subprocess.run([*GIT, "commit", "-qam", "broken"], cwd=project, check=True)
+    run = mutate(
+        project,
+        "|| exit 3",
+        "|| (exit 3",
+        "test_tool.py::test_a_bad_argument_exits_3",
+        file="tool",
+    )
+    assert "does not parse as shell" not in run.stderr, run.stderr
+    assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout

@@ -940,6 +940,19 @@ def shell(*lines: str, path: str = "server/tools/x.sh") -> str:
         ("docker exec x pg_isready ||", []),
         # An operator inside quotes, a command substitution or a comment.
         ("echo 'a || b' \"c && d\" $(e || f)  # g || h", []),
+        ("# die here || x", []),
+        ("  # die here || x", []),
+        ('echo "a \\" || b"', []),
+        ("rm x || :", []),
+        ("cmd || \\", []),
+        # A backslash quotes in double quotes and outside them, not in
+        # single quotes; a `#` inside a word starts no comment.
+        ("echo 'a\\' || die x", [("fallback", "|| die x", "|| true")]),
+        ('echo \\" || die x', [("fallback", "|| die x", "|| true")]),
+        ("echo a#b || die x", [("fallback", "|| die x", "|| true")]),
+        # A `;` ends the fallback, but not inside brackets.
+        ("mkdir d || die x; echo y", [("fallback", "|| die x", "|| true")]),
+        ("x || ( a; b )", [("fallback", "|| ( a; b )", "|| true")]),
     ],
 )
 def test_a_shell_fallback_never_runs(line, found):
@@ -1020,6 +1033,8 @@ def test_a_script_with_a_bash_shebang_is_shell(tmp_path):
     (tmp_path / "py").write_text("#!/usr/bin/env python3\nx = a or b\n")
     assert om.is_shell(tmp_path, "tool")
     assert not om.is_shell(tmp_path, "py")
+    (tmp_path / "notes.txt").write_text("#!/bin/bash\nx || die y\n")
+    assert not om.is_shell(tmp_path, "notes.txt")
     assert om.is_shell(None, "a.sh")
     assert not om.is_shell(None, "tool")
 

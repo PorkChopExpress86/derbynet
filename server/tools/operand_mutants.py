@@ -326,7 +326,7 @@ def is_shell(root: Path | None, path: str) -> bool:
 
 
 def shell_operators(text: str) -> tuple[list[tuple[int, str]], int]:
-    """(column, operator) of each `||`, `&&` and lone `;` outside quotes and
+    """(column, operator) of each `||`, `&&` and `;` outside quotes and
     brackets, and the column a comment starts at, or the line's length."""
     found, depth, quote, i = [], 0, None, 0
     while i < len(text):
@@ -340,34 +340,32 @@ def shell_operators(text: str) -> tuple[list[tuple[int, str]], int]:
             i += 1
         elif c in "'\"":
             quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t"):
+            return found, i
         elif c in "({[":
             depth += 1
         elif c in ")}]":
             depth -= 1
-        elif depth == 0 and c == "#" and (i == 0 or text[i - 1] in " \t"):
-            return found, i
         elif depth == 0 and text[i : i + 2] in ("||", "&&"):
             found.append((i, text[i : i + 2]))
             i += 1
         elif depth == 0 and c == ";":
-            found.append((i, ";;" if text[i : i + 2] == ";;" else ";"))
-            i += text[i : i + 2] == ";;"
+            found.append((i, ";"))
         i += 1
     return found, len(text)
 
 
 def shell_mutants(text: str) -> list[tuple[str, str, str]]:
     """The mutants one line of a shell script holds (#549 retro)."""
-    if text.lstrip().startswith("#"):
-        return []
     found = []
     ops, end = shell_operators(text)
     for n, (at, op) in enumerate(ops):
-        if op not in ("||", "&&"):
+        if op == ";":
             continue
         stop = ops[n + 1][0] if n + 1 < len(ops) else end
         rest = text[at + 2 : stop].strip()
-        if rest and rest not in ("true", ":") and not rest.endswith("\\"):
+        # `|| true` is its own mutant, which mutants() drops.
+        if rest and rest != ":" and not rest.endswith("\\"):
             kind = "fallback" if op == "||" else "follow-on"
             found.append((kind, f"{op} {rest}", f"{op} true"))
     if m := SH_IF.match(text):
@@ -384,7 +382,7 @@ def shell_mutants(text: str) -> list[tuple[str, str, str]]:
             found.append(("arm", body, "; ".join(kept) or ":"))
         elif not any(re.match(r"(?:shift|break|continue)\b", k) for k in kept):
             found.append(("arm", body, ":"))
-    elif not ops and (m := SH_STOP.match(text)):
+    elif m := SH_STOP.match(text):
         found.append(("stop", m.group(1), ":"))
     return found
 
