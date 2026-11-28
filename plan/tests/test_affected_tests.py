@@ -1252,6 +1252,52 @@ class Docker(unittest.TestCase):
     def test_another_workflow_builds_no_image(self):
         self.assertNotIn('docker build', run('.github/workflows/server.yml'))
 
+    def test_its_checks_sh_line_takes_ports_of_its_own(self):
+        """Host ports 80 and 443 are taken on the owner's machine (#549 retro)."""
+        self.assertIn('README_HTTP_PORT=0 README_HTTPS_PORT=0 docker/ci/checks.sh',
+                      docker_command(run('server/docker/Dockerfile')))
+
+
+class DevImage(unittest.TestCase):
+    """The dev image's files and its wrapper map to the wrapper's tests and
+    one build of it, not to the production image's checks.sh (#549 retro)."""
+
+    TREE = {**TREE, 'server/tests/test_dev_wrapper.py': '',
+            'server/tests/test_docker_entrypoint.py': ''}
+
+    def test_a_dev_image_file_runs_the_wrapper_tests_and_no_checks_sh(self):
+        for path in ('server/docker/dev/Dockerfile', 'server/docker/dev/entrypoint.sh',
+                     'server/tools/dev.sh'):
+            with self.subTest(path):
+                out = run(path, tree=self.TREE)
+                self.assertIn('[dev-image]', section(out, path))
+                self.assertNotIn('[docker]', section(out, path))
+                self.assertNotIn('docker/ci/checks.sh', commands(out))
+                self.assertIn('tests/test_dev_wrapper.py', commands(out))
+                self.assertIn('tests/test_docker_entrypoint.py', commands(out))
+                self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
+
+    def test_the_wrapper_build_removes_its_image_and_volumes(self):
+        line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
+                    if 'tools/dev.sh true' in x)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'bin').mkdir()
+            (root / 'server' / 'tools').mkdir(parents=True)
+            log = root / 'log'
+            stub(root / 'bin' / 'docker', f'echo "docker $*" >> {log}; echo img1')
+            stub(root / 'server' / 'tools' / 'dev.sh',
+                 f'echo "dev $DERBYNET_TEST_PREFIX $*" >> {log}; exit 3')
+            env = dict(os.environ, PATH=f'{root / "bin"}:{os.environ["PATH"]}')
+            code = subprocess.run(['bash', '-c', line], cwd=root / 'server', env=env).returncode
+            calls = log.read_text().splitlines()
+        self.assertEqual(code, 3, "the status is dev.sh's")
+        prefix = calls[0].split()[1]
+        self.assertTrue(prefix.startswith('derbynet-dev-check-'), calls)
+        self.assertIn(f'docker images -q {prefix}-dev', calls)
+        self.assertIn('docker rmi img1', calls)
+        self.assertIn(f'docker volume rm {prefix}-dev-venv {prefix}-dev-cache', calls)
+
 
 class PatchedPaths(unittest.TestCase):
     def test_a_mock_patch_path_counts_as_an_import(self):

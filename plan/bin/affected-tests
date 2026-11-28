@@ -1337,7 +1337,8 @@ def cover_server_tools(plan, tree, path):
 
 
 def match_docker(path):
-    return path.startswith(f'{SERVER}/docker/') or path == '.github/workflows/image.yml'
+    return ((path.startswith(f'{SERVER}/docker/') and not match_dev_image(path))
+            or path == '.github/workflows/image.yml')
 
 
 def cover_docker(plan, tree, path):
@@ -1350,13 +1351,31 @@ def cover_docker(plan, tree, path):
     # other's (CLAUDE.md; #58 retro review).  The status is checks.sh's.
     plan.command('P=derbynet-checks-$$ && '
                  'docker build -f docker/Dockerfile -t "derbynet_server:$P" .. && '
-                 'IMAGE="derbynet_server:$P" DERBYNET_TEST_PREFIX="$P" docker/ci/checks.sh; '
+                 # Ports 0: readme-compose's own, where 80 and 443 are taken
+                 # (#549 retro).
+                 'IMAGE="derbynet_server:$P" DERBYNET_TEST_PREFIX="$P" '
+                 'README_HTTP_PORT=0 README_HTTPS_PORT=0 docker/ci/checks.sh; '
                  's=$?; docker rmi "derbynet_server:$P" >/dev/null; (exit $s)')
     plan.add(path, 'docker', 'the Docker image (#58): build it and run checks.sh '
              '(its header lists the checks; backup and upgrade run by name), then '
              'each image.yml step the diff changes, by hand against that image. '
              'The tests that name the file:',
              tree.mentions([Path(path).name, 'checks.sh' if path.endswith('.yml') else '']))
+
+
+def match_dev_image(path):
+    return path.startswith(f'{SERVER}/docker/dev/') or path == f'{SERVER}/tools/dev.sh'
+
+
+def cover_dev_image(plan, tree, path):
+    """The dev image is no production image: checks.sh tests none of it
+    (#549 retro). One build and run of the wrapper, under a prefix of its
+    own, whose image and volumes it then removes."""
+    plan.command('P=derbynet-dev-check-$$ && DERBYNET_TEST_PREFIX="$P" tools/dev.sh true; '
+                 's=$?; docker rmi $(docker images -q "$P-dev") >/dev/null; '
+                 'docker volume rm "$P-dev-venv" "$P-dev-cache" >/dev/null; (exit $s)')
+    plan.add(path, 'dev-image', 'the dev image (D146): the wrapper\'s tests, and one '
+             'build and run of it', ['tests/test_dev_wrapper.py', 'tests/test_docker_entrypoint.py'])
 
 
 RULES = (
@@ -1383,6 +1402,7 @@ RULES = (
     ('role-gates', match_role_gates, cover_role_gates),
     ('server-tools', match_server_tools, cover_server_tools),
     ('docker', match_docker, cover_docker),
+    ('dev-image', match_dev_image, cover_dev_image),
 )
 
 
