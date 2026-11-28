@@ -93,8 +93,11 @@ tools/dev.sh, which no listed mutant reached (#549 retro):
   only a stop gets `:`, and one that only moves on lists nothing;
 - a line that is a `die`, `fail` or `exit` alone, made `:`.
 
-A shell line inside a string that spans lines, such as an `awk` program,
-is read as shell too. A condition or fallback that spans lines, a
+A mutant that `bash -n` rejects, where the script passes, is not listed:
+#560's review found 7 of 1148, among them `|| {` made `|| true` and
+`exit 0 ;;` made `:`. A shebang may hold a space, `#! /bin/bash`, as the
+git hooks' do. A shell line inside a string that spans lines, such as an
+`awk` program, is read as shell too. A condition or fallback that spans lines, a
 `[[ ... ]]`'s own operators and a function's body as a whole are left to
 hand mutants.
 
@@ -133,7 +136,7 @@ SH_ARM = re.compile(r"^\s*[^\s()#][^()]*\)\s+(.+?)\s*;;\s*(?:#.*)?$")
 SH_STOP = re.compile(r"^\s*((?:die|fail|exit)(?:\s.*?)?)\s*$")
 # An arm's statements that move an option loop on, or stop it.
 SH_KEEP = re.compile(r"^(?:shift|break|continue|exit|die|fail|return)(?:\s|$)")
-SH_SHEBANG = re.compile(rb"^#!\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b")
+SH_SHEBANG = re.compile(rb"^#!\s*\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b")
 OPEN, CLOSE = "([{", ")]}"
 
 
@@ -323,6 +326,12 @@ def is_shell(root: Path | None, path: str) -> bool:
     except OSError:
         return False
     return bool(SH_SHEBANG.match(first))
+
+
+def shell_parses(text: str) -> bool:
+    """Whether `bash -n` reads the script without a syntax error."""
+    done = subprocess.run(["bash", "-n"], input=text.encode(), capture_output=True)
+    return done.returncode == 0
 
 
 def shell_operators(text: str) -> tuple[list[tuple[int, str]], int]:
@@ -718,6 +727,10 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
         starts = offsets(text) if text is not None else None
         lines = text.split("\n") if text is not None else None
         found = []
+        # A shell mutant that `bash -n` rejects, where the script passed, is
+        # dropped: #560's review found 7 of 1148, `|| {` made `|| true` among
+        # them, and each left a `--listed` round at exit 2.
+        check_shell = shell and text is not None and shell_parses(text)
         for line, row in rows:
             if code is not None and line <= len(code):
                 row = code[line - 1]
@@ -737,6 +750,10 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
                 ):
                     start = starts[line] + lines[line - 1].index(old)
                     span = (start, start + len(old))
+                    if check_shell and not shell_parses(
+                        text[:start] + new + text[start + len(old) :]
+                    ):
+                        continue
                 found.append((line, 0, Mutant(path, line, kind, old, new, span)))
         for line, kind, old, new, span in conditions:
             found.append((line, 1, Mutant(path, line, kind, old, new, span)))

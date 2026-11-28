@@ -347,7 +347,8 @@ def test_a_python_script_with_no_extension_is_read_as_python(tmp_path):
     script = tmp_path / "plan" / "bin" / "tool"
     script.parent.mkdir(parents=True)
     script.write_text("#!/usr/bin/env python3\nif (module, name) in seen:\n")
-    hook = "#! /bin/bash\nif (x) {}\necho [n for n in seen if n]\n"
+    # Neither Python nor shell, so read one line at a time as JavaScript.
+    hook = "#!/usr/bin/env node\nif (x) {}\necho [n for n in seen if n]\n"
     (tmp_path / "plan" / "bin" / "hook").write_text(hook)
     diff = (
         "+++ b/plan/bin/tool\n@@ -1,0 +2 @@\n+if (module, name) in seen:\n"
@@ -1087,3 +1088,44 @@ def test_549s_dev_sh_lists_the_branches_its_review_found_untested():
             ":",
         ),
     ]
+
+
+@pytest.mark.parametrize("first", ["#! /bin/bash", "#!/usr/bin/env zsh", "#!/bin/sh"])
+def test_a_shebang_with_a_space_or_another_shell_is_shell(tmp_path, first):
+    """.githooks/pre-push and pre-commit start `#! /bin/bash` (#560 review)."""
+    (tmp_path / "hook").write_text(f"{first}\nx || die y\n")
+    assert om.is_shell(tmp_path, "hook")
+
+
+def repo_scripts() -> list[str]:
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    return [
+        p
+        for p in tracked
+        if not p.startswith("website/")
+        and (ROOT / p).is_file()
+        and om.is_shell(ROOT, p)
+    ]
+
+
+def parses(text: str) -> bool:
+    return not subprocess.run(["bash", "-n"], input=text.encode()).returncode
+
+
+def test_each_mutant_listed_over_the_repos_scripts_parses():
+    """#560's review found 7 of 1148 that `bash -n` rejected, among them
+    `|| {` made `|| true` and `exit 0 ;;` made `:`, and each left a
+    `--listed` round at exit 2."""
+    scripts = repo_scripts()
+    assert ".githooks/pre-push" in scripts
+    broken = []
+    for path in scripts:
+        text = (ROOT / path).read_text()
+        if not parses(text):
+            continue
+        for m in om.mutants(shell(*text.split("\n"), path=path), ROOT):
+            if m.span and not parses(text[: m.span[0]] + m.new + text[m.span[1] :]):
+                broken.append(str(m))
+    assert broken == []
