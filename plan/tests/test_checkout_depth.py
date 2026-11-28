@@ -84,6 +84,10 @@ class CheckoutDepth(unittest.TestCase):
                 '      - run: true  # not plan/tests\n')
         self.assertEqual(shallow_plan_jobs(text), [])
 
+    def test_a_comment_at_the_margin_ends_no_job(self):
+        text = 'jobs:\n  a:\n# a note\n    steps:\n      - run: plan/tests\n'
+        self.assertEqual(shallow_plan_jobs(text), ['a'])
+
     def test_a_key_after_jobs_ends_the_last_job(self):
         text = 'jobs:\n  a:\n    steps: []\nenv:\n  b:\n    run: plan/tests\n'
         self.assertEqual(shallow_plan_jobs(text), [])
