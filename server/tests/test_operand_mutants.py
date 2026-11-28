@@ -999,6 +999,14 @@ def test_a_case_arm_does_nothing_but_move_on(line, new):
     assert [m[1:] for m in listed(shell(line))] == [("arm", body, new)]
 
 
+def test_an_arm_with_a_fallback_is_one_statement():
+    line = '    -x) [ -n "$2" ] || die "-x needs a value"; shift 2 ;;'
+    assert [m[1:] for m in listed(shell(line))] == [
+        ("fallback", '|| die "-x needs a value"', "|| true"),
+        ("arm", '[ -n "$2" ] || die "-x needs a value"; shift 2', "shift 2"),
+    ]
+
+
 @pytest.mark.parametrize(
     "line", ["    *) break ;;", '  "$ROOT"/*) ;;', "    --) shift; break ;;"]
 )
