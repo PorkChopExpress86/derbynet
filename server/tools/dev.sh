@@ -154,12 +154,12 @@ done
 # stdout is a pipe and whether a `timeout` runs the wrapper (#551).
 if [ -p /dev/stdout ]; then ENV+=(-e DEV_HOST_STDOUT=pipe); else ENV+=(-e DEV_HOST_STDOUT=file); fi
 pid=$PPID
-while [ "${pid:-0}" -gt 1 ]; do
+# A parent that is gone (no number) or init's ends the walk.
+while [[ $pid =~ ^(0|[1-9][0-9]*)$ ]] && [ "$pid" -gt 1 ]; do
   if [ "$(ps -o comm= -p "$pid" || true)" = timeout ]; then
     ENV+=(-e DEV_HOST_TIMEOUT=1)
     break
   fi
-  # Empty once the process is gone, which ends the walk.
   pid=$(ps -o ppid= -p "$pid" | tr -d ' ' || true)
 done
 
