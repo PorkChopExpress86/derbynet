@@ -21,7 +21,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
 # An image exists only when STUB_IMAGE_EXISTS is set; the foreground `run`
-# sleeps STUB_RUN_SLEEP seconds and exits STUB_STATUS; `exec` (pg_isready)
+# waits up to STUB_RUN_SLEEP seconds and exits STUB_STATUS, or 137 as soon
+# as an `rm` has run, as `docker rm -f` ends a real run; `exec` (pg_isready)
 # fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
 # seconds after recording itself.
 DOCKER = """#! /bin/bash
@@ -30,13 +31,19 @@ case "$1" in
   image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
   run)
     [ "$2" = -d ] && exit 0
-    sleep "${STUB_RUN_SLEEP:-0}"
+    for _ in $(seq $((${STUB_RUN_SLEEP:-0} * 10))); do
+      [ -e "$(dirname "$0")/removed" ] && exit 137
+      sleep 0.1
+    done
     exit "${STUB_STATUS:-0}" ;;
   exec)
     n=$(cat "$(dirname "$0")/pg-tries" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$(dirname "$0")/pg-tries"
     [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
-  rm) sleep "${STUB_RM_SLEEP:-0}"; echo rm-done >> "$(dirname "$0")/calls" ;;
+  rm)
+    sleep "${STUB_RM_SLEEP:-0}"
+    echo rm-done >> "$(dirname "$0")/calls"
+    touch "$(dirname "$0")/removed" ;;
 esac
 exit 0
 """
@@ -303,7 +310,7 @@ def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
     )
     stubs(tmp_path)
     (tmp_path / "bin" / "docker").write_text(
-        DOCKER.replace('sleep "${STUB_RUN_SLEEP:-0}"', copy)
+        DOCKER.replace("for _ in $(seq", f"{copy}\n    for _ in $(seq")
     )
     result, calls = dev(tmp_path, "--gh", "true", cwd=clone)
 
@@ -347,21 +354,7 @@ def start(tmp_path, clone, env):
         stderr=subprocess.PIPE,
         text=True,
         env=environment(tmp_path, env),
-        start_new_session=True,
     )
-
-
-@pytest.fixture
-def group():
-    """Kills the started runs' process groups at the end, the stand-in's
-    sleeping `run` among them, which a real `docker rm -f` would end."""
-    started = []
-    yield started
-    for proc in started:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
 
 def running(tmp_path):
@@ -371,10 +364,9 @@ def running(tmp_path):
 @pytest.mark.parametrize(
     "sig, code", [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)]
 )
-def test_a_signal_removes_the_containers_and_network(tmp_path, group, sig, code):
+def test_a_signal_removes_the_containers_and_network(tmp_path, sig, code):
     clone, _ = checkout(tmp_path)
     proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30"})
-    group.append(proc)
     wait_for(lambda: running(tmp_path), "the foreground run")
     proc.send_signal(sig)
 
@@ -385,10 +377,9 @@ def test_a_signal_removes_the_containers_and_network(tmp_path, group, sig, code)
     assert ["network", "rm", name] in calls
 
 
-def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path, group):
+def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path):
     clone, _ = checkout(tmp_path)
     proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30", "STUB_RM_SLEEP": "1"})
-    group.append(proc)
     wait_for(lambda: running(tmp_path), "the foreground run")
     proc.send_signal(signal.SIGTERM)
     wait_for(
@@ -403,12 +394,11 @@ def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path, group):
     assert ["network", "rm", options(the_run(calls), "--name")[0]] in calls
 
 
-def test_after_a_sigkill_the_next_run_takes_names_of_its_own(tmp_path, group):
+def test_after_a_sigkill_the_next_run_takes_names_of_its_own(tmp_path):
     clone, _ = checkout(tmp_path)
     proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30"})
-    group.append(proc)
     wait_for(lambda: running(tmp_path), "the foreground run")
-    os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
     proc.wait(timeout=30)
     killed = options(the_run(calls_of(tmp_path)), "--name")[0]
     (tmp_path / "bin" / "calls").unlink()
@@ -425,7 +415,9 @@ def test_the_command_reads_the_wrapper_s_stdin(tmp_path):
     clone, _ = checkout(tmp_path)
     stubs(tmp_path)
     (tmp_path / "bin" / "docker").write_text(
-        DOCKER.replace('sleep "${STUB_RUN_SLEEP:-0}"', 'cat > "$(dirname "$0")/stdin"')
+        DOCKER.replace(
+            "for _ in $(seq", 'cat > "$(dirname "$0")/stdin"\n    for _ in $(seq'
+        )
     )
     result = subprocess.run(
         ["bash", str(clone / "server" / "tools" / "dev.sh"), "cat"],
