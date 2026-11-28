@@ -347,7 +347,8 @@ def test_a_python_script_with_no_extension_is_read_as_python(tmp_path):
     script = tmp_path / "plan" / "bin" / "tool"
     script.parent.mkdir(parents=True)
     script.write_text("#!/usr/bin/env python3\nif (module, name) in seen:\n")
-    hook = "#! /bin/bash\nif (x) {}\necho [n for n in seen if n]\n"
+    # Neither Python nor shell, so read one line at a time as JavaScript.
+    hook = "#!/usr/bin/env node\nif (x) {}\necho [n for n in seen if n]\n"
     (tmp_path / "plan" / "bin" / "hook").write_text(hook)
     diff = (
         "+++ b/plan/bin/tool\n@@ -1,0 +2 @@\n+if (module, name) in seen:\n"
@@ -906,3 +907,246 @@ def test_a_guard_and_call_outside_a_js_file_move_nowhere(tmp_path, name):
         f"+{x}\n" for x in text.splitlines()
     )
     assert [m for m in om.mutants(diff, tmp_path) if m.kind == "moved"] == []
+
+
+# ----- shell scripts (#549 retro) ---------------------------------------------
+# #549's review found twelve branches of tools/dev.sh with no test: refusals
+# (`die`), case arms and `||` fallbacks, which no listed mutant reached, since
+# the lister read no shell (#549 retro).
+
+
+def shell(*lines: str, path: str = "server/tools/x.sh") -> str:
+    return f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(
+        f"+{line}\n" for line in lines
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            'mkdir -p "$D" || die "cannot make $D"',
+            [("fallback", '|| die "cannot make $D"', "|| true")],
+        ),
+        (
+            "  docker exec x pg_isready && break",
+            [("follow-on", "&& break", "&& true")],
+        ),
+        (
+            '[ $# -gt 0 ] || { usage >&2; die "give a COMMAND"; }',
+            [("fallback", '|| { usage >&2; die "give a COMMAND"; }', "|| true")],
+        ),
+        # A fallback that already does nothing, and a line that goes on.
+        ("rm -f x || true", []),
+        ("docker exec x pg_isready ||", []),
+        # An operator inside quotes, a command substitution or a comment.
+        ("echo 'a || b' \"c && d\" $(e || f)  # g || h", []),
+        # Nested brackets close one at a time.
+        ("echo $(f $(g) || h)", []),
+        ("# die here || x", []),
+        ("  # die here || x", []),
+        ('echo "a \\" || b"', []),
+        ("rm x || :", []),
+        ("cmd || \\", []),
+        # A backslash quotes in double quotes and outside them, not in
+        # single quotes; a `#` inside a word starts no comment.
+        ("echo 'a\\' || die x", [("fallback", "|| die x", "|| true")]),
+        ('echo \\" || die x', [("fallback", "|| die x", "|| true")]),
+        ("echo a#b || die x", [("fallback", "|| die x", "|| true")]),
+        # A `;` ends the fallback, but not inside brackets.
+        ("mkdir d || die x; echo y", [("fallback", "|| die x", "|| true")]),
+        ("x || ( a; b )", [("fallback", "|| ( a; b )", "|| true")]),
+    ],
+)
+def test_a_shell_fallback_never_runs(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            'if [ -n "$GH" ]; then',
+            [
+                ("condition", '[ -n "$GH" ]', "true"),
+                ("condition", '[ -n "$GH" ]', "false"),
+            ],
+        ),
+        # A while made true, or an until made false, would never end.
+        ("while read -r line; do", [("condition", "read -r line", "false")]),
+        # A head with no body, which plan/tests/test_stub_loops.py would read as
+        # an unbounded loop if it were written whole.
+        (f"{'until'} [ -s f ]; do", [("condition", "[ -s f ]", "true")]),
+    ],
+)
+def test_a_shell_condition_is_made_true_and_false(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+@pytest.mark.parametrize(
+    ("line", "new"),
+    [
+        ("    --pg) PG_WANTED=1; shift ;;", "shift"),
+        ('    -e) EXTRA+=(-e "$2"); shift 2 ;;', "shift 2"),
+        ('    DERBYNET_*) ENV+=(-e "$var") ;;', ":"),
+        # The stop stays, so an option loop still ends.
+        ('    -*) usage >&2; die "no such option: $1" ;;', 'die "no such option: $1"'),
+        ('  *) die "run it from inside $ROOT" ;;', ":"),
+        # A `;` inside quotes splits no statement.
+        ('    -x) die "a; b" ;;', ":"),
+        ('    -x) echo "a; b"; shift ;;', "shift"),
+        # A fallback inside an arm splits no statement.
+        ('    -x) die "a" || true ;;', ":"),
+    ],
+)
+def test_a_case_arm_does_nothing_but_move_on(line, new):
+    body = line.split(") ", 1)[1].rsplit(" ;;", 1)[0]
+    assert [m[1:] for m in listed(shell(line))] == [("arm", body, new)]
+
+
+def test_an_arm_with_a_fallback_is_one_statement():
+    line = '    -x) [ -n "$2" ] || die "-x needs a value"; shift 2 ;;'
+    assert [m[1:] for m in listed(shell(line))] == [
+        ("fallback", '|| die "-x needs a value"', "|| true"),
+        ("arm", '[ -n "$2" ] || die "-x needs a value"; shift 2', "shift 2"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line", ["    *) break ;;", '  "$ROOT"/*) ;;', "    --) shift; break ;;"]
+)
+def test_an_arm_that_only_moves_on_lists_nothing(line):
+    assert listed(shell(line)) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        (
+            '    die "the build of $IMAGE failed"',
+            [("stop", 'die "the build of $IMAGE failed"', ":")],
+        ),
+        ('  exit "$status"', [("stop", 'exit "$status"', ":")]),
+        # A function named die is no stop, nor is a comment.
+        ("die() {", []),
+        ("# die here", []),
+    ],
+)
+def test_a_shell_stop_does_nothing(line, found):
+    assert [m[1:] for m in listed(shell(line))] == found
+
+
+def test_a_shell_line_is_read_as_no_javascript():
+    """`if ((n > 1))` is no JavaScript `if (`."""
+    assert listed(shell("if ((n > 1)); then")) == [
+        (1, "condition", "((n > 1))", "true"),
+        (1, "condition", "((n > 1))", "false"),
+    ]
+
+
+def test_a_script_with_a_bash_shebang_is_shell(tmp_path):
+    (tmp_path / "tool").write_text("#!/usr/bin/env bash\nx || die y\n")
+    (tmp_path / "py").write_text("#!/usr/bin/env python3\nx = a or b\n")
+    assert om.is_shell(tmp_path, "tool")
+    assert not om.is_shell(tmp_path, "py")
+    (tmp_path / "notes.txt").write_text("#!/bin/bash\nx || die y\n")
+    assert not om.is_shell(tmp_path, "notes.txt")
+    assert om.is_shell(None, "a.sh")
+    assert not om.is_shell(None, "tool")
+
+
+# Lines of tools/dev.sh at 27c4c192 that hold the branches #549's review
+# round 1 found untested.
+DEV_SH_549 = [
+    '  [[ "${2:-}" == [A-Za-z_]*=* ]] || die "-e takes VAR=VALUE, not \'${2:-}\'"',
+    '    -h|--help) usage; echo "The comment at the top of $0 says more."; exit 0 ;;',
+    '    -*) usage >&2; die "no such option: $1" ;;',
+    '[ $# -gt 0 ] || { usage >&2; die "give a COMMAND to run"; }',
+    '    die "the build of $IMAGE failed"',
+    '    die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"',
+]
+
+
+def test_549s_dev_sh_lists_the_branches_its_review_found_untested():
+    """Round 1 of #549's review named dev.sh's -e, -h, no-COMMAND and
+    unknown-option refusals, and its build and Postgres-not-ready stops,
+    untested (#549 retro)."""
+    found = [m[1:] for m in listed(shell(*DEV_SH_549, path="server/tools/dev.sh"))]
+    assert found == [
+        ("fallback", "|| die \"-e takes VAR=VALUE, not '${2:-}'\"", "|| true"),
+        (
+            "arm",
+            'usage; echo "The comment at the top of $0 says more."; exit 0',
+            "exit 0",
+        ),
+        ("arm", 'usage >&2; die "no such option: $1"', 'die "no such option: $1"'),
+        ("fallback", '|| { usage >&2; die "give a COMMAND to run"; }', "|| true"),
+        ("stop", 'die "the build of $IMAGE failed"', ":"),
+        (
+            "stop",
+            'die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"',
+            ":",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("first", ["#! /bin/bash", "#!/usr/bin/env zsh", "#!/bin/sh"])
+def test_a_shebang_with_a_space_or_another_shell_is_shell(tmp_path, first):
+    """.githooks/pre-push and pre-commit start `#! /bin/bash` (#560 review)."""
+    (tmp_path / "hook").write_text(f"{first}\nx || die y\n")
+    assert om.is_shell(tmp_path, "hook")
+
+
+def repo_scripts() -> list[str]:
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    return [
+        p
+        for p in tracked
+        if not p.startswith("website/")
+        and (ROOT / p).is_file()
+        and om.is_shell(ROOT, p)
+    ]
+
+
+def parses(text: str) -> bool:
+    return not subprocess.run(["bash", "-n"], input=text.encode()).returncode
+
+
+def test_each_mutant_listed_over_the_repos_scripts_parses():
+    """#560's review found 7 of 1148 that `bash -n` rejected, among them
+    `|| {` made `|| true` and `exit 0 ;;` made `:`, and each left a
+    `--listed` round at exit 2."""
+    scripts = repo_scripts()
+    assert ".githooks/pre-push" in scripts
+    broken = []
+    for path in scripts:
+        text = (ROOT / path).read_text()
+        if not parses(text):
+            continue
+        for m in om.mutants(shell(*text.split("\n"), path=path), ROOT):
+            if m.span and not parses(text[: m.span[0]] + m.new + text[m.span[1] :]):
+                broken.append(str(m))
+    assert broken == []
+
+
+def test_a_script_that_does_not_parse_keeps_its_mutants(tmp_path):
+    """Only a mutant that breaks a script that parsed is dropped; with
+    nothing to compare, mutate.py's own `bash -n` check judges it."""
+    (tmp_path / "x.sh").write_text('if true; then\n[ -n "$1" ] || die "no"\n')
+    diff = shell("if true; then", '[ -n "$1" ] || die "no"', path="x.sh")
+    found = [m[1:] for m in listed_in(diff, tmp_path)]
+    assert ("fallback", '|| die "no"', "|| true") in found
+
+
+def test_a_script_that_parses_keeps_each_mutant_that_does(tmp_path):
+    (tmp_path / "x.sh").write_text('[ -n "$1" ] || die "no"\n')
+    diff = shell('[ -n "$1" ] || die "no"', path="x.sh")
+    assert [m[1:] for m in listed_in(diff, tmp_path)] == [
+        ("fallback", '|| die "no"', "|| true")
+    ]
+
+
+def listed_in(diff: str, root: Path) -> list[tuple[int, str, str, str]]:
+    return [(m.line, m.kind, m.old, m.new) for m in om.mutants(diff, root)]
