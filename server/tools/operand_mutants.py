@@ -376,7 +376,12 @@ def shell_mutants(text: str) -> list[tuple[str, str, str]]:
             found.append(("condition", condition, value))
     if m := SH_ARM.match(text):
         body = m.group(1)
-        parts = [part.strip() for part in body.split(";")]
+        # Split where shell_operators() finds a `;`, not inside quotes.
+        cuts = [at for at, op in shell_operators(body)[0] if op == ";"]
+        parts = [
+            body[a + 1 : b].strip()
+            for a, b in zip([-1, *cuts], [*cuts, len(body)], strict=True)
+        ]
         kept = [part for part in parts if SH_KEEP.match(part)]
         if len(kept) < len(parts):
             found.append(("arm", body, "; ".join(kept) or ":"))

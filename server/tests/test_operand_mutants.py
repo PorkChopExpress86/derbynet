@@ -989,6 +989,9 @@ def test_a_shell_condition_is_made_true_and_false(line, found):
         # The stop stays, so an option loop still ends.
         ('    -*) usage >&2; die "no such option: $1" ;;', 'die "no such option: $1"'),
         ('  *) die "run it from inside $ROOT" ;;', ":"),
+        # A `;` inside quotes splits no statement.
+        ('    -x) die "a; b" ;;', ":"),
+        ('    -x) echo "a; b"; shift ;;', "shift"),
     ],
 )
 def test_a_case_arm_does_nothing_but_move_on(line, new):
@@ -1039,29 +1042,36 @@ def test_a_script_with_a_bash_shebang_is_shell(tmp_path):
     assert not om.is_shell(None, "tool")
 
 
+# Lines of tools/dev.sh at 27c4c192 that hold the branches #549's review
+# round 1 found untested.
+DEV_SH_549 = [
+    '  [[ "${2:-}" == [A-Za-z_]*=* ]] || die "-e takes VAR=VALUE, not \'${2:-}\'"',
+    '    -h|--help) usage; echo "The comment at the top of $0 says more."; exit 0 ;;',
+    '    -*) usage >&2; die "no such option: $1" ;;',
+    '[ $# -gt 0 ] || { usage >&2; die "give a COMMAND to run"; }',
+    '    die "the build of $IMAGE failed"',
+    '    die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"',
+]
+
+
 def test_549s_dev_sh_lists_the_branches_its_review_found_untested():
     """Round 1 of #549's review named dev.sh's -e, -h, no-COMMAND and
     unknown-option refusals, and its build and Postgres-not-ready stops,
     untested (#549 retro)."""
-    lines = (ROOT / "server" / "tools" / "dev.sh").read_text().split("\n")
-    rows = {
-        (m.kind, m.old, m.new)
-        for m in om.mutants(shell(*lines, path="server/tools/dev.sh"))
-    }
-    for want in [
+    found = [m[1:] for m in listed(shell(*DEV_SH_549, path="server/tools/dev.sh"))]
+    assert found == [
         ("fallback", "|| die \"-e takes VAR=VALUE, not '${2:-}'\"", "|| true"),
         (
             "arm",
             'usage; echo "The comment at the top of $0 says more."; exit 0',
             "exit 0",
         ),
-        ("fallback", '|| { usage >&2; die "give a COMMAND to run"; }', "|| true"),
         ("arm", 'usage >&2; die "no such option: $1"', 'die "no such option: $1"'),
+        ("fallback", '|| { usage >&2; die "give a COMMAND to run"; }', "|| true"),
         ("stop", 'die "the build of $IMAGE failed"', ":"),
         (
             "stop",
             'die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"',
             ":",
         ),
-    ]:
-        assert want in rows, sorted(rows)
+    ]
