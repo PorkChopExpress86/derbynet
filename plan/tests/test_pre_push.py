@@ -633,6 +633,8 @@ class Plan(unittest.TestCase):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if os.environ.get('HANG_TERM_FILE'):
             def termed(*_):
+                # Slow to end, as dev.sh is while it removes its container.
+                time.sleep(1)
                 Path(os.environ['HANG_TERM_FILE']).write_text('TERM')
                 os._exit(143)
             signal.signal(signal.SIGTERM, termed)
@@ -806,7 +808,8 @@ class CopySignals(unittest.TestCase):
 
     def test_the_next_push_removes_a_killed_hooks_copy_and_its_checks(self):
         """It sends a TERM before the KILL, which the copy's dev.sh traps to
-        remove its container and network (#551)."""
+        remove its container and network (#551). It waits for a check that
+        takes a second to end, and no longer than the check takes."""
         term_file = self.tmp / 'termed'
         hook, pid = self.hanging(HANG_TERM_FILE=str(term_file))
         hook.kill()
@@ -817,8 +820,10 @@ class CopySignals(unittest.TestCase):
         copy = self.cache / f'derbynet-pre-push-{hook.pid}'
         self.assertTrue(copy.is_dir())
         self.assertTrue(self.running(pid))
-        again = self.start()
+        started = time.monotonic()
+        again = self.start(PRE_PUSH_KILL_WAIT='60')
         _, err = again.communicate(timeout=120)
+        self.assertLess(time.monotonic() - started, 40, 'it waited out KILL_WAIT')
         self.assertEqual(again.returncode, 0, err)
         self.assertIn(f'pre-push: removed {copy}, left by pre-push {hook.pid}, which is gone',
                       err)

@@ -51,8 +51,9 @@ case $name:${{!var:-}} in
     echo $$ >"$RAN.pid"
     while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do date >>busy; sleep 0.1; done ;;
   uv:noted)
-    # Hangs, and notes a TERM in $RAN.term before it ends.
-    trap 'echo TERM >"$RAN.term"; exit 143' TERM
+    # Hangs, and notes a TERM in $RAN.term a second after it, as dev.sh
+    # takes a while to remove its container.
+    trap 'sleep 1; echo TERM >"$RAN.term"; exit 143' TERM
     echo $$ >"$RAN.pid"
     while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do sleep 0.1; done ;;
   uv:deaf)
@@ -1102,14 +1103,18 @@ class PrMerge(unittest.TestCase):
         """The run's dev.sh traps the TERM to remove its container and
         network, which a KILL would leave (#551); a run that ignores it is
         killed (test_a_killed_pr_merge_s_run_is_cleaned_up_by_the_next's
-        `hang`)."""
+        `hang`). It waits for a run that takes a second to end, and no
+        longer than the run takes."""
         head = self.check_pair()
         self.env['STUB_UV'] = 'noted'
         proc, stub = self.start(head)
         os.kill(proc.pid, signal.SIGKILL)
         proc.communicate(timeout=60)
         del self.env['STUB_UV']
+        self.env['KILL_WAIT'] = '60'
+        started = time.monotonic()
         done = self.merge(head)
+        self.assertLess(time.monotonic() - started, 40, 'it waited out KILL_WAIT')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(Path(f'{self.ran_log}.term').read_text(), 'TERM\n')
         self.assert_gone(stub)
