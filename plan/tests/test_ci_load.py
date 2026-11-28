@@ -117,6 +117,34 @@ class Plan(unittest.TestCase):
                          ['tools/pytest-under-load.sh --loops 4 --no-load',
                           'tools/pytest-under-load.sh --flake-ticket --postgres --no-load'])
 
+    def test_the_dev_wrapper_before_the_script_is_left_to_the_runner(self):
+        """affected-tests prints each load line through the dev wrapper
+        (D146, #551), `--pg` with `--postgres`; the runner runs the script
+        itself, with the same arguments."""
+        plan = TOOL.plan(
+            '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 '
+            '--count 5 ui/tests/browser/test_a.py\n'
+            '      DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock '
+            'tools/pytest-under-load.sh -m browser -n 4 --count 5 ui/tests/browser/test_a.py\n'
+            '      tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres -m browser '
+            '-n 4 --count 5 ui/tests/browser/test_b.py\n'
+            '  tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser ui\n')
+        self.assertEqual([(c['font'], c['count']) for c in plan['commands']],
+                         [(None, 5), ('DejaVu Sans', 5), (None, 5)])
+        self.assertEqual([s['args'][:2] for s in plan['shards']],
+                         [['-m', 'browser'], ['-m', 'browser'], ['--postgres', '-m']])
+        [skip] = plan['skipped']
+        self.assertIn('D138', skip['why'])
+
+    def test_a_wrapper_shape_affected_tests_never_prints_is_no_load_command(self):
+        for line in ('tools/dev.sh --lock --pg tools/pytest-under-load.sh --count 5 x.py',
+                     'tools/dev.sh --lock tools/pytest-under-load.sh --postgres --count 5 x.py',
+                     'tools/dev.sh tools/pytest-under-load.sh --count 5 x.py',
+                     'tools/dev.sh --pg --lock tools/pytest-under-load.sh --postgres x.py',
+                     'tools/dev.sh --lock --gh tools/pytest-under-load.sh --count 5 x.py'):
+            with self.subTest(line=line):
+                self.assertIsNone(TOOL.parse_line(line))
+
     def test_shard_counts_sum_to_the_command_count(self):
         for total, per, counts in ((25, 5, [5] * 5), (5, 5, [5]), (7, 5, [4, 3]),
                                    (2, 1, [1, 1]), (1, 5, [1])):

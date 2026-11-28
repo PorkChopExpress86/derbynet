@@ -1,7 +1,9 @@
 """.githooks/pre-push runs plan/tests once on every push, in a scratch
-repository with one plan test, stand-ins for uv and check-paths.sh and the
-real source-checks.sh, and refuses a push typed after a pytest run in one
-command.
+repository with one plan test, stand-ins for uv, check-paths.sh and the dev
+wrapper and the real source-checks.sh, and refuses a push typed after a
+pytest run in one command. The host's PATH starts with a `python3`, a
+`python3.14` and a `uv` that fail and note their call, so a step that runs
+outside the wrapper's stand-in fails its test (D146, #551).
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
@@ -32,6 +34,24 @@ if [ "$1" = --docs ]; then
 fi
 echo "0 failures"
 '''
+# The dev wrapper's stand-in: it notes its options and its folder in
+# STUB_DEV_LOG and runs COMMAND there with the image's PATH, DEV_PATH, which
+# holds python3 and the uv stand-in.
+DEV_SH = '''#! /bin/bash
+opts=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    -e) opts+=" $1 $2"; shift 2 ;;
+    -*) opts+=" $1"; shift ;;
+    *) break ;;
+  esac
+done
+echo "dev.sh$opts in $PWD" >>"$STUB_DEV_LOG"
+PATH="$DEV_PATH" exec "$@"
+'''
+# What a host with no uv and no Python 3.14 runs for each of those names.
+NO_HOST = '#!/bin/sh\necho "$0 $*" >>"$STUB_HOST_LOG"\nexit 127\n'
 FAILING = '''import os
 import unittest
 
@@ -60,9 +80,30 @@ def scratch_env(tmp: Path, environ: dict | None = None) -> dict:
     stubs.mkdir()
     (stubs / 'uv').write_text(UV)
     (stubs / 'uv').chmod(0o755)
-    env.update({'PATH': f'{stubs}:{os.environ["PATH"]}', 'STUB_LOG': str(tmp / 'ran'),
+    env.update({**no_host_python(tmp, stubs), 'STUB_LOG': str(tmp / 'ran'),
                 'XDG_CACHE_HOME': str(tmp / 'cache'), **(environ or {})})
     return env
+
+
+def no_host_python(tmp: Path, image: Path | None = None) -> dict:
+    """PATH for a host with no uv and no Python 3.14: NO_HOST's `python3`,
+    `python3.14` and `uv` come first and note each call in `tmp`/host-ran.
+    DEV_PATH, the PATH DEV_SH runs its command with, holds this Python and
+    `image`, the uv stand-in's folder."""
+    host = tmp / 'host'
+    host.mkdir()
+    for name in ('python3', 'python3.14', 'uv'):
+        (host / name).write_text(NO_HOST)
+        (host / name).chmod(0o755)
+    inside = f'{image}:{os.environ["PATH"]}' if image else os.environ['PATH']
+    return {'PATH': f'{host}:{os.environ["PATH"]}', 'DEV_PATH': inside,
+            'STUB_HOST_LOG': str(tmp / 'host-ran'), 'STUB_DEV_LOG': str(tmp / 'dev-ran')}
+
+
+def write_dev_sh(root: Path):
+    (root / 'server' / 'tools').mkdir(parents=True, exist_ok=True)
+    (root / 'server' / 'tools' / 'dev.sh').write_text(DEV_SH)
+    (root / 'server' / 'tools' / 'dev.sh').chmod(0o755)
 
 
 def lay_out(repo: Path, clone: Path, plan_test: str):
@@ -71,14 +112,15 @@ def lay_out(repo: Path, clone: Path, plan_test: str):
     stand-in check-paths.sh, one plan test, and two of source-checks.sh's
     tests, test_registry.py, which names owner-decisions.md, and
     test_php_claims.py, which does not."""
-    (clone / '.githooks').mkdir(exist_ok=True)
+    (clone / '.githooks').mkdir(parents=True, exist_ok=True)
     shutil.copy(HOOK, clone / '.githooks' / 'pre-push')
+    write_dev_sh(clone)
     (clone / 'plan' / 'bin').mkdir(parents=True, exist_ok=True)
     for tool in ('commit-closes', 'pr-evidence'):
         shutil.copy(PLAN_BIN / tool, clone / 'plan' / 'bin' / tool)
     (repo / 'plan' / 'bin').mkdir(parents=True, exist_ok=True)
     shutil.copy(PLAN_BIN / 'affected-tests', repo / 'plan' / 'bin' / 'affected-tests')
-    (repo / 'server' / 'tools').mkdir(parents=True)
+    write_dev_sh(repo)
     shutil.copy(SOURCE_CHECKS, repo / 'server' / 'tools' / 'source-checks.sh')
     for rel, text in ((READER, 'DECISIONS = "owner-decisions.md"\n'),
                       ('server/tests/test_php_claims.py', '')):
@@ -91,7 +133,8 @@ def lay_out(repo: Path, clone: Path, plan_test: str):
     # The stand-ins' log and the plan test's bytecode, which the hook
     # would count as a change of the tree, as the clone's own
     # .gitignore files keep its bytecode out.
-    (repo / '.gitignore').write_text('/ran\n/cache/\n/stubs/\n__pycache__/\n')
+    (repo / '.gitignore').write_text('/ran\n/cache/\n/stubs/\n__pycache__/\n'
+                                     '/host/\n/host-ran\n/dev-ran\n')
 
 
 def push(changed, plan_test: str, shell: str = '', text: str = 'changed\n',
@@ -110,8 +153,9 @@ def push(changed, plan_test: str, shell: str = '', text: str = 'changed\n',
     'deleted' pushes a deletion of the branch. `message` is the change commit's
     message, `environ` adds variables to the hook's environment, `base_message` is
     the base commit's, `origin` makes the base commit origin/master, and
-    `other_clone` runs the hook and tools of a second checkout, as
-    core.hooksPath does, while the pushed tree holds none of the tools,
+    `other_clone` runs the hook and tools of a second checkout of the
+    repository, a linked worktree, as core.hooksPath does, while the pushed
+    tree holds none of the tools,
     `pushed_before` makes the pushed commit the head of a remote-tracking
     branch other than origin/master, and `checked_out` 'base' leaves the base
     commit checked out while the head is pushed. The change is committed on
@@ -131,14 +175,19 @@ def push(changed, plan_test: str, shell: str = '', text: str = 'changed\n',
                                   capture_output=True, text=True).stdout.strip()
 
         git('init', '-q', '-b', 'master')
-        clone = Path(main) if other_clone else repo
-        lay_out(repo, clone, plan_test)
+        staged = Path(main) / 'staged'
+        lay_out(repo, staged if other_clone else repo, plan_test)
         for name, body in (base_files or {}).items():
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(body)
         git('add', '.')
         git('commit', '-q', '-m', base_message)
         base = git('rev-parse', 'HEAD')
+        clone = repo
+        if other_clone:
+            clone = Path(main) / 'clone'
+            git('worktree', 'add', '-q', '--detach', str(clone), base)
+            shutil.copytree(staged, clone, dirs_exist_ok=True)
         if origin:
             git('update-ref', 'refs/remotes/origin/master', base)
         if ahead is not None:
@@ -172,8 +221,9 @@ def push(changed, plan_test: str, shell: str = '', text: str = 'changed\n',
                   f'{REMOTES.get(remote, base)}\n'
                   + (f'refs/heads/m {base} refs/heads/m {"0" * 40}\n' if two_commits else ''),
             capture_output=True, text=True)
-        ran = Path(tmp, 'ran')
-        result.ran = ran.read_text() if ran.exists() else ''
+        for name, log in (('ran', 'ran'), ('host', 'host-ran'), ('dev', 'dev-ran')):
+            path = Path(tmp, log)
+            setattr(result, name, path.read_text() if path.exists() else '')
         return result
 
 
@@ -582,6 +632,11 @@ class Plan(unittest.TestCase):
             return
         if os.environ.get('HANG_IGNORE_TERM'):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if os.environ.get('HANG_TERM_FILE'):
+            def termed(*_):
+                Path(os.environ['HANG_TERM_FILE']).write_text('TERM')
+                os._exit(143)
+            signal.signal(signal.SIGTERM, termed)
         Path(os.environ['HANG_PID']).write_text(str(os.getpid()))
         time.sleep(120)
 """
@@ -601,11 +656,13 @@ class CopySignals(unittest.TestCase):
         env.update(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
                    GIT_COMMITTER_EMAIL='t@t', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM='1', XDG_CACHE_HOME=str(self.cache),
-                   STUB_LOG=str(self.tmp / 'ran'), PRE_PUSH_KILL_WAIT='2')
+                   STUB_LOG=str(self.tmp / 'ran'), PRE_PUSH_KILL_WAIT='2',
+                   **no_host_python(self.tmp))
         self.env = env
         repo = self.repo
         (repo / '.githooks').mkdir(parents=True)
         shutil.copy(HOOK, repo / '.githooks' / 'pre-push')
+        write_dev_sh(repo)
         (repo / 'plan' / 'bin').mkdir(parents=True)
         for tool in ('commit-closes', 'pr-evidence'):
             shutil.copy(PLAN_BIN / tool, repo / 'plan' / 'bin' / tool)
@@ -749,7 +806,10 @@ class CopySignals(unittest.TestCase):
         self.assertTrue(live.exists())
 
     def test_the_next_push_removes_a_killed_hooks_copy_and_its_checks(self):
-        hook, pid = self.hanging()
+        """It sends a TERM before the KILL, which the copy's dev.sh traps to
+        remove its container and network (#551)."""
+        term_file = self.tmp / 'termed'
+        hook, pid = self.hanging(HANG_TERM_FILE=str(term_file))
         hook.kill()
         # The check it left holds the hook's pipes open.
         hook.wait(timeout=60)
@@ -763,6 +823,19 @@ class CopySignals(unittest.TestCase):
         self.assertEqual(again.returncode, 0, err)
         self.assertIn(f'pre-push: removed {copy}, left by pre-push {hook.pid}, which is gone',
                       err)
+        self.assertFalse(self.running(pid), 'the killed hook\'s check still runs')
+        self.assertEqual(term_file.read_text(), 'TERM')
+        self.assert_no_copy()
+
+    def test_a_left_check_that_ignores_term_is_killed(self):
+        hook, pid = self.hanging(HANG_IGNORE_TERM='1')
+        hook.kill()
+        hook.wait(timeout=60)
+        hook.stdout.close()
+        hook.stderr.close()
+        again = self.start()
+        _, err = again.communicate(timeout=120)
+        self.assertEqual(again.returncode, 0, err)
         self.assertFalse(self.running(pid), 'the killed hook\'s check still runs')
         self.assert_no_copy()
 
@@ -1160,6 +1233,49 @@ class CommitClosingKeyword(unittest.TestCase):
         self.refused(result, 'Fixes #1')
         result = push('notes/x.md', PASSING, other_clone=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class DevImage(unittest.TestCase):
+    """Each Python and uv step runs in the dev image through dev.sh, so a
+    host with no uv and no Python 3.14 pushes (D146, #551): DEV_SH stands
+    in for the wrapper, and NO_HOST's python3, python3.14 and uv come first
+    on the host's PATH."""
+
+    def test_a_push_of_server_and_plan_runs_two_image_runs_and_no_host_python(self):
+        """One run reads the shells above the hook and runs commit-closes,
+        from the hook's checkout; one runs every check, from the copy, with
+        the main .git read-only (the ticket's Risks: few runs)."""
+        result = push(('server/x.py', 'plan/x.md'), PASSING)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.host, '')
+        self.assertIn('uv run --locked ruff check', result.ran)
+        lines = result.dev.splitlines()
+        self.assertEqual(len(lines), 2, result.dev)
+        self.assertRegex(lines[0], r'^dev\.sh in /\S+$')
+        self.assertNotIn('derbynet-pre-push-', lines[0])
+        self.assertRegex(lines[1], r'^dev\.sh in /\S+/derbynet-pre-push-\d+$')
+
+    def test_a_push_outside_server_runs_plan_tests_in_the_image(self):
+        result = push('notes/x.md', PASSING)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.host, '')
+        self.assertEqual(result.ran, 'check-paths.sh --docs docs\nplan/tests\n')
+        self.assertEqual(len(result.dev.splitlines()), 2, result.dev)
+
+    def test_a_pushed_tree_with_no_dev_sh_is_refused(self):
+        """A branch cut before #549, pushed through a hook that has it."""
+        result = push('server/x.py', PASSING, other_clone=True,
+                      delete=('server/tools/dev.sh',))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('has no server/tools/dev.sh, which runs the checks in the dev image',
+                      result.stderr)
+        self.assertEqual(result.ran, '')
+
+    def test_a_refused_chained_push_runs_in_the_image_too(self):
+        result = push('notes/x.md', PASSING, ': uv run pytest -q; : git push')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('runs in the same command as a pytest run', result.stderr)
+        self.assertEqual(result.host, '')
 
 
 class GitDirUnset(unittest.TestCase):

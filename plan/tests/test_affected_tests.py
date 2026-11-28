@@ -174,9 +174,9 @@ class Everything(unittest.TestCase):
         self.assertIn('[everything]', out)
         self.assertIn('CI runs the full suites on both databases (D85)', out)
         cmds = commands(out)
-        self.assertIn('  tools/pytest-under-load.sh --no-load -n auto -m browser '
+        self.assertIn('  tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
                       'ui/tests/browser/test_kiosk_ondeck_labels.py\n', cmds)
-        self.assertNotIn('  uv run pytest -n auto\n', cmds)
+        self.assertNotIn('  tools/dev.sh uv run pytest -n auto\n', cmds)
         self.assertNotIn('-m browser ui\n', cmds)
         self.assertNotIn('tools/pytest-postgres.sh', cmds)
         self.assertNotIn('ui/tests/test_screens_tool.py', cmds)
@@ -187,7 +187,7 @@ class Everything(unittest.TestCase):
         out = run('server/derbynet/settings.py',
                   'server/ui/tests/browser/test_kiosk_ondeck_labels.py')
         self.assertIn('server/derbynet/settings.py: the database settings', out)
-        self.assertIn('  tools/pytest-under-load.sh --no-load --postgres -n auto -m browser '
+        self.assertIn('  tools/dev.sh --lock --pg tools/pytest-under-load.sh --no-load --postgres -n auto -m browser '
                       'ui/tests/browser/test_kiosk_ondeck_labels.py', commands(out))
         out = run('server/ui/tests/browser/conftest.py')
         self.assertIn('Postgres: not needed', out)
@@ -273,7 +273,7 @@ class Guide(unittest.TestCase):
                 self.assertIn('ui/tests/test_docs.py', cmds)
                 self.assertIn('tests/test_check_paths.py', cmds)
                 self.assertIn('-m browser ui/tests/browser/test_docs.py', cmds)
-                self.assertIn('  bash docs/adr/check-paths.sh --docs ../docs\n', cmds)
+                self.assertIn('  tools/dev.sh bash docs/adr/check-paths.sh --docs ../docs\n', cmds)
 
     def test_markdown_elsewhere_in_docs_is_still_docs_only(self):
         for path in ('docs/obsolete/old.md', 'docs/Quick Reference.fodt'):
@@ -313,7 +313,7 @@ class PlanTools(unittest.TestCase):
                 'server/tests/test_tool_sweep.py': 'TOOL = "plan/bin/tool"\n'}
         out = run('plan/bin/tool', tree=tree)
         self.assertIn('tests/test_tool_sweep.py', section(out, 'plan/bin/tool'))
-        self.assertIn('uv run pytest -n auto tests/test_tool_sweep.py', commands(out))
+        self.assertIn('tools/dev.sh uv run pytest -n auto tests/test_tool_sweep.py', commands(out))
         out = run('plan/bin/other', tree={**tree, 'plan/bin/other': ''})
         self.assertNotIn('test_tool_sweep', out)
 
@@ -323,7 +323,7 @@ class PlanTools(unittest.TestCase):
         out = run('plan/bin/pr-merge')
         self.assertIn('[plan-tools]', out)
         self.assertNotIn('unittest discover', commands(out))
-        self.assertIn('  tools/source-checks.sh\n', commands(out))
+        self.assertIn('  tools/dev.sh tools/source-checks.sh\n', commands(out))
 
     def test_every_diff_lists_the_quick_source_checks_before_a_push(self):
         """#373's hook found a made-up path read as a cite late in its run,
@@ -333,7 +333,7 @@ class PlanTools(unittest.TestCase):
                 out = run(path)
                 self.assertIn('Before each push, from server/', commands(out))
                 self.assertTrue(out.endswith(
-                    'about 15 min, #373 retro):\n  tools/source-checks.sh --quick\n'), out)
+                    'about 15 min, #373 retro):\n  tools/dev.sh tools/source-checks.sh --quick\n'), out)
 
     def test_the_pre_push_hook_runs_plan_tests(self):
         self.assertIn('[plan-tools]', run('.githooks/pre-push'))
@@ -857,22 +857,22 @@ class TestFile(unittest.TestCase):
     def test_a_browser_test_runs_itself_under_the_browser_marker(self):
         out = run('server/ui/tests/browser/test_kiosk_ondeck_labels.py')
         self.assertIn('[test-file] the test file itself\n', out)
-        self.assertIn('tools/pytest-under-load.sh --no-load -n auto -m browser '
+        self.assertIn('tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
                       'ui/tests/browser/test_kiosk_ondeck_labels.py', commands(out))
-        self.assertNotIn('uv run pytest -n auto ui/', commands(out))
+        self.assertNotIn('tools/dev.sh uv run pytest -n auto ui/', commands(out))
 
     def test_a_layout_test_repeats_5_per_font(self):
         path = 'server/ui/tests/browser/test_layout.py'
         tree = {**TREE, path: TREE['server/ui/tests/browser/test_kiosk_ondeck_labels.py']}
         out = run(path, tree=tree)
         self.assertIn('test_layout.py: 5 repeats, deterministic', out)
-        self.assertIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/pytest-under-load.sh '
+        self.assertIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh '
                       '-m browser -n 4 --count 5', out)
 
     def test_a_kiosk_layout_test_repeats_5_in_the_default_font_only_under_load(self):
         out = run('server/ui/tests/browser/test_kiosk_ondeck_labels.py')
         self.assertIn('test_kiosk_ondeck_labels.py: 5 repeats, deterministic', out)
-        self.assertNotIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/pytest-under-load.sh '
+        self.assertNotIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh '
                          '-m browser', out)
 
     def test_a_test_that_holds_a_request_repeats_25(self):
@@ -883,13 +883,13 @@ class TestFile(unittest.TestCase):
     def test_a_marked_file_outside_browser_runs_under_the_marker(self):
         out = run('server/ui/tests/test_screens_tool.py')
         self.assertIn('-m browser ui/tests/test_screens_tool.py', commands(out))
-        self.assertNotIn('uv run pytest -n auto ui/tests/test_screens_tool.py',
+        self.assertNotIn('tools/dev.sh uv run pytest -n auto ui/tests/test_screens_tool.py',
                          commands(out))
 
     def test_a_file_with_one_marked_test_runs_both_ways(self):
         out = commands(run('server/ui/tests/test_mixed.py'))
-        self.assertIn('uv run pytest -n auto ui/tests/test_mixed.py', out)
-        self.assertIn('tools/pytest-under-load.sh --no-load -n auto -m browser '
+        self.assertIn('tools/dev.sh uv run pytest -n auto ui/tests/test_mixed.py', out)
+        self.assertIn('tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
                       'ui/tests/test_mixed.py', out)
 
     def test_only_the_browser_lines_run_through_the_no_load_rerun(self):
@@ -900,11 +900,11 @@ class TestFile(unittest.TestCase):
         out = commands(run('server/derbynet/settings.py', 'server/ui/tests/test_mixed.py',
                            'server/ui/tests/browser/test_kiosk_ondeck_labels.py'))
         browser = 'ui/tests/browser/test_kiosk_ondeck_labels.py ui/tests/test_mixed.py'
-        self.assertIn(f'  tools/pytest-under-load.sh --no-load -n auto -m browser {browser}\n', out)
-        self.assertIn(f'  tools/pytest-under-load.sh --no-load --postgres -n auto -m browser {browser}\n', out)
-        self.assertIn('  DERBYNET_BROWSER_FONT="DejaVu Sans" tools/pytest-under-load.sh --no-load -n auto -m browser '
+        self.assertIn(f'  tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser {browser}\n', out)
+        self.assertIn(f'  tools/dev.sh --lock --pg tools/pytest-under-load.sh --no-load --postgres -n auto -m browser {browser}\n', out)
+        self.assertIn('  DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
                       'ui/tests/browser/test_kiosk_ondeck_labels.py\n', out)
-        self.assertIn('  uv run pytest -n auto tests ui/tests/test_mixed.py\n', out)
+        self.assertIn('  tools/dev.sh uv run pytest -n auto tests ui/tests/test_mixed.py\n', out)
         self.assertIn('  tools/pytest-postgres.sh -n auto tests ui/tests/test_mixed.py\n', out)
         self.assertNotIn('pytest -n auto -m browser', out)
 
@@ -929,7 +929,8 @@ class TestFile(unittest.TestCase):
         self.assertGreaterEqual(len(script), 4, out)
         for line in script:
             self.assertRegex(line, r'^(DERBYNET_BROWSER_FONT="DejaVu Sans" )?'
-                             r'tools/pytest-under-load\.sh --flake-ticket ')
+                             r'tools/dev\.sh --lock( --pg)? tools/pytest-under-load\.sh '
+                             r'--flake-ticket ')
         self.assertEqual(out.replace('tools/pytest-under-load.sh --flake-ticket ',
                                      'tools/pytest-under-load.sh '), plain)
         self.assertNotIn('--flake-ticket', plain)
@@ -940,7 +941,7 @@ class TestFile(unittest.TestCase):
         out = run('server/ui/tests/test_mixed.py', tree=tree)
         self.assertIn('  server/ui/tests/test_mixed.py: the root conftest imports it', out)
         self.assertIn('CI runs the full suites on both databases (D85)', out)
-        self.assertNotIn('  uv run pytest -n auto\n', commands(out))
+        self.assertNotIn('  tools/dev.sh uv run pytest -n auto\n', commands(out))
         self.assertEqual(section(out, 'server/ui/tests/test_mixed.py').splitlines()[1:], [
             '  [test-file] the test file itself, and the tests and conftest folders '
             'that import it (#371 retro)',
@@ -979,8 +980,8 @@ class TestHelper(unittest.TestCase):
         out = run('server/racing/engine/tests/golden.py')
         self.assertIn('the root conftest imports it', out)
         self.assertIn('CI runs the full suites on both databases (D85)', out)
-        self.assertIn('  uv run pytest -n auto racing/engine/tests', commands(out))
-        self.assertNotIn('  uv run pytest -n auto\n', commands(out))
+        self.assertIn('  tools/dev.sh uv run pytest -n auto racing/engine/tests', commands(out))
+        self.assertNotIn('  tools/dev.sh uv run pytest -n auto\n', commands(out))
 
 
 class TestData(unittest.TestCase):
@@ -995,7 +996,7 @@ class TestData(unittest.TestCase):
     def test_a_fixture_maps_to_the_test_that_names_it(self):
         out = run('server/racing/engine/tests/data/tables.json')
         self.assertIn('[test-data]', out)
-        self.assertIn('  uv run pytest -n auto racing/engine/tests', commands(out))
+        self.assertIn('  tools/dev.sh uv run pytest -n auto racing/engine/tests', commands(out))
 
 
 class Model(unittest.TestCase):
@@ -1160,7 +1161,7 @@ class UiPage(unittest.TestCase):
         self.assertIn('ui/tests/browser/test_kiosk_ondeck_labels.py', run_)
         self.assertIn('ui/tests/test_kiosk_pages.py', run_)
         self.assertNotIn('test_dashboard.py', run_)
-        self.assertIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/pytest-under-load.sh '
+        self.assertIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh '
                       '--no-load -n auto -m browser '
                       'ui/tests/browser/test_kiosk_ondeck_labels.py', run_)
 
@@ -1302,12 +1303,12 @@ class Fallback(unittest.TestCase):
     def test_an_unmapped_server_file_falls_back_to_its_app_and_says_so(self):
         out = run('server/ui/middleware.py')
         self.assertIn('[fallback] no rule maps it to a test', out)
-        self.assertIn('uv run pytest -n auto ui/tests', commands(out))
+        self.assertIn('tools/dev.sh uv run pytest -n auto ui/tests', commands(out))
 
     def test_a_top_level_server_file_falls_back_to_server_tests(self):
         out = run('server/manage.py')
         self.assertIn('[fallback]', out)
-        self.assertIn('uv run pytest -n auto tests', commands(out))
+        self.assertIn('tools/dev.sh uv run pytest -n auto tests', commands(out))
 
     def test_an_unmapped_file_outside_server_leaves_everything_to_ci(self):
         out = run('.gitattributes')
@@ -1324,7 +1325,7 @@ class BeforeTheHandOff(unittest.TestCase):
 
     def test_a_changed_test_file_lists_its_docstring_claims(self):
         out = run('server/ui/tests/test_dashboard.py', 'server/ui/tests/test_kiosk_pages.py')
-        self.assertIn('  uv run python tools/docstring_claims.py ui/tests/test_dashboard.py '
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py ui/tests/test_dashboard.py '
                       'ui/tests/test_kiosk_pages.py\n', before_hand_off(out))
         self.assertNotIn('docstring_claims', commands(out))
         self.assertNotIn('operand_mutants', out)
@@ -1335,7 +1336,7 @@ class BeforeTheHandOff(unittest.TestCase):
         every changed file found 28 claims unlisted, and the hand-off
         restarted. #317 added 11 rows after a merge (#317 and #341 retro)."""
         out = run('server/ui/tests/test_dashboard.py', 'server/ui/tests/test_kiosk_pages.py')
-        self.assertIn('  uv run python tools/docstring_claims.py --check <the PR body draft> '
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py --check <the PR body draft> '
                       'ui/tests/test_dashboard.py ui/tests/test_kiosk_pages.py\n',
                       before_hand_off(out))
 
@@ -1345,7 +1346,7 @@ class BeforeTheHandOff(unittest.TestCase):
         review)."""
         out = run('server/ui/tests/test_dashboard.py', 'server/ui/tests/test_kiosk_pages.py')
         for path in ('ui/tests/test_dashboard.py', 'ui/tests/test_kiosk_pages.py'):
-            self.assertIn(f'  uv run python tools/mutate.py --listed --file {path} -- '
+            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file {path} -- '
                           '<the node ids of the tests that call its helpers>\n',
                           before_hand_off(out))
         self.assertNotIn('mutate.py', commands(out))
@@ -1358,11 +1359,11 @@ class BeforeTheHandOff(unittest.TestCase):
         rows for the conftest's `_intercepted` (#347 retro)."""
         out = run('server/ui/tests/browser/conftest.py', 'server/ui/tests/test_dashboard.py')
         files = 'ui/tests/browser/conftest.py ui/tests/test_dashboard.py'
-        self.assertIn(f'  uv run python tools/docstring_claims.py {files}\n',
+        self.assertIn(f'  tools/dev.sh uv run python tools/docstring_claims.py {files}\n',
                       before_hand_off(out))
-        self.assertIn(f'  uv run python tools/docstring_claims.py --check <the PR body draft> '
+        self.assertIn(f'  tools/dev.sh uv run python tools/docstring_claims.py --check <the PR body draft> '
                       f'{files}\n', before_hand_off(out))
-        self.assertIn('  uv run python tools/mutate.py --listed --file '
+        self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file '
                       'ui/tests/browser/conftest.py -- ', before_hand_off(out))
         self.assertIn('[everything] a shared conftest', out)
         out = run('server/ui/tests/gone/conftest.py')
@@ -1373,9 +1374,9 @@ class BeforeTheHandOff(unittest.TestCase):
                      'server/ui/static/ui/kiosk-ondeck.js'):
             with self.subTest(path=path):
                 out = run(path)
-                self.assertIn('  uv run python tools/operand_mutants.py\n',
+                self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py\n',
                               before_hand_off(out))
-                self.assertIn('  uv run python tools/mutate.py --listed -- <the node ids',
+                self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed -- <the node ids',
                               before_hand_off(out))
                 self.assertNotIn('operand_mutants', commands(out))
                 self.assertNotIn('mutate.py', commands(out))
@@ -1393,15 +1394,15 @@ class BeforeTheHandOff(unittest.TestCase):
         cited the review's probe, which no test held; cutting it cost a
         third head and its load runs (#348 retro)."""
         out = run('server/core/tests/factories.py', 'server/ui/tests/test_dashboard.py')
-        self.assertIn('  uv run python tools/docstring_claims.py ui/tests/test_dashboard.py '
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py ui/tests/test_dashboard.py '
                       'core/tests/factories.py\n', before_hand_off(out))
-        self.assertIn('  uv run python tools/docstring_claims.py --check <the PR body draft> '
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py --check <the PR body draft> '
                       'ui/tests/test_dashboard.py core/tests/factories.py\n',
                       before_hand_off(out))
         self.assertNotIn('operand_mutants', out)
         self.assertNotIn('--file core/tests/factories.py', out)
         out = run('server/core/tests/gone_helper.py', 'server/ui/tests/test_dashboard.py')
-        self.assertIn('  uv run python tools/docstring_claims.py ui/tests/test_dashboard.py\n',
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py ui/tests/test_dashboard.py\n',
                       before_hand_off(out))
 
     def test_a_plan_tool_and_its_test_list_both(self):
@@ -1413,9 +1414,9 @@ class BeforeTheHandOff(unittest.TestCase):
                 'plan/bin/hook': '#! /bin/bash\n', 'plan/bin/tool.sh': '#!python\n',
                 'plan/bin/notes': 'python, with no shebang\n'}
         out = run('plan/bin/tool', 'plan/tests/test_tool.py', tree=tree)
-        self.assertIn('  uv run python tools/docstring_claims.py ../plan/tests/test_tool.py\n',
+        self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py ../plan/tests/test_tool.py\n',
                       before_hand_off(out))
-        self.assertIn('  uv run python tools/operand_mutants.py\n', before_hand_off(out))
+        self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py\n', before_hand_off(out))
         out = run('plan/bin/hook', 'plan/bin/tool.sh', 'plan/bin/notes', 'plan/bin/gone',
                   'plan/README.md',
                   'plan/tests/gone.py', tree=tree)
@@ -1465,13 +1466,13 @@ class GitDiff(unittest.TestCase):
             out = affected()
             self.assertIn('server/awards/editing.py\n', out)
             self.assertIn('Postgres: not needed', out)
-            self.assertIn('  uv run python tools/operand_mutants.py --base HEAD~1\n',
+            self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py --base HEAD~1\n',
                           before_hand_off(out))
-            self.assertIn('  uv run python tools/mutate.py --listed --base HEAD~1 -- ',
+            self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --base HEAD~1 -- ',
                           before_hand_off(out))
             # D123: from git, --check asks only for the claims the diff adds
             # or changes (#374); --stdin keeps every claim (BeforeTheHandOff).
-            self.assertIn('  uv run python tools/docstring_claims.py --check '
+            self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py --check '
                           '<the PR body draft> --base HEAD~1 ', before_hand_off(out))
             editing.write_text('Award.objects.all()\n\n\nNAME = Award.objects.get()\n')
             out = affected()
@@ -1749,6 +1750,7 @@ class MasterMoved(unittest.TestCase):
             out = subprocess.run([sys.executable, '-I', str(AFFECTED)], cwd=root, env=env,
                                  capture_output=True, text=True, check=True).stdout
         self.assertIn('master touches plan after the clone (plan/)', out)
+        self.assertNotIn('git fetch failed', out)
 
     def test_a_fetch_that_hangs_reads_origin_master_as_last_fetched(self):
         env = {**git_env(), 'AFFECTED_FETCH_TIMEOUT': '1'}
@@ -1773,6 +1775,32 @@ class MasterMoved(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('git fetch took over 1.0 s, so this reads origin/master as last '
                       'fetched', done.stdout)
+
+    def test_a_fetch_that_fails_says_so(self):
+        """As in a worktree whose main .git the dev wrapper mounts read-only
+        (#551)."""
+        env = git_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*argv):
+                subprocess.run(['git', *argv], cwd=root, env=env, check=True,
+                               capture_output=True)
+
+            for rel, text in TREE.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            git('init', '-q', '-b', 'master')
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+            git('remote', 'add', 'origin', str(root / 'gone'))
+            done = subprocess.run([sys.executable, '-I', str(AFFECTED)], cwd=root, env=env,
+                                  capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout, r'git fetch failed \(.*gone.*\), so this reads '
+                         r'origin/master as last fetched; in a worktree, run it through '
+                         r'tools/dev\.sh --git-write')
 
     def test_a_base_with_no_new_commit_names_none(self):
         out = moved()
@@ -1806,7 +1834,7 @@ class ImportOnlyThroughGit(unittest.TestCase):
         self.assertIn('ui/tests/browser/test_sheet.py: 25 repeats, involves timing',
                       repeats(out))
         self.assertIn(f'not an import-only move (D97): {why}', repeats(out))
-        self.assertIn(f'      tools/{LOAD_RUN}{targets}\n', repeats(out))
+        self.assertIn(f'      tools/dev.sh --lock tools/{LOAD_RUN}{targets}\n', repeats(out))
 
     def test_a_move_takes_no_repeats(self):
         out = moved()
@@ -1859,7 +1887,7 @@ class ImportOnlyThroughGit(unittest.TestCase):
         out = run(SHEET, HELPERS, tree=tree)
         self.assertIn('--stdin has no BASE to compare with, so no file counts as an '
                       'import-only move, D97: each keeps its count', repeats(out))
-        self.assertIn(f'      tools/{LOAD_RUN}\n', repeats(out))
+        self.assertIn(f'      tools/dev.sh --lock tools/{LOAD_RUN}\n', repeats(out))
         self.assertIn('the whole file (D101): --stdin has no BASE to compare with',
                       repeats(out))
         self.assertNotIn('import-only (D97): none', out)
@@ -3316,7 +3344,7 @@ class FontUnderLoad(unittest.TestCase):
             'Its one DejaVu Sans run is the DERBYNET_BROWSER_FONT line under '
             '"Run from server/" below, with no load and no --count, on the load '
             'lock (D138).\n')
-    HAND_OFF = ('  DERBYNET_BROWSER_FONT="DejaVu Sans" tools/pytest-under-load.sh --no-load -n auto -m browser '
+    HAND_OFF = ('  DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
                 'ui/tests/browser/test_kiosk_ondeck_labels.py\n')
     LAYOUT = 'ui/tests/browser/test_layout.py'
 
@@ -3328,7 +3356,8 @@ class FontUnderLoad(unittest.TestCase):
         out = lines(MEASURING_HEAD, base=MEASURING_BASE, rel=self.KIOSK,
                     postgres=postgres)
         self.assertIn(f'{self.KIOSK}: 5 repeats, deterministic', out)
-        self.assertIn(f'      tools/pytest-under-load.sh {pg}-m browser -n 4 '
+        wrapper = 'tools/dev.sh --lock --pg' if postgres else 'tools/dev.sh --lock'
+        self.assertIn(f'      {wrapper} tools/pytest-under-load.sh {pg}-m browser -n 4 '
                       f'--count 5 {self.KIOSK}::TestBoard::test_one\n', out)
         self.assertIn(self.NOTE, out)
         self.assertEqual(dejavu_commands(out), [])
@@ -3354,7 +3383,7 @@ class FontUnderLoad(unittest.TestCase):
         self.assertNotIn('D133', out)
 
     def test_another_file_that_measures_text_keeps_both_fonts_under_load(self):
-        run = (f'tools/pytest-under-load.sh -m browser -n 4 --count 5 '
+        run = (f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 '
                f'{TIMER}::TestBoard::test_one\n')
         out = lines(MEASURING_HEAD, base=MEASURING_BASE)
         self.assertIn(f'      {run}', out)
@@ -3384,17 +3413,17 @@ class FontUnderLoad(unittest.TestCase):
         out = run('server/ui/tests/browser/test_kiosk_ondeck_labels.py')
         file = 'ui/tests/browser/test_kiosk_ondeck_labels.py'
         self.assertIn(f'{file}: 5 repeats, deterministic', out)
-        self.assertIn(f'      tools/pytest-under-load.sh -m browser -n 4 --count 5 {file}\n', out)
+        self.assertIn(f'      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 {file}\n', out)
         self.assertIn(self.NOTE, out)
         self.assertEqual(dejavu_commands(out), [self.HAND_OFF.strip()])
         self.assertIn(self.HAND_OFF, commands(out))
 
     def test_another_measuring_file_still_gets_the_dejavu_load_run_beside_the_hand_off(self):
         out = run(f'server/{self.LAYOUT}', tree=self.layout_tree())
-        load = f'tools/pytest-under-load.sh -m browser -n 4 --count 5 {self.LAYOUT}'
+        load = f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 {self.LAYOUT}'
         self.assertEqual(dejavu_commands(out), [
             f'{self.DEJAVU} {load}',
-            f'{self.DEJAVU} tools/pytest-under-load.sh --no-load -n auto -m browser '
+            f'{self.DEJAVU} tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
             f'{self.LAYOUT}'])
         self.assertNotIn('tools/hold-load-lock.sh', out)
         self.assertNotIn('D133: a kiosk file', out)
@@ -3405,7 +3434,7 @@ class FontUnderLoad(unittest.TestCase):
         in_kiosk = dejavu_commands(out, kiosk)
         self.assertEqual(len(in_kiosk), 1)
         self.assertNotIn('--count', in_kiosk[0])
-        self.assertIn('tools/pytest-under-load.sh --no-load ', in_kiosk[0])
+        self.assertIn('tools/dev.sh --lock tools/pytest-under-load.sh --no-load ', in_kiosk[0])
         self.assertEqual(len(dejavu_commands(out, self.LAYOUT)), 2)
 
 
@@ -3424,7 +3453,7 @@ class LoadRepeats(unittest.TestCase):
                       '        TestBoard::test_two: reads start\n'
                       f'      a flake ticket repeats the whole file {TIMER} 25 times '
                       'instead, on the database it failed on (D101)\n'
-                      '      tools/pytest-under-load.sh -m browser -n 4 --count 25 '
+                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 25 '
                       f'{TIMER}::test_races {TIMER}::TestBoard::test_two\n', out)
 
     def test_a_deterministic_file_keeps_5_per_font(self):
@@ -3432,7 +3461,7 @@ class LoadRepeats(unittest.TestCase):
             .replace('locator("#board")', 'locator("#board").bounding_box()')
         head = edit('assert self.n\n', 'assert self.n == 1\n', base)
         out = lines(head, base=base, postgres=True)
-        run = (f'tools/pytest-under-load.sh --postgres -m browser -n 4 --count 5 '
+        run = (f'tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres -m browser -n 4 --count 5 '
                f'{TIMER}::TestBoard::test_one\n')
         self.assertIn(f'{TIMER}: 5 repeats, deterministic', out)
         self.assertIn(f'      {run}', out)
@@ -3443,7 +3472,7 @@ class LoadRepeats(unittest.TestCase):
         self.assertIn('      the whole file (D101): the module-level LANES is new or '
                       'changed, and it is no import-only move (D97: line 6 is new or '
                       'changed)\n'
-                      '      tools/pytest-under-load.sh -m browser -n 4 --count 25 '
+                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 25 '
                       f'{TIMER}\n', out)
         self.assertNotIn('a flake ticket', out)
 

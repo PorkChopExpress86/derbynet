@@ -21,15 +21,14 @@ database.md	A whole event with its photos	1	docker cp /path/to/pack42 derbynet:/
 database.md	A whole event with its photos	1	docker exec -u derbynet derbynet python manage.py import_derbynet /tmp/pack42/derbynet.sqlite3 --event "Pack 42 2025"	stage import-plain
 database.md	A whole event with its photos	1	docker compose cp /path/to/pack42 server:/tmp/pack42	reason `/path/to/pack42` is the reader's own folder of an older DerbyNet's database; stage import-compose copies a folder it makes from transfer/tests/fixtures/legacy the same way, then runs the next command as written
 database.md	A whole event with its photos	1	docker compose exec -u derbynet server python manage.py import_derbynet /tmp/pack42/derbynet.sqlite3 --event "Pack 42 2025"	stage import-compose
-developer-guide.md	Set up	1	uv sync	stage dev-setup
-developer-guide.md	Set up	1	uv run python manage.py migrate	stage dev-setup
-developer-guide.md	Set up	1	uv run python manage.py runserver	reason starts the development server in the foreground and never returns; the shell-suite block below runs it with `&` (stage dev-shell-suite)
-developer-guide.md	Run the tests	1	uv run pytest -n auto	reason runs the whole suite; in its place server.yml's pytest job runs `uv run pytest -v -rs -n auto`, and its legacy-api job `uv run pytest -v -rs -n auto legacy_api`
-developer-guide.md	Run the tests	1	uv run ruff check	workflow server.yml
-developer-guide.md	Run the tests	1	uv run ruff format --check	workflow server.yml
-developer-guide.md	Run the tests	1	uv run python manage.py makemigrations --check --dry-run	workflow server.yml
-developer-guide.md	The browser tests	1	uv run playwright install chromium	stage dev-browser
-developer-guide.md	The browser tests	1	uv run pytest -m browser ui	reason runs the whole browser suite; in its place server.yml's ui job runs `uv run pytest -v -rs -n auto -m browser ui`
+developer-guide.md	Set up	1	tools/dev.sh uv sync	stage dev-setup
+developer-guide.md	Set up	1	tools/dev.sh uv run python manage.py migrate	stage dev-setup
+developer-guide.md	Run the tests	1	tools/dev.sh uv run pytest -n auto	reason runs the whole suite; in its place server.yml's pytest job runs `uv run pytest -v -rs -n auto` on the runner, and its legacy-api job `uv run pytest -v -rs -n auto legacy_api`
+developer-guide.md	Run the tests	1	tools/dev.sh uv run ruff check	workflow server.yml
+developer-guide.md	Run the tests	1	tools/dev.sh uv run ruff format --check	workflow server.yml
+developer-guide.md	Run the tests	1	tools/dev.sh uv run python manage.py makemigrations --check --dry-run	workflow server.yml
+developer-guide.md	The browser tests	1	tools/dev.sh uv run pytest -m browser ui	reason runs the whole browser suite; in its place server.yml's ui job runs `uv run pytest -v -rs -n auto -m browser ui` on the runner
+developer-guide.md	The browser tests	1	tools/dev.sh uv run pytest -m browser ui/tests/browser/test_harness.py	stage dev-browser
 developer-guide.md	Run the shell suite against Django	1	cd server	stage dev-shell-suite
 developer-guide.md	Run the shell suite against Django	1	export DERBYNET_ENABLE_TEST_ENDPOINTS=1	stage dev-shell-suite
 developer-guide.md	Run the shell suite against Django	1	uv run python manage.py migrate	stage dev-shell-suite

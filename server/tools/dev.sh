@@ -23,6 +23,10 @@
 # takes its network and container names from PREFIX and this script's pid,
 # and removes both when it exits (D115).  Every DERBYNET_ variable of the
 # host is passed on, except DERBYNET_LOAD_LOCK, which names a host path.
+# The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
+# mounted read-only at its host path when it exists, so a tool reads a PR
+# body or an issue body drafted there (`plan/bin/pr-evidence N --check`,
+# `plan/lint-issues.py --file`, #551).
 #
 #   --pg         a sibling postgres:17 on the run's network, with the image,
 #                credentials and database of server.yml's pytest job, and
@@ -115,6 +119,11 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-venv:/venv" -v "$PREFIX-dev-cache:/home/dev/.cache")
+DRAFTS="${XDG_CACHE_HOME:-$HOME/.cache}/derbynet-drafts"
+if [ -d "$DRAFTS" ]; then
+  DRAFTS="$(cd "$DRAFTS" && pwd -P)"
+  MOUNTS+=(-v "$DRAFTS:$DRAFTS:ro")
+fi
 GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" ||
   die "$ROOT is not a git checkout"
 case "$GIT_COMMON/" in
@@ -167,8 +176,14 @@ if [ -n "$PG_WANTED" ]; then
     docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break
     sleep 1
   done
-  docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null ||
-    die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"
+  if ! docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then
+    # Its last lines say why: a busy machine once gave up waiting with no
+    # message (#52 retro, tools/pytest-postgres.sh).
+    echo "dev.sh: Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT);" \
+         "its last log lines:" >&2
+    docker logs --tail 20 "$PG" >&2 || true
+    exit 2
+  fi
   ENV+=(-e "DATABASE_URL=postgres://postgres:postgres@$PG:5432/derbynet")
 fi
 

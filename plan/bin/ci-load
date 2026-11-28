@@ -17,7 +17,10 @@ or a `::error::` line and exits 1.
 `plan` reads what `plan/bin/affected-tests` printed for the head and writes
 the plan as JSON: each load command, the shards it splits into, and each line
 it skipped. A load command is a line whose words are an optional
-`DERBYNET_BROWSER_FONT="..."` and then `tools/pytest-under-load.sh`; its
+`DERBYNET_BROWSER_FONT="..."`, then optionally the dev wrapper as
+affected-tests prints it, `tools/dev.sh --lock`, or `tools/dev.sh --lock
+--pg` before a `--postgres` script (D146, #551), which the runner leaves
+out, and then `tools/pytest-under-load.sh`; its
 `--count N` splits into shards of at most `--per-shard` (default 5), the
 counts summing to N, each shard keeping the command's other arguments and
 its font. Any other line that runs `tools/pytest-under-load.sh` or
@@ -67,6 +70,9 @@ from pathlib import Path
 
 SCRIPT = 'tools/pytest-under-load.sh'
 HOLDER = 'tools/hold-load-lock.sh'
+# The dev wrapper's words before the script on a line affected-tests prints
+# (#551): the runner runs the script itself.
+WRAPPERS = (['tools/dev.sh', '--lock', '--pg'], ['tools/dev.sh', '--lock'])
 FONT = re.compile(r'DERBYNET_BROWSER_FONT=(.*)')
 SHA = re.compile(r'[0-9a-f]{40}')
 SMALL = re.compile(r'[1-9][0-9]?')
@@ -93,7 +99,15 @@ def parse_line(line):
     if words and FONT.fullmatch(words[0]):
         font = FONT.fullmatch(words[0])[1]
         words = words[1:]
+    pg = None
+    for wrapper in WRAPPERS:
+        if words[:len(wrapper)] == wrapper:
+            words, pg = words[len(wrapper):], '--pg' in wrapper
+            break
     if not words or words[0] != SCRIPT:
+        return None
+    # The wrapper's --pg goes with the script's --postgres, and only with it.
+    if pg is not None and pg != ('--postgres' in own_options(words[1:])):
         return None
     return font, words[1:]
 

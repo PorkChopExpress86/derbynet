@@ -25,11 +25,14 @@ The plan lives in GitHub issues on PorkChopExpress86/derbynet, labeled `django-m
 ## Edit an issue body
 
 ```bash
-gh issue view N --repo PorkChopExpress86/derbynet --json body --jq .body > /tmp/bodyN.md
-# edit /tmp/bodyN.md
-python3 -I plan/lint-issues.py --file N=/tmp/bodyN.md
-gh issue edit N --repo PorkChopExpress86/derbynet --body-file /tmp/bodyN.md
+mkdir -p ~/.cache/derbynet-drafts/N
+gh issue view N --repo PorkChopExpress86/derbynet --json body --jq .body > ~/.cache/derbynet-drafts/N/body.md
+# edit ~/.cache/derbynet-drafts/N/body.md
+server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file "N=$HOME/.cache/derbynet-drafts/N/body.md"
+gh issue edit N --repo PorkChopExpress86/derbynet --body-file ~/.cache/derbynet-drafts/N/body.md
 ```
+
+The lint runs in the dev image (D146), which sees the checkout and the drafts folder, so the body lives in one of them.
 
 A ticket's Goal states the symptom to make pass, and leaves the mechanism to the first Scope box. When Current PHP behavior or Scope marks an observation or a cause unverified ("not yet verified", "observed once", "not reproduced", "suspect"), the lint flags each Goal line that asserts a cause as fact ("can land", "because", "caused by", "due to"). #282's Goal said CI's run "can land it on one worker" while its Current PHP behavior called the failure "observed once" and its suspect "not yet verified", and the mechanism proved false.
 
@@ -37,7 +40,7 @@ A ticket's repro, written from an agent's report too, starts at what a page send
 
 A body for an issue not created yet lints with `--file 0=PATH`, as a new open issue with the labels `--labels kind:ticket,ready-for-agent` names (default `kind:ticket`). `plan/tests/` tests the lint against a fake `gh`; CI runs it.
 
-The lint reads every other issue live, so a reference or dependency is checked against the whole plan. It needs `gh` on `PATH`, or `GH=/path/to/gh`. CI runs it in `.github/workflows/plan-checks.yml`.
+The lint reads every other issue live, so a reference or dependency is checked against the whole plan. It needs `gh` logged in, which `--gh` passes to the image, or `GH=/path/to/gh` on a host with Python. CI runs it in `.github/workflows/plan-checks.yml`.
 
 Because plan-checks.yml lints the live bodies on every PR that changes `plan/`, a new lint rule that flags existing bodies keeps its own PR red until those bodies are edited, and bodies live in GitHub, not in the PR. The PR ships with a draft of each fixed body (`bodies/N.md` in the ticket's drafts folder), written by a script that asserts each replacement applies once, and `lint-issues.py --file N=bodies/N.md` on each as its evidence. The lead applies them with `gh issue edit` once review passes and before `plan/bin/pr-merge`. #346's rule flagged 52 sentences in 12 bodies, and the lead learned at merge time that "fixed in the same PR" could not happen (#346 retro).
 

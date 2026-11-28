@@ -14,12 +14,12 @@ The PHP server under `website/` is frozen: fix every defect in the Django port (
 
 ## Running things
 
-- Django checks (pytest, ruff, migrations, xdist rules): `server/README.md`; run them from `server/` with `uv run`.
+- The host needs only docker, bash, git and gh (D146): Django checks (pytest, ruff, migrations, xdist rules), plan/tests and the `plan/bin` Python tools run in the dev image through `server/tools/dev.sh`, as `server/README.md` ("In the dev image") shows; run the Django ones from `server/` as `tools/dev.sh uv run ...`.
 - Builds and tests run in containers through `testing/docker/run-suite.sh`; the host has no PHP, Java, or Ant. Run it from a regular clone, not a git worktree.
 - To see what PHP does with one script, from a worktree too: `testing/docker/php-scratch.sh` (usage in `testing/README.md`).
 - Tests that pass on SQLite can fail on Postgres, which CI also runs. Check with `server/tools/pytest-postgres.sh`.
 - Give each concurrent run its own `DERBYNET_TEST_PREFIX`, and remove that prefix's containers, images, and volumes afterwards. Every `docker run` names its volumes with the prefix, or passes `--rm` (D115).
-- Run `python3 -I plan/lint-issues.py --file N=PATH` on a plan issue body before every `gh issue edit` (steps in `plan/README.md`).
+- Run `server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file N=PATH` on a plan issue body before every `gh issue edit` (steps in `plan/README.md`).
 - Wait for and merge PRs with `plan/bin/pr-wait` and `plan/bin/pr-merge`, which pin the merge to the head SHA that passed.
 
 ## Delegating

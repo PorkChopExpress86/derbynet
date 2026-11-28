@@ -66,6 +66,15 @@ case $name:${{!var:-}} in
 esac
 '''
 
+# The dev wrapper's stand-in: it notes its options and folder in $DEV_RAN
+# and runs the command where it is, with the stand-ins above on PATH.
+DEV_SH = '''#!/bin/bash
+opts=
+while [ "${1#-}" != "$1" ]; do opts+=" $1"; shift; done
+echo "dev.sh$opts $PWD" >>"$DEV_RAN"
+exec "$@"
+'''
+
 # Every check passed (the --jq filter prints nothing) and the PR closes
 # nothing, so only the base check can refuse. `pr merge` is logged.
 FAKE_GH = '''#!{python}
@@ -135,10 +144,14 @@ class PrMerge(unittest.TestCase):
         for name in ('python3', 'uv'):
             (stubs / name).write_text(STUB.format(python=sys.executable))
             (stubs / name).chmod(0o755)
+        # pr-merge looks for docker, which only the stand-in dev.sh would run.
+        (stubs / 'docker').write_text('#!/bin/sh\nexit 1\n')
+        (stubs / 'docker').chmod(0o755)
         self.ran_log = self.tmp / 'ran'
+        self.dev_ran = self.tmp / 'dev-ran'
         self.cache = self.tmp / 'cache'
         self.env.update(PATH=f'{stubs}:{os.environ["PATH"]}', RAN=str(self.ran_log),
-                        XDG_CACHE_HOME=str(self.cache))
+                        DEV_RAN=str(self.dev_ran), XDG_CACHE_HOME=str(self.cache))
         self.work = self.tmp / 'work'
         self.git('init', '-q', '--bare', '-b', 'master', str(self.tmp / 'origin.git'), cwd=self.tmp)
         self.git('clone', '-q', str(self.tmp / 'origin.git'), str(self.work), cwd=self.tmp)
@@ -146,6 +159,7 @@ class PrMerge(unittest.TestCase):
         script = self.work / 'server' / 'tools' / 'source-checks.sh'
         script.parent.mkdir(parents=True)
         shutil.copy(SOURCE_CHECKS, script)
+        (script.parent / 'dev.sh').write_text(DEV_SH)
         self.git('add', '.')
         self.git('commit', '-q', '-m', 'the real source checks')
         self.git('push', '-q', 'origin', 'HEAD:master')
@@ -242,6 +256,8 @@ class PrMerge(unittest.TestCase):
         self.assertNotIn('kiosk.css', done.stderr.split('For the combined diff')[0])
         self.assertIn('--base-checked', done.stderr)
         self.assertIn('affected-tests: 3 changed files (stdin)', done.stderr)
+        # It runs in the dev image, from the checkout (D146, #551).
+        self.assertEqual(self.dev_ran.read_text(), f'dev.sh {self.work}\n')
 
     def test_base_checked_merges_and_is_not_passed_to_gh(self):
         head = self.pr('plan/AGENT-BRIEF.md')
@@ -689,6 +705,11 @@ class PrMerge(unittest.TestCase):
             self.assertFalse(int(mask, 16) & (1 << (signal.SIGINT - 1)), ran)
         self.assertEqual(len(re.findall(r'^  SigIgn ', ran, re.M)), 2, ran)
         self.assertIn('  server/tests/test_php_claims.py\n', ran)
+        # The script runs in the dev image, from the worktree, which the
+        # wrapper mounts with the main .git writable (#551).
+        (dev,) = self.dev_ran.read_text().splitlines()
+        self.assertRegex(dev, rf'^dev\.sh --git-write {re.escape(str(self.cache))}'
+                              r'/derbynet-pr-merge\.\w+$')
         self.assertIn('the source checks passed on #7', done.stderr)
         self.assert_no_worktree()
         self.assertEqual(self.passed(), f'{head} {master}\n')
@@ -761,17 +782,19 @@ class PrMerge(unittest.TestCase):
         self.assertEqual(self.merged(), '')
         self.assert_no_worktree()
 
-    def test_with_no_uv_it_fails_saying_so(self):
-        """The source checks need uv (#311's Risks)."""
+    def test_with_no_docker_it_fails_saying_so(self):
+        """The source checks run in the dev image (D146, #551), as they
+        needed uv on the host before (#311's Risks)."""
         head = self.check_pair()
-        path = [d for d in os.environ['PATH'].split(':') if d and not (Path(d) / 'uv').exists()]
+        path = [d for d in os.environ['PATH'].split(':')
+                if d and not (Path(d) / 'docker').exists()]
         if not shutil.which('git', path=':'.join(path)):
-            self.skipTest('git sits beside uv')
-        (self.tmp / 'stubs' / 'uv').unlink()
+            self.skipTest('git sits beside docker')
+        (self.tmp / 'stubs' / 'docker').unlink()
         self.env['PATH'] = ':'.join([str(self.tmp / 'stubs'), *path])
         done = self.merge(head)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn('not merging #7; uv is not on PATH, and server/tools/source-checks.sh '
+        self.assertIn('not merging #7; docker is not on PATH, and server/tools/dev.sh '
                       'needs it', done.stderr)
         self.assertEqual(self.ran(), '')
         self.assertEqual(self.merged(), '')

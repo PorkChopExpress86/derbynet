@@ -38,10 +38,10 @@
 #   import-plain     docs/database.md's import into the docker run container:
 #                    the import makes one more event
 #   import-compose   its import through Compose, the same way
-#   dev-setup        docs/developer-guide.md's Set up commands, from server/
-#                    (uv sync, migrate)
-#   dev-browser      its browser install, from server/: Playwright's Chromium
-#                    is there
+#   dev-setup        docs/developer-guide.md's Set up commands, from server/,
+#                    through the dev wrapper (uv sync, migrate)
+#   dev-browser      its one-file browser run, from server/, through the dev
+#                    wrapper: the image's Chromium is there
 #   dev-shell-suite  its shell-suite block from the repository root: a
 #                    development server in the background, and
 #                    testing/reset-database.sh against it
@@ -57,7 +57,8 @@
 #   ghcr.io server image the guides name, so `docker run` finds it without
 #   a pull; DERBYNET_IMAGE names the same image in a registry that the script
 #   starts (guide-registry, on 127.0.0.1:5000), so `docker compose pull` pulls.
-#   The dev stages set DERBYNET_DATA_DIR to a folder of the script's.
+#   The dev stages set DERBYNET_DATA_DIR to a folder of the script's under
+#   server/var/, inside the checkout the dev image mounts (#551).
 # - docs/database.md copies the reader's own folder, /path/to/pack42; the
 #   import stages copy one they make from transfer/tests/fixtures/legacy,
 #   then run the import as written.
@@ -81,6 +82,10 @@ REG=""
 GUARDED=""
 WORK="${GUIDE_WORK:-$(mktemp -d)}"
 mkdir -p "$WORK"
+# The dev stages' data, inside the checkout, which is all a run in the dev
+# image sees of the host (#551); named for WORK, so the stages of one job
+# share it, and removed with it.
+DEV_DATA="$SERVER_DIR/var/guide-commands-$(basename "$WORK")"
 
 fail() { echo "FAILED: $*" >&2; diagnostics; exit 1; }
 say() { echo "== $*"; }
@@ -133,7 +138,7 @@ reset_guide_state() {
 cleanup() {
     local status=$?
     trap - EXIT
-    [ -n "${GUIDE_WORK:-}" ] || rm -rf "$WORK"
+    [ -n "${GUIDE_WORK:-}" ] || rm -rf "$WORK" "$DEV_DATA"
     [ -n "$GUARDED" ] || exit "$status"
     for pid in $(jobs -p); do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
     reset_guide_state || true
@@ -405,7 +410,7 @@ stage_import_compose() {
 }
 
 stage_dev_setup() {
-    export DERBYNET_DATA_DIR="$WORK/dev-data"
+    export DERBYNET_DATA_DIR="$DEV_DATA"
     cd "$SERVER_DIR"
     run_guide dev-setup
     [ -f "$DERBYNET_DATA_DIR/derbynet.sqlite3" ] || fail "migrate made no database in $DERBYNET_DATA_DIR"
@@ -415,7 +420,7 @@ stage_dev_setup() {
 stage_dev_browser() {
     cd "$SERVER_DIR"
     run_guide dev-browser
-    uv run --locked python -c 'import os, sys
+    tools/dev.sh uv run --locked python -c 'import os, sys
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     print(p.chromium.executable_path)
@@ -430,7 +435,7 @@ wait_for_server() { # wait_for_server <where> <command>: a command ending in & s
 }
 
 stage_dev_shell_suite() {
-    export DERBYNET_DATA_DIR="$WORK/dev-data"
+    export DERBYNET_DATA_DIR="$DEV_DATA"
     cd "$ROOT"
     set -m
     run_guide dev-shell-suite wait_for_server

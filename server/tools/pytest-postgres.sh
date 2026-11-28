@@ -6,41 +6,37 @@
 #
 # Usage: server/tools/pytest-postgres.sh [pytest argument ...]
 #
-# Run it from anywhere; it runs `uv run pytest` in server/.  The container
-# listens on a free port of localhost and takes its name from this process.
-# The image, credentials and database name are the ones the `server` job in
-# .github/workflows/server.yml uses; change them together.
+# Run it from anywhere in the checkout.  It runs itself in the dev image
+# through `tools/dev.sh --pg` (D146, #551), whose postgres:17 sibling on the
+# run's network has the image, credentials and database of the `server` job
+# in .github/workflows/server.yml, waits DERBYNET_PG_WAIT seconds (default
+# 120) for it, prints its last log lines when it never answers, and removes
+# it when the run ends.  There, with DATABASE_URL naming that Postgres, it
+# runs `uv run pytest` in server/ with its arguments.  A DATABASE_URL that
+# names a Postgres is used as it is, so tools/pytest-under-load.sh --postgres
+# runs it in the image under `tools/dev.sh --pg`, and a CI runner with a
+# Postgres service runs it with no image; a DATABASE_URL that names another
+# database is refused.
 
-set -e -E -o pipefail
+set -e -o pipefail
 
 SERVER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-NAME="derbynet-pytest-postgres-$$"
-trap 'docker rm -f -v "$NAME" >/dev/null 2>&1 || true' EXIT
-
-# Say which step failed: a busy machine once gave up waiting for Postgres
-# with no message and an empty pytest log (#52 retro).
-trap 'echo "pytest-postgres.sh: line $LINENO: \`$BASH_COMMAND\` failed" >&2' ERR
-
-docker run -d --name "$NAME" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=derbynet \
-       -p 127.0.0.1::5432 postgres:17 >/dev/null
-PORT="$(docker port "$NAME" 5432/tcp | sed -n '1s/.*://p')"
-# Under CPU load Postgres can take over 30 s. The image's first start runs a
-# server for initdb on the socket only, then restarts it, so wait on TCP:
-# the socket answered during that first server (#54 retro).
-WAIT="${DERBYNET_PG_WAIT:-120}"
-for _ in $(seq 1 "$WAIT"); do
-  docker exec "$NAME" pg_isready -h 127.0.0.1 -U postgres -q && break
-  sleep 1
-done
-if ! docker exec "$NAME" pg_isready -h 127.0.0.1 -U postgres -q; then
-  echo "pytest-postgres.sh: Postgres in $NAME was not ready after $WAIT s" \
-       "(set DERBYNET_PG_WAIT); its last log lines:" >&2
-  docker logs --tail 20 "$NAME" >&2 || true
-  exit 1
+case "${DATABASE_URL:-}" in
+  postgres://* | postgresql://*)
+    # tools/pytest-under-load.sh starts its busy loops once this file exists.
+    if [ -n "${DERBYNET_PG_READY_FILE:-}" ]; then touch "$DERBYNET_PG_READY_FILE"; fi
+    cd "$SERVER_DIR"
+    exec uv run pytest "$@" ;;
+  '') ;;
+  *)
+    echo "pytest-postgres.sh: DATABASE_URL names no Postgres ('${DATABASE_URL%%:*}:...');" \
+         "unset it, and the run starts a Postgres of its own" >&2
+    exit 2 ;;
+esac
+if ! command -v docker >/dev/null; then
+  echo "pytest-postgres.sh: no docker here and no DATABASE_URL: in the dev image," \
+       "run it under tools/dev.sh --pg, which sets DATABASE_URL" >&2
+  exit 2
 fi
-trap - ERR
-# tools/pytest-under-load.sh starts its busy loops once this file exists.
-if [ -n "${DERBYNET_PG_READY_FILE:-}" ]; then touch "$DERBYNET_PG_READY_FILE"; fi
-
 cd "$SERVER_DIR"
-DATABASE_URL="postgres://postgres:postgres@127.0.0.1:$PORT/derbynet" uv run pytest "$@"
+exec tools/dev.sh --pg tools/pytest-postgres.sh "$@"

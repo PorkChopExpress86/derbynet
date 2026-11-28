@@ -17,7 +17,7 @@ whether master fails it too:
 
     new    media/tests/test_photo_races.py::test_a_rotation_during_a_render_...
       not in this PR's diff: before a rerun, repeat it on origin/master, from server/:
-      tools/pytest-under-load.sh --loops 12 -n auto --count 180 media/tests/...
+      tools/dev.sh --lock tools/pytest-under-load.sh --loops 12 -n auto --count 180 media/tests/...
 
 A parametrized id repeats only its own case, spelled as each repeat's node
 id (`'path::test[param-'{1..180}'-180]'`).
@@ -196,7 +196,7 @@ def repro(test: str, count: int = 180) -> str:
                   + shlex.quote(f"-{count}]"))
     else:
         target = test
-    return (f"tools/pytest-under-load.sh --loops 12 {browser}-n auto"
+    return (f"tools/dev.sh --lock tools/pytest-under-load.sh --loops 12 {browser}-n auto"
             f" --count {count} {target}")
 
 

@@ -25,8 +25,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 # run-env and
 # waits up to STUB_RUN_SLEEP seconds and exits STUB_STATUS, or 137 as soon
 # as an `rm` has run, as `docker rm -f` ends a real run; `exec` (pg_isready)
-# fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
-# seconds after recording itself.
+# fails its first STUB_PG_FAILS times; `logs` prints one line; and `rm`
+# sleeps STUB_RM_SLEEP seconds after recording itself.
 DOCKER = """#! /bin/bash
 { printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
 case "$1" in
@@ -44,6 +44,7 @@ case "$1" in
     n=$(cat "$(dirname "$0")/pg-tries" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$(dirname "$0")/pg-tries"
     [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
+  logs) echo "stub postgres: the last log line" ;;
   rm)
     sleep "${STUB_RM_SLEEP:-0}"
     echo rm-done >> "$(dirname "$0")/calls"
@@ -481,9 +482,38 @@ def test_pg_that_never_answers_stops_before_the_command(tmp_path):
 
     assert result.returncode == 2
     assert "was not ready after 2 s" in result.stderr
+    # Its log says why, as tools/pytest-postgres.sh's did (#52 retro).
+    pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
+    assert ["logs", "--tail", "20", pg] in calls
+    assert "stub postgres: the last log line" in result.stderr
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
     pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
     assert ["rm", "-f", "-v", pg.replace("-dev-pg-", "-dev-"), pg] in calls
+
+
+@pytest.mark.parametrize("xdg", [False, True])
+def test_the_drafts_folder_is_mounted_read_only_at_its_host_path(tmp_path, xdg):
+    """A PR body drafted under ~/.cache/derbynet-drafts/N/ is outside the
+    checkout, and `pr-evidence N --check` reads it in the image (#551)."""
+    clone, _ = checkout(tmp_path)
+    cache = tmp_path / ("xdg" if xdg else ".cache")
+    (cache / "derbynet-drafts" / "551").mkdir(parents=True)
+    env = {"XDG_CACHE_HOME": str(cache)} if xdg else {}
+    result, calls = dev(tmp_path, "true", cwd=clone, env=env)
+
+    assert result.returncode == 0, result.stderr
+    drafts = cache.resolve() / "derbynet-drafts"
+    assert f"{drafts}:{drafts}:ro" in options(the_run(calls), "-v")
+
+
+def test_no_drafts_folder_mounts_none(tmp_path):
+    clone, _ = checkout(tmp_path)
+    (tmp_path / "xdg").mkdir()
+    _, calls = dev(
+        tmp_path, "true", cwd=clone, env={"XDG_CACHE_HOME": str(tmp_path / "xdg")}
+    )
+
+    assert not any("derbynet-drafts" in v for v in options(the_run(calls), "-v"))
 
 
 def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):

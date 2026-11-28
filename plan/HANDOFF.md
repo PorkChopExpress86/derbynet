@@ -47,7 +47,7 @@ The repo carries the code and the plan. The items below live outside it and must
 
 - `docker`: every PHP build and test runs in containers through `testing/docker/run-suite.sh`, so the host needs no PHP, Java, or Ant.
 - `gh` (GitHub CLI). Log in with `gh auth login`, and make sure the token has the `repo` and `workflow` scopes.
-- `uv`, for `server/` (`uv sync`, `uv run pytest`). Python 3.14.
+- No uv and no Python: `server/`'s checks, plan/tests, the `plan/bin` tools, the issue lint and the pre-push hook's steps run in the dev image through `server/tools/dev.sh` (D146), which builds the image the first time (`server/README.md`, "In the dev image").
 - `jq`.
 - In each clone, `git config core.hooksPath .githooks`, which turns on the pre-push lint (`.githooks/pre-push`). Worktrees share the clone's setting.
 - For the Playwright MCP browser, run `npx -y playwright install --with-deps chrome` once, with sudo.
