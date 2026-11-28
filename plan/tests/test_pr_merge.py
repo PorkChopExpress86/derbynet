@@ -1115,6 +1115,18 @@ class PrMerge(unittest.TestCase):
         self.assert_gone(stub)
         self.assert_no_worktree()
 
+    def test_a_left_run_that_ignores_the_term_is_killed(self):
+        head = self.check_pair()
+        self.env['STUB_UV'] = 'deaf'
+        proc, stub = self.start(head)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=60)
+        del self.env['STUB_UV']
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assert_gone(stub)
+        self.assert_no_worktree()
+
     def test_a_live_pr_merge_s_worktree_is_left_alone(self):
         """A worktree whose owner still runs is another pr-merge's run."""
         self.cache.mkdir()
