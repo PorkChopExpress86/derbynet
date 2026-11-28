@@ -19,10 +19,11 @@ SCRIPT = ROOT / "server" / "tools" / "dev.sh"
 CONTEXT = ROOT / "server" / "docker" / "dev"
 WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
-# Records each call as its arguments, one a line, then a `--` line. An
-# image exists only when STUB_IMAGE_EXISTS is set; the foreground `run`
-# sleeps STUB_RUN_SLEEP seconds and exits STUB_STATUS, and `rm` sleeps
-# STUB_RM_SLEEP seconds after recording itself.
+# Records each call's arguments, each on its own line, then a `--` line.
+# An image exists only when STUB_IMAGE_EXISTS is set; the foreground `run`
+# sleeps STUB_RUN_SLEEP seconds and exits STUB_STATUS; `exec` (pg_isready)
+# fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
+# seconds after recording itself.
 DOCKER = """#! /bin/bash
 { printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
 case "$1" in
@@ -31,6 +32,10 @@ case "$1" in
     [ "$2" = -d ] && exit 0
     sleep "${STUB_RUN_SLEEP:-0}"
     exit "${STUB_STATUS:-0}" ;;
+  exec)
+    n=$(cat "$(dirname "$0")/pg-tries" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$(dirname "$0")/pg-tries"
+    [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
   rm) sleep "${STUB_RM_SLEEP:-0}"; echo rm-done >> "$(dirname "$0")/calls" ;;
 esac
 exit 0
@@ -100,7 +105,7 @@ def environment(tmp_path, env):
 
 
 def calls_of(tmp_path):
-    """Each docker call as its argument list; gh's calls as one string."""
+    """Each docker call as its argument list; each gh call as a string."""
     path = tmp_path / "bin" / "calls"
     found, current = [], []
     for line in path.read_text().splitlines() if path.exists() else []:
@@ -414,3 +419,59 @@ def test_after_a_sigkill_the_next_run_takes_names_of_its_own(tmp_path, group):
     name = options(the_run(calls), "--name")[0]
     assert name != killed
     assert ["network", "create", name] in calls
+
+
+def test_the_command_reads_the_wrapper_s_stdin(tmp_path):
+    clone, _ = checkout(tmp_path)
+    stubs(tmp_path)
+    (tmp_path / "bin" / "docker").write_text(
+        DOCKER.replace('sleep "${STUB_RUN_SLEEP:-0}"', 'cat > "$(dirname "$0")/stdin"')
+    )
+    result = subprocess.run(
+        ["bash", str(clone / "server" / "tools" / "dev.sh"), "cat"],
+        cwd=clone,
+        input="from the host\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "bin" / "stdin").read_text() == "from the host\n"
+
+
+def test_pg_waits_until_postgres_answers_on_tcp(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--pg", "true", cwd=clone, env={"STUB_PG_FAILS": "2"})
+
+    assert result.returncode == 0, result.stderr
+    assert len([c for c in calls if c[0] == "exec"]) == 4
+    assert all("-h" in c and "127.0.0.1" in c for c in calls if c[0] == "exec")
+
+
+def test_pg_that_never_answers_stops_before_the_command(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--pg",
+        "true",
+        cwd=clone,
+        env={"STUB_PG_FAILS": "99", "DERBYNET_PG_WAIT": "2"},
+    )
+
+    assert result.returncode == 2
+    assert "was not ready after 2 s" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+    pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
+    assert ["rm", "-f", "-v", pg.replace("-dev-pg-", "-dev-"), pg] in calls
+
+
+def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "-e", "A=b c", "true", cwd=clone)
+    assert "A=b c" in options(the_run(calls), "-e")
+
+    result, _ = dev(tmp_path, "-e", "A", "true", cwd=clone)
+    assert result.returncode == 2
+    assert "-e takes VAR=VALUE, not 'A'" in result.stderr
