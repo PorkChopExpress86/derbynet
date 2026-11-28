@@ -1531,12 +1531,38 @@ check_timer() {
     [ "$bad" = 0 ] || fail "$bad of the timer page's files did not answer 200 with their type"
 }
 
-RUNNER_TEMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$PREFIX.XXXXXX")"
-trap 'cleanup; rm -rf "$RUNNER_TEMP_DIR"' EXIT
+# host_listens <port>: whether a socket on this host listens on TCP <port>,
+# read from /proc/net/tcp and tcp6 rather than by connecting to it.
+host_listens() {
+    awk -v port="$(printf ':%04X' "$1")" \
+        '$4 == "0A" && substr($2, length($2) - 4) == port {found = 1} END {exit !found}' \
+        /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+# readme-compose publishes README_HTTP_PORT and README_HTTPS_PORT, 80 and 443
+# when unset; a port another server holds stops it near the end of a full run
+# (about 25 min in), so it is refused before the first check.  #537's and
+# #549's runs here each lost one (#549 retro).
+readme_ports_free() {
+    local pair name value port
+    for pair in README_HTTP_PORT=80 README_HTTPS_PORT=443; do
+        name="${pair%=*}"
+        value="${!name:-${pair#*=}}"
+        port="${value##*:}"
+        [ "$port" != 0 ] || continue
+        ! host_listens "$port" || fail "host port $port is taken, so readme-compose" \
+            "cannot publish it: set README_HTTP_PORT=0 README_HTTPS_PORT=0 for free" \
+            "ports, or name the checks to run without readme-compose"
+    done
+}
+
 [ $# -gt 0 ] || set -- tls secret user upload bind-mount uid-env uid-root uid-takeover \
     uid-exec client-ip forwarded-proto stop \
     reload timeout engine postgres-password exec-database root bad-env allowed-hosts docs timer \
     caddy old-cert readme-compose acme
+[[ " $* " != *" readme-compose "* ]] || readme_ports_free
+RUNNER_TEMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$PREFIX.XXXXXX")"
+trap 'cleanup; rm -rf "$RUNNER_TEMP_DIR"' EXIT
 for check in "$@"; do
     case "$check" in
         tls) check_tls ;;

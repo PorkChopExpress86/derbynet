@@ -13,8 +13,11 @@ gave 4 passed in #58's retro review (tests/workflow_steps.py).
 
 import os
 import re
+import socket
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from tests.file_kinds import exec_files
 from tests.workflow_steps import steps
@@ -723,17 +726,20 @@ def test_no_guide_example_names_the_image_from_before_caddy():
     )
 
 
-def run_checks(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """checks.sh with a docker that does nothing, so its cleanup runs here
-    (#530 retro)."""
+def run_checks(tmp_path: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    """checks.sh with a docker that does nothing but log its arguments to
+    docker.log, so its cleanup runs here (#530 retro)."""
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "docker").write_text(
+        f'#!/bin/sh\necho "$*" >> {tmp_path / "docker.log"}\nexit 0\n'
+    )
     (bin_dir / "docker").chmod(0o755)
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "RUNNER_TEMP": str(tmp_path),
+        **env,
     }
     return subprocess.run(
         [str(CHECKS), *args], capture_output=True, text=True, env=env, timeout=60
@@ -751,3 +757,54 @@ def test_an_unknown_name_says_only_that(tmp_path):
     done = run_checks(tmp_path, "quick")
     assert done.returncode == 1
     assert done.stderr == "FAILED: no check named quick\n"
+
+
+def docker_calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "docker.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.fixture
+def taken_port():
+    """A port a socket of this test listens on."""
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        yield held.getsockname()[1]
+
+
+def test_a_taken_readme_port_is_refused_before_any_check(tmp_path, taken_port):
+    """#537's and #549's full runs each stopped at readme-compose, about 25
+    min in, on a host port 80 another server held (#549 retro)."""
+    done = run_checks(
+        tmp_path,
+        "tls",
+        "readme-compose",
+        README_HTTP_PORT=f"127.0.0.1:{taken_port}",
+        README_HTTPS_PORT="0",
+    )
+    assert done.returncode == 1
+    assert f"FAILED: host port {taken_port} is taken" in done.stderr
+    assert "README_HTTP_PORT=0 README_HTTPS_PORT=0" in done.stderr
+    assert not [c for c in docker_calls(tmp_path) if c.startswith(("run", "compose"))]
+
+
+def test_the_https_port_is_probed_too(tmp_path, taken_port):
+    done = run_checks(
+        tmp_path,
+        "readme-compose",
+        README_HTTP_PORT="0",
+        README_HTTPS_PORT=str(taken_port),
+    )
+    assert done.returncode == 1
+    assert f"FAILED: host port {taken_port} is taken" in done.stderr
+
+
+def test_port_0_and_a_run_without_readme_compose_probe_nothing(tmp_path, taken_port):
+    done = run_checks(tmp_path / "a", "nosuch", README_HTTP_PORT=str(taken_port))
+    assert done.stderr == "FAILED: no check named nosuch\n"
+    done = run_checks(
+        tmp_path / "b", "readme-compose", README_HTTP_PORT="0", README_HTTPS_PORT="0"
+    )
+    assert "is taken" not in done.stderr
+    assert any(c.startswith("compose") for c in docker_calls(tmp_path / "b"))

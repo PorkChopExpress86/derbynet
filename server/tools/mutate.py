@@ -29,7 +29,12 @@ Every pytest run it starts loads `tools/kill_guard.py` (`-p kill_guard`), so
 that turns a parsed pid into the wrong one, as retro-391's `$PPID` named
 `systemd --user` and ended the desktop session, fails its test instead of
 signalling it. A run in which the guard refused a signal reads `KILLED`
-(`BROKE` with `--expect pass`) with the refusal in its parentheses (#448).
+(`BROKE` with `--expect pass`) with the refusal in its parentheses (#448),
+unless the tests, run again on the restored file, are refused a signal too:
+then every mutant would read KILLED, and the result is `REFUSED`, naming the
+refusal. #549's fixture killed a process group its stand-in had started in
+a session of its own, and six hand mutants read KILLED on that teardown
+error alone (#549 retro).
 Each pytest run gets a token of its own in its environment
 (`DERBYNET_MUTATE_RUN`), and every process still carrying it when the run
 ends is killed with SIGKILL and named on the result line (`left N
@@ -38,8 +43,8 @@ load scripts running, which only `pgrep` showed (#463 retro). A process a
 test started with an environment of its own carries no token.
 
 The guard covers the Python tests' own calls, not a `kill` a script under
-test runs. Before a mutant of code whose tests signal a pid, run those tests
-once with `--kill-guard-print`, which sends nothing and lists each refusal:
+test runs. To see each refusal of a test run without a mutant, run it with
+`--kill-guard-print`, which sends nothing and lists them:
 
     PYTHONPATH=tools uv run python -m pytest -p kill_guard --kill-guard-print \\
         tests/test_detach.py
@@ -83,7 +88,11 @@ still mutated by hand, one per call.
 Each run stops at its first failure (`-x`; a `--maxfail` given after it
 wins), since one failure kills the mutant (#344 retro). It prints one
 line, then pytest's output, then the same line again: `KILLED` (a test
-failed; with `failed in helper NAME` when a helper in a test file raised,
+failed; with `by NODE`, the first test pytest's short summary names as
+failed, or `by an error in NODE`, so a `grep '^KILLED'` of a round's runs
+keeps each mutant beside its test: #549's table of hand mutants, built from
+separate lines, named the wrong test for some (#549 retro); with
+`failed in helper NAME` when a helper in a test file raised,
 not the test itself, so read whether the assert the mutant aims at
 failed, and with each test that passed with the mutant in and the count
 `-x` left unrun, since only the one that failed killed it; under
@@ -421,6 +430,42 @@ def _result(run, output: str, expect: str) -> tuple[str, str]:
     return outcome, "; ".join(w for w in why if w)
 
 
+# Each unmutated run's first guard refusal, or None, by its pytest arguments.
+_unmutated: dict[tuple[str, ...], str | None] = {}
+
+
+def _refused_unmutated(run, output: str, args) -> str | None:
+    """Why a run the guard refused shows nothing about its mutant, or None:
+    the tests, run again with each file restored, are refused a signal too.
+    One rerun per set of pytest arguments, when a mutant's run first holds a
+    refusal."""
+    if run is None or run.returncode != 1 or not GUARD_REFUSAL.search(output):
+        return None
+    key = tuple(args.pytest_args)
+    if key not in _unmutated:
+        # Every test runs, not only up to the first failure.
+        clean, clean_output = _pytest_once(args.pytest_args, args.timeout)
+        refused = GUARD_REFUSAL.search(clean_output) if clean is not None else None
+        _unmutated[key] = refused.group(0) if refused else None
+    if _unmutated[key] is None:
+        return None
+    return (
+        f"without the mutant too, {_unmutated[key]}; the tests signal a process"
+        " the run did not start, so every mutant would read KILLED: signal only"
+        " what the test started"
+    )
+
+
+def killing_test(output: str) -> str:
+    """`by NODE` for the first test pytest's short summary names as failed,
+    `by an error in NODE` for an error, or empty."""
+    for line in killed_by(output):
+        kind, _, rest = line.partition(" ")
+        node = rest.split(" - ", 1)[0]
+        return f"by {node}" if kind == "FAILED" else f"by an error in {node}"
+    return ""
+
+
 # The errors a test's own code raises when a mutant breaks its scaffolding,
 # not the behaviour it asserts.
 SCAFFOLD_ERRORS = {"AttributeError", "NameError", "UnboundLocalError", "TypeError"}
@@ -605,6 +650,8 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
         _swap(path, mutated, data)
     if run is None:
         return "ERROR", f"timed out after {args.timeout:g} s", output
+    if why := _refused_unmutated(run, output, args):
+        return "REFUSED", why, output
     return (*_result(run, output, "fail"), output)
 
 
@@ -830,6 +877,8 @@ def _main(argv: list[str] | None) -> int:
                 print(output, end="" if output.endswith("\n") or not output else "\n")
         finally:
             _swap(path, mutated, saved)
+        # While the lock is held, so the rerun reads the file as it is.
+        unmutated = _refused_unmutated(run, output, args)
     except Refused as why:
         print(f"mutate.py: refused: {why}", file=sys.stderr)
         return REFUSED
@@ -846,6 +895,10 @@ def _main(argv: list[str] | None) -> int:
         print(f"ERROR  {mutant}  (timed out after {args.timeout:g} s)")
         return REFUSED
     outcome, why = _result(run, output, args.expect)
+    if unmutated:
+        outcome, why = "REFUSED", unmutated
+    elif outcome == OUTCOMES[args.expect][1]:
+        why = "; ".join(w for w in (killing_test(output), why) if w)
     verdict = f"{outcome}  {mutant}" + (f"  ({why})" if why else "")
     # Before pytest's output as well as after it: #437's and #463's rounds
     # piped the tool through `grep ... | head -6`, which kept pytest's `E`
