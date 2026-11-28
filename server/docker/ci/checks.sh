@@ -1548,8 +1548,8 @@ readme_ports_free() {
     for pair in README_HTTP_PORT=80 README_HTTPS_PORT=443; do
         name="${pair%=*}"
         value="${!name:-${pair#*=}}"
+        # Port 0, which Docker reads as any free port, never listens.
         port="${value##*:}"
-        [ "$port" != 0 ] || continue
         ! host_listens "$port" || fail "host port $port is taken, so readme-compose" \
             "cannot publish it: set README_HTTP_PORT=0 README_HTTPS_PORT=0 for free" \
             "ports, or name the checks to run without readme-compose"

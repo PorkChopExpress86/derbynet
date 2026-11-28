@@ -808,3 +808,18 @@ def test_port_0_and_a_run_without_readme_compose_probe_nothing(tmp_path, taken_p
     )
     assert "is taken" not in done.stderr
     assert any(c.startswith("compose") for c in docker_calls(tmp_path / "b"))
+
+
+def test_a_port_bound_but_not_listening_is_free(tmp_path, taken_port):
+    """Only a listening socket on the port itself counts; another port's
+    listener, `taken_port`, is no reason."""
+    with socket.socket() as http, socket.socket() as https:
+        http.bind(("127.0.0.1", 0))
+        https.bind(("127.0.0.1", 0))
+        done = run_checks(
+            tmp_path,
+            "readme-compose",
+            README_HTTP_PORT=str(http.getsockname()[1]),
+            README_HTTPS_PORT=str(https.getsockname()[1]),
+        )
+    assert "is taken" not in done.stderr
