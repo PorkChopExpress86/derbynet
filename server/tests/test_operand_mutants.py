@@ -1040,25 +1040,28 @@ def test_a_script_with_a_bash_shebang_is_shell(tmp_path):
 
 
 def test_549s_dev_sh_lists_the_branches_its_review_found_untested():
-    """Round 1 of #549's review named dev.sh's -e, --, -h, no-COMMAND and
-    unknown-option refusals, and the build and Postgres-not-ready stops."""
-    shown = subprocess.run(
-        ["git", "show", "27c4c192:server/tools/dev.sh"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if shown.returncode:
-        pytest.skip(f"27c4c192 is not in this clone: {shown.stderr.strip()}")
-    lines = shown.stdout.split("\n")
+    """Round 1 of #549's review named dev.sh's -e, -h, no-COMMAND and
+    unknown-option refusals, and its build and Postgres-not-ready stops,
+    untested (#549 retro)."""
+    lines = (ROOT / "server" / "tools" / "dev.sh").read_text().split("\n")
     rows = {
         (m.kind, m.old, m.new)
         for m in om.mutants(shell(*lines, path="server/tools/dev.sh"))
     }
     for want in [
         ("fallback", "|| die \"-e takes VAR=VALUE, not '${2:-}'\"", "|| true"),
-        ("arm", 'usage >&2; die "no such option: $1"', 'die "no such option: $1"'),
+        (
+            "arm",
+            'usage; echo "The comment at the top of $0 says more."; exit 0',
+            "exit 0",
+        ),
         ("fallback", '|| { usage >&2; die "give a COMMAND to run"; }', "|| true"),
+        ("arm", 'usage >&2; die "no such option: $1"', 'die "no such option: $1"'),
         ("stop", 'die "the build of $IMAGE failed"', ":"),
+        (
+            "stop",
+            'die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"',
+            ":",
+        ),
     ]:
         assert want in rows, sorted(rows)
