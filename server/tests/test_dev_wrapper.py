@@ -53,9 +53,14 @@ esac
 exit 0
 """
 
-# Logged in as `octo` with token `gho_stub`, unless STUB_GH_LOGGED_OUT.
+# Logged in as `octo` with token `gho_stub`, unless STUB_GH_LOGGED_OUT; its
+# version is STUB_GH_VERSION, 2.105.0 by default.
 GH = """#! /bin/bash
 echo "gh $*" >> "$(dirname "$0")/calls"
+if [ "$1" = --version ]; then
+  echo "gh version ${STUB_GH_VERSION-2.105.0} (2026-11-17)"
+  exit 0
+fi
 [ -z "$STUB_GH_LOGGED_OUT" ] || exit 1
 case "$1 $2" in
   "auth token") echo gho_stub ;;
@@ -354,6 +359,33 @@ def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
     assert not folder.exists()
 
 
+@pytest.mark.parametrize(
+    "version, refused",
+    [
+        ("2.45.0", True),
+        ("2.80.9", True),
+        ("", True),
+        ("2.81.0", False),
+        ("2.100.1", False),
+    ],
+)
+def test_gh_older_than_2_81_is_refused_naming_the_version(tmp_path, version, refused):
+    """`gh auth status --json` came in gh 2.81.0 (its release notes);
+    Ubuntu's 2.45.0 has no `--json` and failed the login read (#551)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "--gh", "true", cwd=clone, env={"STUB_GH_VERSION": version}
+    )
+
+    if refused:
+        assert result.returncode == 2
+        assert "--gh needs gh 2.81.0 or newer" in result.stderr
+        assert f"this is gh {version or 'of no version it names'}" in result.stderr
+        assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_gh_with_no_host_login_stops_and_leaves_no_folder(tmp_path):
     clone, _ = checkout(tmp_path)
     result, calls = dev(
@@ -563,6 +595,7 @@ def test_help_prints_the_usage_and_calls_no_docker(tmp_path):
 
     assert result.returncode == 0
     assert result.stdout.startswith("Usage: server/tools/dev.sh [--pg]")
+    assert "--gh needs gh 2.81.0 or newer" in result.stdout
     assert calls == []
 
 

@@ -41,7 +41,9 @@
 #                hosts.yml in a 0700 folder under XDG_RUNTIME_DIR (else
 #                TMPDIR, else /tmp), mounted read-only as GH_CONFIG_DIR and
 #                removed when the run exits, so no token is in the
-#                container's environment.
+#                container's environment.  It needs gh 2.81.0 or newer,
+#                the first with `gh auth status --json` (Ubuntu's 2.45 lacks
+#                it), and refuses an older one.
 #   --git-write  mounts a worktree's main .git writable.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
@@ -63,6 +65,9 @@ die() {
   exit 2
 }
 
+# The first gh with `gh auth status --json`, which --gh reads (its 2.81.0
+# release notes).
+GH_MIN=2.81.0
 PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -73,7 +78,11 @@ while [ $# -gt 0 ]; do
     -e)
       [[ "${2:-}" == [A-Za-z_]*=* ]] || die "-e takes VAR=VALUE, not '${2:-}'"
       EXTRA+=(-e "$2"); shift 2 ;;
-    -h|--help) usage; echo "The comment at the top of $0 says more."; exit 0 ;;
+    -h|--help)
+      usage
+      echo "--gh needs gh $GH_MIN or newer, the first with \`gh auth status --json\`."
+      echo "The comment at the top of $0 says more."
+      exit 0 ;;
     --) shift; break ;;
     -*) usage >&2; die "no such option: $1" ;;
     *) break ;;
@@ -152,6 +161,10 @@ fi
 
 if [ -n "$GH_WANTED" ]; then
   command -v gh >/dev/null || die "--gh needs gh on the host"
+  GH_VERSION="$(gh --version | sed -n '1s/^gh version \([0-9][0-9.]*\).*/\1/p')" || true
+  LOWEST="$(printf '%s\n' "$GH_MIN" "$GH_VERSION" | sort -V)"
+  [ -n "$GH_VERSION" ] && [ "${LOWEST%%$'\n'*}" = "$GH_MIN" ] ||
+    die "--gh needs gh $GH_MIN or newer, the first with \`gh auth status --json\`; this is gh ${GH_VERSION:-of no version it names} ($(command -v gh))"
   GH_DIR="$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-gh.XXXXXX")"
   TOKEN="$(gh auth token --hostname github.com)" ||
     die "--gh: the host's gh is not logged in to github.com (gh auth login)"
