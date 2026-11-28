@@ -27,6 +27,23 @@ The `server` GitHub Actions workflow runs these four commands on Python 3.14, on
 
 Model tests build their data with the factory_boy factories in `<app>/tests/factories.py`. `EventFactory` creates an event through `core.services.new_event()`, so each event comes with its settings, state rows, and the six legacy scenes. Each table's ids start at their own multiple of 1000 in every test database (`django_db_setup` in `conftest.py`), so a test that writes an id where a position or another table's id belongs fails on SQLite too.
 
+### In the dev image
+
+`tools/dev.sh` runs a command in the dev image of `docker/dev/` (D146), which holds Python 3.14, uv, Playwright's Chromium, xmllint, ImageMagick, a JDK, jq, curl, git and gh, so these checks need only `docker`, `bash`, `git` and `gh` on the host. It builds the image the first time, and again when `docker/dev/` or the playwright version in `uv.lock` changes. Run it from inside the checkout; the command runs in the same folder, as your uid and gid. The venv and the cache folder live on the volumes `PREFIX-dev-venv` and `PREFIX-dev-cache`, where PREFIX is `DERBYNET_TEST_PREFIX` (default `derbynet`); give each concurrent run its own prefix, as for the other Docker runs.
+
+```sh
+tools/dev.sh uv run pytest -n auto
+tools/dev.sh --pg uv run pytest -n auto
+tools/dev.sh uv run python manage.py build_timer
+tools/dev.sh uv run pytest -n auto -m browser ui
+tools/dev.sh uv run ruff check
+tools/dev.sh uv run python manage.py makemigrations --check --dry-run
+tools/dev.sh uv run python manage.py build_timer --check
+(cd .. && server/tools/dev.sh python3 -I -m unittest discover -s plan/tests)
+```
+
+`--pg` runs the command against a throwaway `postgres:17` beside it, the database of the workflow's pytest job, and sets `DATABASE_URL`, as `tools/pytest-postgres.sh` does on the host. `--lock` shares the load lock of `tools/hold-load-lock.sh` with the host. `--gh` gives gh in the container the host's login through a read-only file that is removed when the run ends (a SIGKILL of the wrapper leaves it in `XDG_RUNTIME_DIR`). `--git-write` makes a worktree's main `.git` writable, which `git commit` and `tools/mutate.py` need; without it that `.git` is read-only. `ui/tests/test_css_build.py` skips until `tools/dev.sh python3 -I ui/css_build.py fetch` puts the Tailwind CLI in the cache volume, as on CI's pytest job. `tests/test_detach.py` skips in the image, which has no user systemd manager. The workflow's `dev-image` job builds the image and runs ruff, plan/tests and the browser harness tests through the wrapper.
+
 ## Schedule generator tables
 
 `racing/engine/scheduling/generator_tables.py` holds the PHP schedule generator tables (`website/inc/generators/*.inc`) as data. Do not edit it. Regenerate it, and commit the result, with:
