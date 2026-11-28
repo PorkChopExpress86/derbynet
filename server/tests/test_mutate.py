@@ -1450,6 +1450,9 @@ def test_a_mutant_that_signals_a_process_outside_the_tree_reads_killed_with_the_
     last = run.stdout.splitlines()[-1]
     assert last.startswith("KILLED  victim.py: "), run.stdout
     assert f"::{test}; kill_guard refused os.kill(" in last
+    # pytest counts a teardown's refusal as an error, not a failure.
+    by = "by an error in" if test == "test_stops_in_teardown" else "by"
+    assert f"({by} test_guard.py::{test}; " in last
     assert outside_process.alive(outside)
 
 

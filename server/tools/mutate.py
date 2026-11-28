@@ -444,8 +444,9 @@ def _refused_unmutated(run, output: str, args) -> str | None:
     key = tuple(args.pytest_args)
     if key not in _unmutated:
         # Every test runs, not only up to the first failure.
-        clean, clean_output = _pytest_once(args.pytest_args, args.timeout)
-        refused = GUARD_REFUSAL.search(clean_output) if clean is not None else None
+        # A rerun that times out is read for a refusal as far as it got.
+        _, clean_output = _pytest_once(args.pytest_args, args.timeout)
+        refused = GUARD_REFUSAL.search(clean_output)
         _unmutated[key] = refused.group(0) if refused else None
     if _unmutated[key] is None:
         return None
