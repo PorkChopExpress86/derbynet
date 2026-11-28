@@ -110,7 +110,7 @@ cleanup() {
   trap '' TERM INT HUP
   docker rm -f -v "$NAME" "$PG" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
-  if [ -n "$GH_DIR" ]; then rm -rf -- "$GH_DIR"; fi
+  rm -rf -- "$GH_DIR"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM

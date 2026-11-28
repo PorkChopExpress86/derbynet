@@ -32,11 +32,13 @@ Model tests build their data with the factory_boy factories in `<app>/tests/fact
 `tools/dev.sh` runs a command in the dev image of `docker/dev/` (D146), which holds Python 3.14, uv, Playwright's Chromium, xmllint, ImageMagick, a JDK, jq, curl, git and gh, so these checks need only `docker`, `bash`, `git` and `gh` on the host. It builds the image the first time, and again when `docker/dev/` or the playwright version in `uv.lock` changes. Run it from inside the checkout; the command runs in the same folder, as your uid and gid. The venv and the cache folder live on the volumes `PREFIX-dev-venv` and `PREFIX-dev-cache`, where PREFIX is `DERBYNET_TEST_PREFIX` (default `derbynet`); give each concurrent run its own prefix, as for the other Docker runs.
 
 ```sh
+tools/dev.sh uv sync --locked
 tools/dev.sh uv run pytest -n auto
 tools/dev.sh --pg uv run pytest -n auto
 tools/dev.sh uv run python manage.py build_timer
 tools/dev.sh uv run pytest -n auto -m browser ui
 tools/dev.sh uv run ruff check
+tools/dev.sh uv run ruff format --check
 tools/dev.sh uv run python manage.py makemigrations --check --dry-run
 tools/dev.sh uv run python manage.py build_timer --check
 (cd .. && server/tools/dev.sh python3 -I -m unittest discover -s plan/tests)

@@ -281,8 +281,8 @@ jobs:
           # plan/tests read origin/master, as in plan-checks.yml.
           fetch-depth: 0
 
-      # docs/developer-guide.md's lint and migration lines, as written
-      # (server/docs/guide-commands.tsv).
+      # server/README.md's "In the dev image" lines, as written: each
+      # wrapper line here is one of them (tests/test_dev_wrapper.py).
       - name: Build the image and lint through the wrapper
         run: |
           tools/dev.sh uv sync --locked
@@ -290,10 +290,8 @@ jobs:
           tools/dev.sh uv run ruff format --check
           tools/dev.sh uv run python manage.py makemigrations --check --dry-run
 
-      # From the checkout's root, as plan-checks.yml runs them.
       - name: Test the plan tools through the wrapper
-        working-directory: .
-        run: server/tools/dev.sh python3 -I -m unittest discover -s plan/tests
+        run: (cd .. && server/tools/dev.sh python3 -I -m unittest discover -s plan/tests)
 
       - name: Run the browser harness tests through the wrapper
         run: tools/dev.sh uv run pytest -v -rs -n auto -m browser ui/tests/browser/test_harness.py
