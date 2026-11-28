@@ -85,18 +85,17 @@ def scratch_env(tmp: Path, environ: dict | None = None) -> dict:
     return env
 
 
-def no_host_python(tmp: Path, image: Path | None = None) -> dict:
+def no_host_python(tmp: Path, image: Path) -> dict:
     """PATH for a host with no uv and no Python 3.14: NO_HOST's `python3`,
     `python3.14` and `uv` come first and note each call in `tmp`/host-ran.
-    DEV_PATH, the PATH DEV_SH runs its command with, holds this Python and
-    `image`, the uv stand-in's folder."""
+    DEV_PATH, the PATH DEV_SH runs its command with, holds `image`, the uv
+    stand-in's folder, and this Python."""
     host = tmp / 'host'
     host.mkdir()
     for name in ('python3', 'python3.14', 'uv'):
         (host / name).write_text(NO_HOST)
         (host / name).chmod(0o755)
-    inside = f'{image}:{os.environ["PATH"]}' if image else os.environ['PATH']
-    return {'PATH': f'{host}:{os.environ["PATH"]}', 'DEV_PATH': inside,
+    return {'PATH': f'{host}:{os.environ["PATH"]}', 'DEV_PATH': f'{image}:{os.environ["PATH"]}',
             'STUB_HOST_LOG': str(tmp / 'host-ran'), 'STUB_DEV_LOG': str(tmp / 'dev-ran')}
 
 
@@ -657,7 +656,7 @@ class CopySignals(unittest.TestCase):
                    GIT_COMMITTER_EMAIL='t@t', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM='1', XDG_CACHE_HOME=str(self.cache),
                    STUB_LOG=str(self.tmp / 'ran'), PRE_PUSH_KILL_WAIT='2',
-                   **no_host_python(self.tmp))
+                   **no_host_python(self.tmp, self.tmp / 'stubs'))
         self.env = env
         repo = self.repo
         (repo / '.githooks').mkdir(parents=True)
@@ -1240,6 +1239,20 @@ class DevImage(unittest.TestCase):
     host with no uv and no Python 3.14 pushes (D146, #551): DEV_SH stands
     in for the wrapper, and NO_HOST's python3, python3.14 and uv come first
     on the host's PATH."""
+
+    def test_the_host_runs_no_python_and_no_uv(self):
+        """The stand-ins the hook's tests run under: each name fails as on a
+        host without it, and notes the call."""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = scratch_env(Path(tmp))
+            for name in ('python3', 'python3.14', 'uv'):
+                with self.subTest(name=name):
+                    done = subprocess.run([name, '--version'], env=env, capture_output=True)
+                    self.assertEqual(done.returncode, 127)
+            self.assertEqual(Path(tmp, 'host-ran').read_text().split(),
+                             [str(Path(tmp, 'host', 'python3')), '--version',
+                              str(Path(tmp, 'host', 'python3.14')), '--version',
+                              str(Path(tmp, 'host', 'uv')), '--version'])
 
     def test_a_push_of_server_and_plan_runs_two_image_runs_and_no_host_python(self):
         """One run reads the shells above the hook and runs commit-closes,

@@ -50,6 +50,11 @@ case $name:${{!var:-}} in
   uv:hang)
     echo $$ >"$RAN.pid"
     while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do date >>busy; sleep 0.1; done ;;
+  uv:noted)
+    # Hangs, and notes a TERM in $RAN.term before it ends.
+    trap 'echo TERM >"$RAN.term"; exit 143' TERM
+    echo $$ >"$RAN.pid"
+    while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do sleep 0.1; done ;;
   uv:deaf)
     trap '' TERM
     echo $$ >"$RAN.pid"
@@ -70,7 +75,7 @@ esac
 # and runs the command where it is, with the stand-ins above on PATH.
 DEV_SH = '''#!/bin/bash
 opts=
-while [ "${1#-}" != "$1" ]; do opts+=" $1"; shift; done
+for arg; do case $arg in -*) opts+=" $arg"; shift ;; *) break ;; esac; done
 echo "dev.sh$opts $PWD" >>"$DEV_RAN"
 exec "$@"
 '''
@@ -1090,6 +1095,23 @@ class PrMerge(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stderr, r'removed .*/derbynet-pr-merge\.\w+, left by pr-merge '
                                       r'\d+, which is gone\n')
+        self.assert_gone(stub)
+        self.assert_no_worktree()
+
+    def test_the_next_pr_merge_sends_a_left_run_a_term_before_the_kill(self):
+        """The run's dev.sh traps the TERM to remove its container and
+        network, which a KILL would leave (#551); a run that ignores it is
+        killed (test_a_killed_pr_merge_s_run_is_cleaned_up_by_the_next's
+        `hang`)."""
+        head = self.check_pair()
+        self.env['STUB_UV'] = 'noted'
+        proc, stub = self.start(head)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=60)
+        del self.env['STUB_UV']
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(Path(f'{self.ran_log}.term').read_text(), 'TERM\n')
         self.assert_gone(stub)
         self.assert_no_worktree()
 

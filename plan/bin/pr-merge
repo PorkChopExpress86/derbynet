@@ -151,9 +151,12 @@ passed_file=$(git rev-parse --path-format=absolute --git-common-dir)/pr-merge-so
 # stay (#333 review). Each worktree's git dir records its pr-merge's pid and
 # the run's process group (pr-merge-owner), and a worktree whose pr-merge is
 # gone is stopped and removed here. Only the group's processes that run in
-# that worktree are killed, since the group id may name another group by now.
+# that worktree are stopped, since the group id may name another group by
+# now: a TERM first, which the worktree's dev.sh traps to remove its
+# container and network (#551), then a KILL for each one still there after
+# KILL_WAIT seconds.
 sweep_leftovers() {
-  local dir gitdir owner group pid
+  local dir gitdir owner group pid pids live
   for dir in "$cache_dir"/derbynet-pr-merge.*/; do
     dir=${dir%/}
     [ -d "$dir" ] || continue
@@ -162,12 +165,25 @@ sweep_leftovers() {
     owner=$(awk '$1 == "owner" { print $2 }' "$gitdir/pr-merge-owner")
     group=$(awk '$1 == "group" { print $2 }' "$gitdir/pr-merge-owner")
     [ -n "$owner" ] && [ ! -e "/proc/$owner" ] || continue
+    pids=()
     if [ -n "$group" ]; then
       for pid in $(pgrep -g "$group" 2>/dev/null || true); do
         case $(readlink "/proc/$pid/cwd" 2>/dev/null) in
-          "$dir"|"$dir"/*) kill -KILL "$pid" 2>/dev/null || true ;;
+          "$dir"|"$dir"/*) pids+=("$pid") ;;
         esac
       done
+    fi
+    if [ ${#pids[@]} -gt 0 ]; then
+      kill -TERM "${pids[@]}" 2>/dev/null || true
+      for _ in $(seq $((KILL_WAIT * 5))); do
+        live=
+        for pid in "${pids[@]}"; do
+          ! kill -0 "$pid" 2>/dev/null || live=1
+        done
+        [ -n "$live" ] || break
+        sleep 0.2
+      done
+      kill -KILL "${pids[@]}" 2>/dev/null || true
     fi
     git worktree remove --force --force "$dir" 2>/dev/null || true
     rm -rf "$dir"

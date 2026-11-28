@@ -503,7 +503,11 @@ def test_the_drafts_folder_is_mounted_read_only_at_its_host_path(tmp_path, xdg):
 
     assert result.returncode == 0, result.stderr
     drafts = cache.resolve() / "derbynet-drafts"
-    assert f"{drafts}:{drafts}:ro" in options(the_run(calls), "-v")
+    mounts = options(the_run(calls), "-v")
+    assert f"{drafts}:{drafts}:ro" in mounts
+    # Where `~/.cache/derbynet-drafts/...`, as a body cites it, names it in
+    # the image, whose HOME is /home/dev.
+    assert f"{drafts}:/home/dev/.cache/derbynet-drafts:ro" in mounts
 
 
 def test_no_drafts_folder_mounts_none(tmp_path):

@@ -90,12 +90,9 @@ EOF
 )
 scripts_above() {
   local pid=$PPID argv i stat
-  # Up to init; a pid that is no whole number, from a stat it misread, ends
-  # the walk too.
-  while :; do
-    case "$pid" in '' | *[!0-9]* | 0 | 1) break ;; esac
-    { mapfile -d '' argv </proc/"$pid"/cmdline && stat=$(</proc/"$pid"/stat); } 2>/dev/null ||
-      break
+  # Up to init, whose parent, 0, has no /proc entry.
+  while { mapfile -d '' argv </proc/"$pid"/cmdline && stat=$(</proc/"$pid"/stat); } 2>/dev/null
+  do
     for ((i = 1; i < ${#argv[@]} - 1; i++)); do
       if [[ ${argv[i]} =~ ^-[a-z]*c[a-z]*$ ]]; then
         printf '%s\0' "${argv[i + 1]}"

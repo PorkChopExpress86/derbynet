@@ -26,7 +26,9 @@
 # The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
 # mounted read-only at its host path when it exists, so a tool reads a PR
 # body or an issue body drafted there (`plan/bin/pr-evidence N --check`,
-# `plan/lint-issues.py --file`, #551).
+# `plan/lint-issues.py --file`, #551), and at ~/.cache/derbynet-drafts in
+# the image, where a tool finds a `~/.cache/derbynet-drafts/` path a body
+# cites, as on the host.
 #
 #   --pg         a sibling postgres:17 on the run's network, with the image,
 #                credentials and database of server.yml's pytest job, and
@@ -122,7 +124,7 @@ MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-venv:/venv" -v "$PREFIX-dev-cache:/home
 DRAFTS="${XDG_CACHE_HOME:-$HOME/.cache}/derbynet-drafts"
 if [ -d "$DRAFTS" ]; then
   DRAFTS="$(cd "$DRAFTS" && pwd -P)"
-  MOUNTS+=(-v "$DRAFTS:$DRAFTS:ro")
+  MOUNTS+=(-v "$DRAFTS:$DRAFTS:ro" -v "$DRAFTS:/home/dev/.cache/derbynet-drafts:ro")
 fi
 GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" ||
   die "$ROOT is not a git checkout"
