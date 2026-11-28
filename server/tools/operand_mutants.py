@@ -345,7 +345,8 @@ def shell_operators(text: str) -> tuple[list[tuple[int, str]], int]:
         elif c in "({[":
             depth += 1
         elif c in ")}]":
-            depth -= 1
+            # A case arm's pattern ends in a `)` that opened nothing.
+            depth = max(depth - 1, 0)
         elif depth == 0 and text[i : i + 2] in ("||", "&&"):
             found.append((i, text[i : i + 2]))
             i += 1
