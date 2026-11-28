@@ -510,6 +510,8 @@ def test_a_run_with_an_error_and_no_failure_is_refused(project):
     assert run.returncode == 2
     assert run.stdout.splitlines()[-1].startswith("REFUSED")
     assert "error" in run.stdout.splitlines()[-1]
+    # Only a kill names a test that killed it.
+    assert "by an error in" not in run.stdout.splitlines()[-1]
 
 
 def test_a_failure_beside_an_error_is_killed(project):
@@ -1506,6 +1508,20 @@ def test_a_refusal_without_the_mutant_too_is_refused(project, outside):
     assert runs.count("True") == 1
     assert (project / "mod.py").read_text() == MODULE
     assert outside_process.alive(outside)
+
+
+def test_a_kill_with_no_refusal_runs_the_tests_once(project):
+    (project / "test_counted.py").write_text(
+        "from pathlib import Path\n"
+        "from mod import bound\n\n\n"
+        "def test_counted():\n"
+        "    with open(Path('runs'), 'a') as runs:\n"
+        "        runs.write('run\\n')\n"
+        "    assert not bound(2, 2)\n"
+    )
+    run = mutate(project, "a < b", "a <= b", "test_counted.py::test_counted")
+    assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout
+    assert (project / "runs").read_text() == "run\n"
 
 
 def test_listed_refuses_each_mutant_with_one_unmutated_run(project, outside):
