@@ -276,6 +276,9 @@ jobs:
       DERBYNET_TEST_PREFIX: ci
     steps:
       - uses: actions/checkout@v7
+        with:
+          # plan/tests read origin/master, as in plan-checks.yml.
+          fetch-depth: 0
 
       - name: Build the image and lint through the wrapper
         run: tools/dev.sh sh -c 'uv sync --locked && uv run ruff check && uv run ruff format --check'

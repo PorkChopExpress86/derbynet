@@ -133,11 +133,14 @@ def calls_of(tmp_path):
 def dev(tmp_path, *args, cwd, env=None):
     """dev.sh from `cwd` with the stand-ins first on PATH: its result and
     the calls it made."""
-    script = Path(cwd).resolve()
-    while not (script / "server" / "tools" / "dev.sh").exists():
-        script = script.parent
+    here = Path(cwd).resolve()
+    (script,) = [
+        p / "server" / "tools" / "dev.sh"
+        for p in (here, *here.parents)
+        if (p / "server" / "tools" / "dev.sh").exists()
+    ][:1]
     result = subprocess.run(
-        ["bash", str(script / "server" / "tools" / "dev.sh"), *args],
+        ["bash", str(script), *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -149,7 +152,7 @@ def dev(tmp_path, *args, cwd, env=None):
 
 def the_run(calls):
     """The foreground `docker run` of the command."""
-    (run,) = [c for c in calls if c[:2] == ["run", "--rm"] and "-d" not in c]
+    (run,) = [c for c in calls if c[:2] == ["run", "--rm"]]
     return run
 
 
@@ -284,6 +287,21 @@ def test_the_image_is_built_with_the_locked_playwright_and_tagged_by_it(tmp_path
     assert options(build, "-t")[0] != tag
 
 
+def test_a_changed_dockerfile_or_entrypoint_takes_a_new_tag(tmp_path):
+    clone, _ = checkout(tmp_path)
+    tags = []
+    for name in (None, "Dockerfile", "entrypoint.sh"):
+        if name:
+            path = clone / "server" / "docker" / "dev" / name
+            path.write_text(path.read_text() + "# changed\n")
+        (tmp_path / "bin" / "calls").unlink(missing_ok=True)
+        _, calls = dev(tmp_path, "true", cwd=clone)
+        (build,) = [c for c in calls if c[0] == "build"]
+        tags.append(options(build, "-t")[0])
+
+    assert len(set(tags)) == 3, tags
+
+
 def test_an_image_already_built_is_not_built_again(tmp_path):
     clone, _ = checkout(tmp_path)
     _, calls = dev(tmp_path, "true", cwd=clone, env={"STUB_IMAGE_EXISTS": "1"})
@@ -328,6 +346,7 @@ def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
     assert folder.parent == tmp_path / "run"
     assert "GH_CONFIG_DIR=/run/dev-gh" in options(run, "-e")
     assert not any("gho_stub" in arg for arg in run)
+    assert "gh auth token --hostname github.com" in calls
     assert "gho_stub" not in (tmp_path / "bin" / "run-env").read_text()
     hosts = (seen / "hosts.yml").read_text()
     assert "user: octo" in hosts and "oauth_token: gho_stub" in hosts
@@ -366,7 +385,7 @@ def start(tmp_path, clone, env):
 
 
 def running(tmp_path):
-    return any(c[:2] == ["run", "--rm"] for c in calls_of(tmp_path) if c != "rm-done")
+    return any(c[:2] == ["run", "--rm"] for c in calls_of(tmp_path))
 
 
 @pytest.mark.parametrize(
