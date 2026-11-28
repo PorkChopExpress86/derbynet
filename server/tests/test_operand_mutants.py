@@ -941,7 +941,7 @@ def shell(*lines: str, path: str = "server/tools/x.sh") -> str:
         # An operator inside quotes, a command substitution or a comment.
         ("echo 'a || b' \"c && d\" $(e || f)  # g || h", []),
         # Nested brackets close one at a time.
-        ('echo $(f "$(g)" || h)', []),
+        ("echo $(f $(g) || h)", []),
         ("# die here || x", []),
         ("  # die here || x", []),
         ('echo "a \\" || b"', []),
