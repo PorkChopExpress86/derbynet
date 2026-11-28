@@ -760,8 +760,8 @@ def test_an_unknown_name_says_only_that(tmp_path):
 
 
 def docker_calls(tmp_path: Path) -> list[str]:
-    log = tmp_path / "docker.log"
-    return log.read_text().splitlines() if log.exists() else []
+    """Each docker call's arguments; checks.sh's cleanup always makes one."""
+    return (tmp_path / "docker.log").read_text().splitlines()
 
 
 @pytest.fixture
