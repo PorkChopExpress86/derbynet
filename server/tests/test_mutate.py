@@ -1894,3 +1894,48 @@ def test_a_kill_under_count_gives_the_runs_it_failed_in(project, count):
         "KILLED  mod.py: '1 + 1' -> '1 + 2'"
         "  (by test_sometimes.py::test_sometimes[1-4]; failed in 2 of 4 runs)"
     ), run.stdout + run.stderr
+
+
+# A shell script and its test, for the shell mutants (#549 retro).
+SCRIPT = '#!/bin/bash\n[ "$1" = ok ] || exit 3\necho fine\n'
+SCRIPT_TESTS = """\
+import subprocess
+
+
+def test_a_bad_argument_exits_3():
+    assert subprocess.run(["bash", "tool", "bad"]).returncode == 3
+"""
+
+
+def with_script(project):
+    """`tool`, with no extension, added by the last commit."""
+    (project / "tool").write_text(SCRIPT)
+    (project / "test_tool.py").write_text(SCRIPT_TESTS)
+    subprocess.run([*GIT, "add", "tool"], cwd=project, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "tool"], cwd=project, check=True)
+
+
+def test_listed_runs_a_shell_scripts_mutants(project):
+    """#549's twelve untested branches of dev.sh were reached by no listed
+    mutant, since `--listed` skipped shell files (#549 retro)."""
+    with_script(project)
+    run = listed(project, "test_tool.py::test_a_bad_argument_exits_3")
+    assert rows(run)[:1] == ["KILLED    tool:2  fallback  || exit 3  ->  || true"], (
+        run.stdout
+    )
+    assert "1 listed: 1 KILLED" in run.stdout
+    assert (project / "tool").read_text() == SCRIPT
+
+
+def test_a_shell_mutant_that_does_not_parse_is_refused(project):
+    with_script(project)
+    run = mutate(
+        project,
+        "|| exit 3",
+        "|| (exit 3",
+        "test_tool.py::test_a_bad_argument_exits_3",
+        file="tool",
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "the mutant does not parse as shell (" in run.stderr
+    assert (project / "tool").read_text() == SCRIPT
