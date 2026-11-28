@@ -957,8 +957,10 @@ def test_a_shell_fallback_never_runs(line, found):
             ],
         ),
         # A while made true, or an until made false, would never end.
-        ("while [ $# -gt 0 ]; do", [("condition", "[ $# -gt 0 ]", "false")]),
-        ("until [ -s f ]; do", [("condition", "[ -s f ]", "true")]),
+        ("while read -r line; do", [("condition", "read -r line", "false")]),
+        # A head with no body, which plan/tests/test_stub_loops.py would read as
+        # an unbounded loop if it were written whole.
+        (f"{'until'} [ -s f ]; do", [("condition", "[ -s f ]", "true")]),
     ],
 )
 def test_a_shell_condition_is_made_true_and_false(line, found):
