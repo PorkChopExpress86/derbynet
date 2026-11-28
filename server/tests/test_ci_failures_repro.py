@@ -47,10 +47,16 @@ def collected(tmp_path, test, count):
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     command = ci_failures().repro(test, count)
     words = shlex.split(command)
-    assert words[:2] == ["tools/pytest-under-load.sh", "--loops"], command
+    # It runs in the dev image, on the host's load lock (D146, #551).
+    assert words[:4] == [
+        "tools/dev.sh",
+        "--lock",
+        "tools/pytest-under-load.sh",
+        "--loops",
+    ], command
     # bash expands the braces, as the shell the lead pastes it into does.
     args = subprocess.run(
-        ["bash", "-c", f"printf '%s\\n' {command.split(' ', 3)[3]}"],
+        ["bash", "-c", f"printf '%s\\n' {command.split(' ', 5)[5]}"],
         capture_output=True,
         text=True,
         check=True,

@@ -120,7 +120,7 @@ class CiFailures(unittest.TestCase):
             result.stdout,
             f'new    {race}\n'
             "  not in this PR's diff: before a rerun, repeat it on origin/master, from server/:\n"
-            f'  tools/pytest-under-load.sh --loops 12 -n auto --count 180 {race}\n'
+            f'  tools/dev.sh --lock tools/pytest-under-load.sh --loops 12 -n auto --count 180 {race}\n'
             f'new    {EVENTS}\n')
 
     def test_a_browser_test_repro_repeats_only_its_parameter_and_selects_browser(self):
@@ -131,7 +131,7 @@ class CiFailures(unittest.TestCase):
         result = run([check('fail', 2)], {'2': line(EVENTS), '1': line(VOTE)}, MASTER,
                      files=['server/ui/views.py'])
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('  tools/pytest-under-load.sh --loops 12 -m browser -n auto --count 180 '
+        self.assertIn('  tools/dev.sh --lock tools/pytest-under-load.sh --loops 12 -m browser -n auto --count 180 '
                       "'ui/tests/browser/test_events.py::test_reopen_and_archive_from_the_page"
                       "[desktop-chromium-'{1..180}'-180]'\n",
                       result.stdout)

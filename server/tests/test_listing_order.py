@@ -75,8 +75,7 @@ def _python_files() -> list[Path]:
     files += [
         p
         for p in (REPO / "plan" / "bin").iterdir()
-        if p.is_file()
-        and p.read_text(errors="replace").startswith("#!/usr/bin/env python3")
+        if p.is_file() and "python" in p.read_text(errors="replace").partition("\n")[0]
     ]
     return sorted(files)
 

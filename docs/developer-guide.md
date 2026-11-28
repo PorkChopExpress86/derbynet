@@ -13,17 +13,16 @@ The details live beside the code. This guide says where things are, and points t
 
 ## Set up
 
-Install uv (<https://docs.astral.sh/uv/>), then from `server/`:
+Install Docker, bash, git and gh. The checks run in the dev image through `server/tools/dev.sh`, which holds Python 3.14, uv and Chromium, so the computer needs nothing else (D146). From `server/`:
 
 ```sh
-uv sync
-uv run python manage.py migrate
-uv run python manage.py runserver
+tools/dev.sh uv sync
+tools/dev.sh uv run python manage.py migrate
 ```
 
-`uv sync` installs Python 3.14 and the locked packages. The first visit to `http://127.0.0.1:8000/` sets up an event.
+The first run builds the dev image. `uv sync` installs the locked packages into the image's venv volume. `server/README.md`, "In the dev image", lists what the image holds and the wrapper's options.
 
-To work against the image a race runs, follow the development steps in `README.md`. They mount your `server/` folder into the image.
+To see the pages, follow the development steps in `README.md`, which run the image a race runs with your `server/` folder mounted into it. The first visit sets up an event.
 
 ## The layout of server/
 
@@ -51,30 +50,30 @@ Each app keeps its tests in its own tests folder. A view or a handler is thin: i
 From `server/`:
 
 ```sh
-uv run pytest -n auto
-uv run ruff check
-uv run ruff format --check
-uv run python manage.py makemigrations --check --dry-run
+tools/dev.sh uv run pytest -n auto
+tools/dev.sh uv run ruff check
+tools/dev.sh uv run ruff format --check
+tools/dev.sh uv run python manage.py makemigrations --check --dry-run
 ```
 
-CI runs the same commands on SQLite and on Postgres. A test can pass on SQLite and fail on Postgres. `server/tools/pytest-postgres.sh` runs pytest against a throwaway Postgres container. `server/tools/source-checks.sh` runs, in seconds, the tests that read only the source.
+CI runs the same commands on SQLite and on Postgres. A test can pass on SQLite and fail on Postgres. `server/tools/pytest-postgres.sh` runs pytest in the dev image against a throwaway Postgres container. `server/tools/source-checks.sh` runs, in seconds, the tests that read only the source.
 
-`git config core.hooksPath .githooks` turns on the pre-push hook, which runs the lint checks.
+`git config core.hooksPath .githooks` turns on the pre-push hook, which runs the lint checks in the dev image.
 
 ### The browser tests
 
-The Playwright tests in `server/ui/tests/browser/` drive the pages in Chromium. They run only when asked:
+The Playwright tests in `server/ui/tests/browser/` drive the pages in Chromium, which the dev image holds. They run only when asked, all of them or one file:
 
 ```sh
-uv run playwright install chromium
-uv run pytest -m browser ui
+tools/dev.sh uv run pytest -m browser ui
+tools/dev.sh uv run pytest -m browser ui/tests/browser/test_harness.py
 ```
 
 Each test runs twice: on a phone, at 390x844 with touch, and on a desktop, at 1280x800. A console error, a page error, or a failed request fails the test unless the test allows it. `shoot(page, name)` saves a screenshot. `server/README.md` lists the helpers, and how to draw the fonts CI draws.
 
 ## Run the shell suite against Django
 
-The scripts in `testing/` drive a server over HTTP, the same way for PHP and for Django. Point one at a Django server that has the test endpoints on:
+The scripts in `testing/` drive a server over HTTP, the same way for PHP and for Django. Point one at a Django server that has the test endpoints on. These commands run on the computer itself, with uv installed (<https://docs.astral.sh/uv/>): the scripts reach the server at `127.0.0.1`, which a run in the dev image does not publish.
 
 ```sh
 cd server

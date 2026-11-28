@@ -50,6 +50,12 @@ case $name:${{!var:-}} in
   uv:hang)
     echo $$ >"$RAN.pid"
     while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do date >>busy; sleep 0.1; done ;;
+  uv:noted)
+    # Hangs, and notes a TERM in $RAN.term a second after it, as dev.sh
+    # takes a while to remove its container.
+    trap 'sleep 1; echo TERM >"$RAN.term"; exit 143' TERM
+    echo $$ >"$RAN.pid"
+    while [ "$SECONDS" -lt "${{STUB_LIMIT:-120}}" ]; do sleep 0.1; done ;;
   uv:deaf)
     trap '' TERM
     echo $$ >"$RAN.pid"
@@ -64,6 +70,15 @@ case $name:${{!var:-}} in
     # Another PR merges while the checks run.
     [ -e "$RAN.moved" ] || {{ git -C "$STUB_PUSH_FROM" push -q origin HEAD:master && touch "$RAN.moved"; }} ;;
 esac
+'''
+
+# The dev wrapper's stand-in: it notes its options and folder in $DEV_RAN
+# and runs the command where it is, with the stand-ins above on PATH.
+DEV_SH = '''#!/bin/bash
+opts=
+for arg; do case $arg in -*) opts+=" $arg"; shift ;; *) break ;; esac; done
+echo "dev.sh$opts $PWD" >>"$DEV_RAN"
+exec "$@"
 '''
 
 # Every check passed (the --jq filter prints nothing) and the PR closes
@@ -135,10 +150,14 @@ class PrMerge(unittest.TestCase):
         for name in ('python3', 'uv'):
             (stubs / name).write_text(STUB.format(python=sys.executable))
             (stubs / name).chmod(0o755)
+        # pr-merge looks for docker, which only the stand-in dev.sh would run.
+        (stubs / 'docker').write_text('#!/bin/sh\nexit 1\n')
+        (stubs / 'docker').chmod(0o755)
         self.ran_log = self.tmp / 'ran'
+        self.dev_ran = self.tmp / 'dev-ran'
         self.cache = self.tmp / 'cache'
         self.env.update(PATH=f'{stubs}:{os.environ["PATH"]}', RAN=str(self.ran_log),
-                        XDG_CACHE_HOME=str(self.cache))
+                        DEV_RAN=str(self.dev_ran), XDG_CACHE_HOME=str(self.cache))
         self.work = self.tmp / 'work'
         self.git('init', '-q', '--bare', '-b', 'master', str(self.tmp / 'origin.git'), cwd=self.tmp)
         self.git('clone', '-q', str(self.tmp / 'origin.git'), str(self.work), cwd=self.tmp)
@@ -146,6 +165,7 @@ class PrMerge(unittest.TestCase):
         script = self.work / 'server' / 'tools' / 'source-checks.sh'
         script.parent.mkdir(parents=True)
         shutil.copy(SOURCE_CHECKS, script)
+        (script.parent / 'dev.sh').write_text(DEV_SH)
         self.git('add', '.')
         self.git('commit', '-q', '-m', 'the real source checks')
         self.git('push', '-q', 'origin', 'HEAD:master')
@@ -242,6 +262,8 @@ class PrMerge(unittest.TestCase):
         self.assertNotIn('kiosk.css', done.stderr.split('For the combined diff')[0])
         self.assertIn('--base-checked', done.stderr)
         self.assertIn('affected-tests: 3 changed files (stdin)', done.stderr)
+        # It runs in the dev image, from the checkout (D146, #551).
+        self.assertEqual(self.dev_ran.read_text(), f'dev.sh {self.work}\n')
 
     def test_base_checked_merges_and_is_not_passed_to_gh(self):
         head = self.pr('plan/AGENT-BRIEF.md')
@@ -689,6 +711,11 @@ class PrMerge(unittest.TestCase):
             self.assertFalse(int(mask, 16) & (1 << (signal.SIGINT - 1)), ran)
         self.assertEqual(len(re.findall(r'^  SigIgn ', ran, re.M)), 2, ran)
         self.assertIn('  server/tests/test_php_claims.py\n', ran)
+        # The script runs in the dev image, from the worktree, which the
+        # wrapper mounts with the main .git writable (#551).
+        (dev,) = self.dev_ran.read_text().splitlines()
+        self.assertRegex(dev, rf'^dev\.sh --git-write {re.escape(str(self.cache))}'
+                              r'/derbynet-pr-merge\.\w+$')
         self.assertIn('the source checks passed on #7', done.stderr)
         self.assert_no_worktree()
         self.assertEqual(self.passed(), f'{head} {master}\n')
@@ -761,17 +788,19 @@ class PrMerge(unittest.TestCase):
         self.assertEqual(self.merged(), '')
         self.assert_no_worktree()
 
-    def test_with_no_uv_it_fails_saying_so(self):
-        """The source checks need uv (#311's Risks)."""
+    def test_with_no_docker_it_fails_saying_so(self):
+        """The source checks run in the dev image (D146, #551), as they
+        needed uv on the host before (#311's Risks)."""
         head = self.check_pair()
-        path = [d for d in os.environ['PATH'].split(':') if d and not (Path(d) / 'uv').exists()]
+        path = [d for d in os.environ['PATH'].split(':')
+                if d and not (Path(d) / 'docker').exists()]
         if not shutil.which('git', path=':'.join(path)):
-            self.skipTest('git sits beside uv')
-        (self.tmp / 'stubs' / 'uv').unlink()
+            self.skipTest('git sits beside docker')
+        (self.tmp / 'stubs' / 'docker').unlink()
         self.env['PATH'] = ':'.join([str(self.tmp / 'stubs'), *path])
         done = self.merge(head)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn('not merging #7; uv is not on PATH, and server/tools/source-checks.sh '
+        self.assertIn('not merging #7; docker is not on PATH, and server/tools/dev.sh '
                       'needs it', done.stderr)
         self.assertEqual(self.ran(), '')
         self.assertEqual(self.merged(), '')
@@ -1067,6 +1096,39 @@ class PrMerge(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stderr, r'removed .*/derbynet-pr-merge\.\w+, left by pr-merge '
                                       r'\d+, which is gone\n')
+        self.assert_gone(stub)
+        self.assert_no_worktree()
+
+    def test_the_next_pr_merge_sends_a_left_run_a_term_before_the_kill(self):
+        """The run's dev.sh traps the TERM to remove its container and
+        network, which a KILL would leave (#551); a run that ignores it is
+        killed (test_a_killed_pr_merge_s_run_is_cleaned_up_by_the_next's
+        `hang`). It waits for a run that takes a second to end, and no
+        longer than the run takes."""
+        head = self.check_pair()
+        self.env['STUB_UV'] = 'noted'
+        proc, stub = self.start(head)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=60)
+        del self.env['STUB_UV']
+        self.env['KILL_WAIT'] = '60'
+        started = time.monotonic()
+        done = self.merge(head)
+        self.assertLess(time.monotonic() - started, 40, 'it waited out KILL_WAIT')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(Path(f'{self.ran_log}.term').read_text(), 'TERM\n')
+        self.assert_gone(stub)
+        self.assert_no_worktree()
+
+    def test_a_left_run_that_ignores_the_term_is_killed(self):
+        head = self.check_pair()
+        self.env['STUB_UV'] = 'deaf'
+        proc, stub = self.start(head)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=60)
+        del self.env['STUB_UV']
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assert_gone(stub)
         self.assert_no_worktree()
 

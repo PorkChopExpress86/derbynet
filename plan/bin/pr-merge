@@ -15,9 +15,10 @@
 # ${XDG_CACHE_HOME:-~/.cache}, runs server/tools/source-checks.sh there, and
 # removes the worktree whatever happens, Ctrl-C included (#311). The run took
 # 16 min on the lead's machine at a load average of 34, about 9 of them in
-# plan/tests; uv run --locked builds the worktree's server/.venv from uv's
-# cache in about a second. It needs uv on PATH, and it can't run under
-# `timeout`, which source-checks.sh refuses. The run has SIGINT back at its
+# plan/tests. The script runs in the dev image through the worktree's own
+# server/tools/dev.sh, with the main .git writable (--git-write), so the
+# host needs no uv and no Python (D146, #551). It needs docker on PATH, and
+# it can't run under `timeout`, which source-checks.sh refuses. The run has SIGINT back at its
 # default, which bash ignores in a background job: #311's own run hung in its
 # Ctrl-C tests, whose pr-merge could not trap it. That needs env's
 # --default-signal, which GNU coreutils 9.7's env and uutils 0.10's take. It refuses the PR
@@ -90,6 +91,8 @@ case " $* " in
   *" --squash "*|*" --rebase "*|*" --merge "*|*" -s "*|*" -r "*|*" -m "*) ;;
   *) set -- --squash --delete-branch "$@" ;;
 esac
+# The plan tools beside this script.
+tools=$(cd "$(dirname "$0")" && pwd)
 GH=${GH:-gh}
 REPO=${REPO:-PorkChopExpress86/derbynet}
 # GitHub closes the issues a few seconds after the merge.
@@ -148,9 +151,12 @@ passed_file=$(git rev-parse --path-format=absolute --git-common-dir)/pr-merge-so
 # stay (#333 review). Each worktree's git dir records its pr-merge's pid and
 # the run's process group (pr-merge-owner), and a worktree whose pr-merge is
 # gone is stopped and removed here. Only the group's processes that run in
-# that worktree are killed, since the group id may name another group by now.
+# that worktree are stopped, since the group id may name another group by
+# now: a TERM first, which the worktree's dev.sh traps to remove its
+# container and network (#551), then a KILL for each one still there after
+# KILL_WAIT seconds.
 sweep_leftovers() {
-  local dir gitdir owner group pid
+  local dir gitdir owner group pid pids live
   for dir in "$cache_dir"/derbynet-pr-merge.*/; do
     dir=${dir%/}
     [ -d "$dir" ] || continue
@@ -159,13 +165,25 @@ sweep_leftovers() {
     owner=$(awk '$1 == "owner" { print $2 }' "$gitdir/pr-merge-owner")
     group=$(awk '$1 == "group" { print $2 }' "$gitdir/pr-merge-owner")
     [ -n "$owner" ] && [ ! -e "/proc/$owner" ] || continue
+    pids=()
     if [ -n "$group" ]; then
       for pid in $(pgrep -g "$group" 2>/dev/null || true); do
         case $(readlink "/proc/$pid/cwd" 2>/dev/null) in
-          "$dir"|"$dir"/*) kill -KILL "$pid" 2>/dev/null || true ;;
+          "$dir"|"$dir"/*) pids+=("$pid") ;;
         esac
       done
     fi
+    # With no pids, each kill fails quietly and the wait ends at once.
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    for _ in $(seq $((KILL_WAIT * 5))); do
+      live=
+      for pid in "${pids[@]}"; do
+        ! kill -0 "$pid" 2>/dev/null || live=1
+      done
+      [ -n "$live" ] || break
+      sleep 0.2
+    done
+    kill -KILL "${pids[@]}" 2>/dev/null || true
     git worktree remove --force --force "$dir" 2>/dev/null || true
     rm -rf "$dir"
     git worktree prune 2>/dev/null || true
@@ -214,7 +232,7 @@ areas() {
 }
 # source_checks_on_the_merge: runs server/tools/source-checks.sh on $head
 # merged with $master, or says the pair already passed. Fails, saying why,
-# when the merge conflicts, uv is missing, or a check fails.
+# when the merge conflicts, docker is missing, or a check fails.
 source_checks_on_the_merge() {
   if grep -qFx "$head $master" "$passed_file" 2>/dev/null; then
     echo "the source checks passed on ${head:0:8} merged with origin/master ${master:0:8} before ($passed_file); not running them again" >&2
@@ -231,8 +249,8 @@ source_checks_on_the_merge() {
     echo "$out" >&2
     return 1
   fi
-  if ! command -v uv >/dev/null; then
-    echo "not merging #$PR; uv is not on PATH, and server/tools/source-checks.sh needs it to run the source checks on the PR merged with origin/master. Install uv (server/README.md) and rerun." >&2
+  if ! command -v docker >/dev/null; then
+    echo "not merging #$PR; docker is not on PATH, and server/tools/dev.sh needs it to run server/tools/source-checks.sh on the PR merged with origin/master in the dev image (D146). Install docker and rerun." >&2
     return 1
   fi
   if ! env --default-signal=INT true 2>/dev/null; then
@@ -264,7 +282,8 @@ source_checks_on_the_merge() {
   # its time as if it were theirs (#311 retro), so this run's comes after.
   echo "running server/tools/source-checks.sh on #$PR merged with origin/master (${merge:0:8}) in $wt, output in $log; #333's run took 16 min at a load average of 34" >&2
   started=$SECONDS
-  (cd "$wt" && exec setsid env --default-signal=INT bash server/tools/source-checks.sh) \
+  (cd "$wt" && exec setsid env --default-signal=INT \
+     bash server/tools/dev.sh --git-write bash server/tools/source-checks.sh) \
     </dev/null >"$log" 2>&1 &
   checks_pid=$!
   echo "group $checks_pid" >>"$owner_file"
@@ -339,8 +358,11 @@ refuse_shared_areas() {
       awk -F'\t' -v a="$area" '$1 == a { print "  this PR: " $2 }' <<<"$pr_paths"
     done
     echo "Run what plan/bin/affected-tests prints for the combined diff on the PR merged with origin/master, then rerun with --base-checked; or update the branch (gh pr update-branch $PR) and wait for CI again. For the combined diff it prints:"
+    # In the dev image, through this checkout's dev.sh (D146, #551).
     { git diff --name-only "$base" "$head"; git diff --name-only "$base" "$master"; } | sort -u |
-      "${AFFECTED:-$(dirname "$0")/affected-tests}" --stdin || echo "(affected-tests failed)"
+      (cd "$(git rev-parse --show-toplevel)" &&
+       exec bash server/tools/dev.sh python3 -I "${AFFECTED:-$tools/affected-tests}" --stdin) ||
+      echo "(affected-tests failed)"
   } >&2
   exit 1
 }

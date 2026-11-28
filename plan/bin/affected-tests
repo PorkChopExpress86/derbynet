@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
 """Maps a branch's changed files to the tests that cover them, and prints the
 commands to run before a push (owner, 2026-11-11).
 
@@ -80,7 +80,10 @@ targets, then:
 - the commands, from server/. Each `-m browser` line, the DejaVu Sans one
   among them, runs through `tools/pytest-under-load.sh --no-load`, which
   reruns a file that failed only on net::ERR_NETWORK_CHANGED (D138, amending
-  D122).
+  D122). Each runs in the dev image through `tools/dev.sh`, so the host
+  needs no uv and no Python (D146, #551): a load script's line with
+  `--lock`, which shares the load lock with the host, and `--pg` for its
+  `--postgres`; `tools/pytest-postgres.sh` starts that wrapper itself.
 - last, each commit on BASE past the merge base that touches a file the
   branch changes or a test it prints, or an area of pr-merge's rule the
   branch changes too (`master_moved()`): merge BASE before the hand-off run.
@@ -206,6 +209,14 @@ MEASURES = re.compile(
 # reruns a file that failed only on net::ERR_NETWORK_CHANGED (#499's step
 # lost 19 files to it).
 SCRIPT = 'tools/pytest-under-load.sh'
+# The dev wrapper every printed command runs through (D146, #551).
+DEV = 'tools/dev.sh'
+
+
+def load_run(script, postgres):
+    """The wrapper and the load script, on the load lock, with the wrapper's
+    Postgres when the script takes --postgres."""
+    return f'{DEV} --lock --pg {script}' if postgres else f'{DEV} --lock {script}'
 
 
 def script_of(plan):
@@ -655,7 +666,7 @@ def cover_guide(plan, tree, path):
     run only in CI otherwise: #61's fix round left a fence open in
     install-docker.md that swallowed its Upgrade section (#61 retro). The
     browser test draws each guide (its fit, its images, axe)."""
-    plan.command('bash docs/adr/check-paths.sh --docs ../docs')
+    plan.command(f'{DEV} bash docs/adr/check-paths.sh --docs ../docs')
     plan.add(path, 'guide', 'a guide served under /docs/ (#61): the docs build '
              'renders it (ui/docs/build.py refuses a fence line it does not take as a fence), '
              'the browser test draws it, and docs/adr/check-paths.sh --docs checks its '
@@ -701,7 +712,7 @@ def cover_website(plan, tree, path):
             'instead. Tests that name the file:')
     targets = tree.mentions([name])
     if path.startswith('website/inc/generators/'):
-        plan.command('uv run python tools/convert_generators.py --check')
+        plan.command(f'{DEV} uv run python tools/convert_generators.py --check')
         targets.append('racing/engine/tests/test_generator_tables.py')
     if not targets:
         note = ('the PHP server is frozen (CLAUDE.md): fix the defect in the port '
@@ -997,7 +1008,7 @@ def match_model(path):
 
 def cover_model(plan, tree, path):
     plan.postgres.append(f'{path}: a model or a migration')
-    plan.command('uv run python manage.py makemigrations --check --dry-run')
+    plan.command(f'{DEV} uv run python manage.py makemigrations --check --dry-run')
     plan.add(path, 'model', 'a model or migration: core/tests (populated.py, the '
              'invariants) and the registry and event-leak checks',
              ['core/tests', *REGISTRY_CHECKS])
@@ -1181,7 +1192,7 @@ def match_shared_ui(path):
 
 
 def cover_shared_ui(plan, tree, path):
-    plan.command('python3 -I ui/css_build.py check')
+    plan.command(f'{DEV} python3 -I ui/css_build.py check')
     plan.add(path, 'shared-ui', 'a file every page loads: the whole browser '
              'suite and the page-wide checks', [BROWSER_DIR, *PAGE_WIDE])
 
@@ -1199,7 +1210,7 @@ def cover_ui_page(plan, tree, path):
         name = template_name(rel)
         pages = tree.pages_using('template', name) | {name}
         unique = [name]
-        plan.command('python3 -I ui/css_build.py check')
+        plan.command(f'{DEV} python3 -I ui/css_build.py check')
     else:
         name = static_name(rel)
         pages = tree.pages_using('static', name)
@@ -1326,7 +1337,8 @@ def cover_server_tools(plan, tree, path):
 
 
 def match_docker(path):
-    return path.startswith(f'{SERVER}/docker/') or path == '.github/workflows/image.yml'
+    return ((path.startswith(f'{SERVER}/docker/') and not match_dev_image(path))
+            or path == '.github/workflows/image.yml')
 
 
 def cover_docker(plan, tree, path):
@@ -1339,13 +1351,31 @@ def cover_docker(plan, tree, path):
     # other's (CLAUDE.md; #58 retro review).  The status is checks.sh's.
     plan.command('P=derbynet-checks-$$ && '
                  'docker build -f docker/Dockerfile -t "derbynet_server:$P" .. && '
-                 'IMAGE="derbynet_server:$P" DERBYNET_TEST_PREFIX="$P" docker/ci/checks.sh; '
+                 # Ports 0: readme-compose's own, where 80 and 443 are taken
+                 # (#549 retro).
+                 'IMAGE="derbynet_server:$P" DERBYNET_TEST_PREFIX="$P" '
+                 'README_HTTP_PORT=0 README_HTTPS_PORT=0 docker/ci/checks.sh; '
                  's=$?; docker rmi "derbynet_server:$P" >/dev/null; (exit $s)')
     plan.add(path, 'docker', 'the Docker image (#58): build it and run checks.sh '
              '(its header lists the checks; backup and upgrade run by name), then '
              'each image.yml step the diff changes, by hand against that image. '
              'The tests that name the file:',
              tree.mentions([Path(path).name, 'checks.sh' if path.endswith('.yml') else '']))
+
+
+def match_dev_image(path):
+    return path.startswith(f'{SERVER}/docker/dev/') or path == f'{SERVER}/tools/dev.sh'
+
+
+def cover_dev_image(plan, tree, path):
+    """The dev image is no production image: checks.sh tests none of it
+    (#549 retro). One build and run of the wrapper, under a prefix of its
+    own, whose image and volumes it then removes."""
+    plan.command('P=derbynet-dev-check-$$ && DERBYNET_TEST_PREFIX="$P" tools/dev.sh true; '
+                 's=$?; docker rmi $(docker images -q "$P-dev") >/dev/null; '
+                 'docker volume rm "$P-dev-venv" "$P-dev-cache" >/dev/null; (exit $s)')
+    plan.add(path, 'dev-image', 'the dev image (D146): the wrapper\'s tests, and one '
+             'build and run of it', ['tests/test_dev_wrapper.py', 'tests/test_docker_entrypoint.py'])
 
 
 RULES = (
@@ -1372,6 +1402,7 @@ RULES = (
     ('role-gates', match_role_gates, cover_role_gates),
     ('server-tools', match_server_tools, cover_server_tools),
     ('docker', match_docker, cover_docker),
+    ('dev-image', match_dev_image, cover_dev_image),
 )
 
 
@@ -2538,7 +2569,7 @@ def load_repeats(rel, base, head, module_text, postgres=False, script=SCRIPT):
             'the database it failed on (D101)')
         targets = ' '.join(f'{rel}::{key}' for key, _ in picked)
     pg = '--postgres ' if postgres else ''
-    run = f'{script} {pg}-m browser -n 4 --count {count} {targets}'
+    run = f'{load_run(script, postgres)} {pg}-m browser -n 4 --count {count} {targets}'
     say(f'      {run}')
     if text_hit(head, MEASURES):
         if KIOSK_BROWSER_FILE.fullmatch(rel):
@@ -2586,11 +2617,20 @@ def master_moved(plan, targets):
     if plan.base == 'origin/master':
         try:
             with no_git_vars():
-                subprocess.run(['git', 'fetch', '-q', 'origin', 'master'], cwd=plan.root,
-                               capture_output=True, timeout=FETCH_TIMEOUT)
+                fetched = subprocess.run(['git', 'fetch', '-q', 'origin', 'master'],
+                                         cwd=plan.root, capture_output=True, text=True,
+                                         timeout=FETCH_TIMEOUT)
         except subprocess.TimeoutExpired:
             plan.fetch_note = (f'git fetch took over {FETCH_TIMEOUT} s, so this reads '
                                'origin/master as last fetched')
+        else:
+            # The dev wrapper mounts a worktree's main .git read-only, where
+            # the fetch fails (#551).
+            if fetched.returncode:
+                why = fetched.stderr.strip().partition('\n')[0]
+                plan.fetch_note = (f'git fetch failed ({why}), so this reads origin/master '
+                                   'as last fetched; in a worktree, run it through '
+                                   'tools/dev.sh --git-write, whose .git the fetch writes')
     changed = changed_files(plan)
     base = git(plan.root, 'merge-base', plan.base, 'HEAD').strip()
     log = git(plan.root, 'log', '--format=%x00%h %s', '--name-only', f'{base}..{plan.base}')
@@ -2711,36 +2751,37 @@ def report(plan, tree):
             for cited, where in cites:
                 say(f'    {cited}  at {where}')
         if claimed:
-            say(f'  uv run python tools/docstring_claims.py {" ".join(claimed)}')
+            say(f'  {DEV} uv run python tools/docstring_claims.py {" ".join(claimed)}')
             # #341 checked two of its four changed test files, and a
             # catch-all row for the rest failed review (#341 retro); --base
             # asks only for the claims the diff adds or changes (D123).
-            say(f'  uv run python tools/docstring_claims.py --check <the PR body draft>{base} '
+            say(f'  {DEV} uv run python tools/docstring_claims.py --check <the PR body draft>{base} '
                 + ' '.join(claimed))
         if plan.changed_source:
-            say(f'  uv run python tools/operand_mutants.py{base}')
+            say(f'  {DEV} uv run python tools/operand_mutants.py{base}')
             # #336 picked its mutants by hand, mostly one way, and 21 of 98
             # survived on branches no test reached (#336 retro).
-            say(f'  uv run python tools/mutate.py --listed{base} -- '
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed{base} -- '
                 '<the node ids of the tests that cover them>')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
         for path in plan.changed_tests:
-            say(f'  uv run python tools/mutate.py --listed{base} --file {path} -- '
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed{base} --file {path} -- '
                 '<the node ids of the tests that call its helpers>')
         say('')
 
     say('Run from server/ (start a run longer than a minute in the background):')
-    no_load = f'{script_of(plan)} --no-load'
+    no_load = f'{load_run(script_of(plan), False)} --no-load'
     if plain:
-        say(f'  uv run pytest -n auto {" ".join(plain)}')
+        say(f'  {DEV} uv run pytest -n auto {" ".join(plain)}')
     if browser:
         say(f'  {no_load} -n auto -m browser {" ".join(browser)}')
     if plan.postgres:
         if plain:
             say(f'  tools/pytest-postgres.sh -n auto {" ".join(plain)}')
         if browser:
-            say(f'  {no_load} --postgres -n auto -m browser {" ".join(browser)}')
+            say(f'  {load_run(script_of(plan), True)} --no-load --postgres -n auto -m browser '
+                f'{" ".join(browser)}')
     if not plain and not browser:
         say('  (no pytest target: CI\'s full run covers the diff, D85)' if plan.everything
             else '  (no pytest target: the checks below cover the diff)')
@@ -2749,15 +2790,15 @@ def report(plan, tree):
             f'{" ".join(measured)}')
     for line in plan.commands:
         say(f'  {line}')
-    say('  tools/source-checks.sh')
-    say('  uv run ruff check && uv run ruff format --check')
+    say(f'  {DEV} tools/source-checks.sh')
+    say(f'  {DEV} uv run ruff check && {DEV} uv run ruff format --check')
     # The hook runs the whole script, plan/tests and all: #373's made-up path
     # in a test string read as a cite, and the hook said so about 15 min into
     # its run, a push round later (#373 retro).
     say('')
     say('Before each push, from server/ (about a minute: the pre-push hook '
         'runs the whole script, about 15 min, #373 retro):')
-    say('  tools/source-checks.sh --quick')
+    say(f'  {DEV} tools/source-checks.sh --quick')
     moved = master_moved(plan, all_targets)
     if plan.fetch_note:
         say('')

@@ -28,6 +28,12 @@
 # change while it runs (#470 retro), or, when the pushed refs name two
 # commits, the working tree, and fails when that changes (#373 retro).
 # `git push --no-verify` skips it.
+#
+# Its Python steps and its checks run in the dev image through
+# server/tools/dev.sh, so the host needs no uv and no Python (D146, #551):
+# one run reads the shells above the hook and runs plan/bin/commit-closes,
+# and one more runs the checks, in as few runs as it can, since each costs
+# about 0.33 s.
 
 set -e -o pipefail
 
@@ -44,11 +50,12 @@ ZERO=0000000000000000000000000000000000000000
 # A push in the same shell command as a pytest run, or as a read of a run's
 # output, goes out before anyone reads that result: #238 chained it after
 # the full suite, and #282 after `cat .../tasks/<id>.output` showed a red
-# Postgres run (plan/AGENT-BRIEF.md, Evidence).  It reads the `-c` script of each shell
-# above the hook, through /proc, so it checks nothing off Linux.
+# Postgres run (plan/AGENT-BRIEF.md, Evidence).  The host reads the `-c` script of
+# each shell above the hook through /proc, so it checks nothing off Linux,
+# and the image reads them for a pytest run before a push (scripts_above).
 # Quoted words, heredoc bodies and comments are left out, so a commit
 # message that names pytest does not count.
-python3 -I - "$PPID" <<'EOF' || exit 1
+PUSH_AFTER_PYTEST=$(cat <<'EOF'
 import re, sys
 
 
@@ -64,17 +71,10 @@ def code_of(script):
     return re.sub(r"(^|\s)#[^\n]*", r"\1", script)
 
 
-pid = int(sys.argv[1])
-while pid > 1:
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            argv = [a.decode(errors="replace") for a in f.read().split(b"\0")]
-        with open(f"/proc/{pid}/stat") as f:
-            ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
-        break
-    flags = [i for i, a in enumerate(argv[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)]
-    script = code_of(argv[flags[0] + 1]) if flags else ""
+# The -c script of each shell above the hook, from scripts_above below,
+# each ended by a NUL.
+for script in sys.stdin.buffer.read().decode(errors="replace").split("\0")[:-1]:
+    script = code_of(script)
     # `git -C dir push`, `git -c k=v push` and the like count too.
     push = re.search(r"\bgit\b[^;&|\n]*?\spush\b", script)
     # pytest itself (tools/pytest-postgres.sh too, and pytest.log), a
@@ -86,8 +86,22 @@ while pid > 1:
             "a read of a run's output, before it. Read that run's exit code, "
             "then push in a command of its own (plan/AGENT-BRIEF.md, Evidence)."
         )
-    pid = ppid
 EOF
+)
+scripts_above() {
+  local pid=$PPID argv i stat
+  # Up to init, whose parent, 0, has no /proc entry.
+  while { mapfile -d '' argv </proc/"$pid"/cmdline && stat=$(</proc/"$pid"/stat); } 2>/dev/null
+  do
+    for ((i = 1; i < ${#argv[@]} - 1; i++)); do
+      if [[ ${argv[i]} =~ ^-[a-z]*c[a-z]*$ ]]; then
+        printf '%s\0' "${argv[i + 1]}"
+        break
+      fi
+    done
+    read -r _ pid _ <<<"${stat##*)}"
+  done
+}
 
 # Git sends one "<local ref> <local sha> <remote ref> <remote sha>" line per
 # ref it pushes.  A new branch has no remote sha; compare it with master.
@@ -159,8 +173,11 @@ done
 # The tool is the one beside this hook, not the pushed tree's: core.hooksPath
 # names the main clone's .githooks, so a push from a branch cut before the
 # tool existed runs this hook against a tree that lacks it. A missing tool
-# fails the push.
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# fails the push. It runs in the image through the dev.sh beside it, from the
+# checkout that holds the hook, which shares the pushing worktree's
+# repository, with the check of the shells above the hook: one run for both.
+HOOK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+early="python3 -I -c $(printf %q "$PUSH_AFTER_PYTEST")"
 closes_args=()
 for issue in ${DERBYNET_PUSH_CLOSES:-}; do
   closes_args+=(--closes "$issue")
@@ -190,17 +207,18 @@ for push in ${pushes[@]+"${pushes[@]}"}; do
       args+=(--ticket-base refs/heads/master)
     fi
   fi
-  echo "pre-push: plan/bin/commit-closes $sha ($ref)" >&2
-  python3 -I "$HOOK_DIR/../plan/bin/commit-closes" ${args[@]+"${args[@]}"} \
-    ${closes_args[@]+"${closes_args[@]}"} --head "$sha"
+  early+=$'\n'"echo $(printf %q "pre-push: plan/bin/commit-closes $sha ($ref)") >&2"
+  early+=$'\n'"python3 -I plan/bin/commit-closes$(printf ' %q' ${args[@]+"${args[@]}"} \
+    ${closes_args[@]+"${closes_args[@]}"} --head "$sha") </dev/null"
 done
+scripts_above | (cd "$HOOK_ROOT" && exec server/tools/dev.sh bash -e -c "$early")
 # The checks run in a detached copy of the pushed commit when every pushed
 # ref names the same commit, so the working tree is free while they run,
 # about 15 min: #400's implementer edited it during the hook, which then
 # refused the push, about 25 min late, and #470's sat idle through six
 # pushes (#470 retro). The copy is a worktree under ${XDG_CACHE_HOME:-~/.cache}
-# named for the hook's pid; `uv run --locked` builds its server/.venv from
-# uv's cache, as pr-merge's does. The checks run as a background job in a
+# named for the hook's pid; the checks run in the image through the copy's
+# own server/tools/dev.sh, as pr-merge's do. The checks run as a background job in a
 # process group of their own, so the trap stops them before it removes the
 # copy, and ignores a second signal while it does (AGENT-BRIEF, #333
 # review). A SIGKILL runs no trap: the next push removes each copy whose
@@ -258,11 +276,26 @@ if [ ${#shas[@]} -eq 1 ]; then
     [ -d "$left" ] || continue
     owner=${left##*-}
     [ ! -e "/proc/$owner" ] || continue
+    procs=()
     for proc in /proc/[0-9]*; do
       case $(readlink "$proc/cwd" 2>/dev/null) in
-        "$left"|"$left"/*) kill -KILL "${proc#/proc/}" 2>/dev/null || true ;;
+        "$left"|"$left"/*) procs+=("${proc#/proc/}") ;;
       esac
     done
+    # A TERM first, which the copy's dev.sh traps to remove its container
+    # and network; a KILL would leave both (#551). Then a KILL for each
+    # process still there after KILL_WAIT seconds.
+    # With no processes, each kill fails quietly and the wait ends at once.
+    kill -TERM "${procs[@]}" 2>/dev/null || true
+    for _ in $(seq $((KILL_WAIT * 5))); do
+      live=
+      for proc in "${procs[@]}"; do
+        ! kill -0 "$proc" 2>/dev/null || live=1
+      done
+      [ -n "$live" ] || break
+      sleep 0.2
+    done
+    kill -KILL "${procs[@]}" 2>/dev/null || true
     git worktree remove --force --force "$left" 2>/dev/null || true
     rm -rf "$left"
     git worktree prune 2>/dev/null || true
@@ -388,14 +421,27 @@ run python tools/golden_inputs.py --check
 echo "pre-push: tools/source-checks.sh, plan/tests among them" >&2
 tools/source-checks.sh
 }
+# run_checks runs in the image, in one run through the dev.sh of the tree it
+# checks, from that tree (D146): a tree without one, cut before #549, can't
+# run them.
+if [ ! -f "$ROOT/server/tools/dev.sh" ]; then
+  echo "pre-push: $ROOT has no server/tools/dev.sh, which runs the checks in the" \
+       "dev image (D146, #549); merge origin/master into the branch" >&2
+  exit 1
+fi
+checks_in_image() {
+  (cd "$ROOT" && exec server/tools/dev.sh bash -e -o pipefail -c \
+    "$(declare -p ROOT pushed changed decisions); $(declare -f run_checks); run_checks") \
+    </dev/null
+}
 if [ -n "$COPY" ]; then
   # Job control puts the background job in a process group of its own.
   set -m
-  run_checks &
+  checks_in_image &
   checks_pid=$!
   set +m
   wait "$checks_pid" && status=0 || status=$?
   checks_pid=
   exit "$status"
 fi
-run_checks
+checks_in_image

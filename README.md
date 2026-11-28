@@ -252,5 +252,5 @@ Caddy container that serves HTTPS in front of it, Postgres, and backups.
 The guides for race crews and developers are Markdown files in `docs/`, starting
 with `docs/install-docker.md` and `docs/developer-guide.md`. The server shows
 them under `/docs/`, rendered when the image is built; with `runserver`, run
-`uv run python manage.py build_docs` in `server/` first, and again after
+`tools/dev.sh uv run python manage.py build_docs` in `server/` first, and again after
 changing a guide.

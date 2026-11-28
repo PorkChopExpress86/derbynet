@@ -23,6 +23,12 @@
 # takes its network and container names from PREFIX and this script's pid,
 # and removes both when it exits (D115).  Every DERBYNET_ variable of the
 # host is passed on, except DERBYNET_LOAD_LOCK, which names a host path.
+# The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
+# mounted read-only at its host path when it exists, so a tool reads a PR
+# body or an issue body drafted there (`plan/bin/pr-evidence N --check`,
+# `plan/lint-issues.py --file`, #551), and at ~/.cache/derbynet-drafts in
+# the image, where a tool finds a `~/.cache/derbynet-drafts/` path a body
+# cites, as on the host.
 #
 #   --pg         a sibling postgres:17 on the run's network, with the image,
 #                credentials and database of server.yml's pytest job, and
@@ -35,7 +41,9 @@
 #                hosts.yml in a 0700 folder under XDG_RUNTIME_DIR (else
 #                TMPDIR, else /tmp), mounted read-only as GH_CONFIG_DIR and
 #                removed when the run exits, so no token is in the
-#                container's environment.
+#                container's environment.  It needs gh 2.81.0 or newer,
+#                the first with `gh auth status --json` (Ubuntu's 2.45 lacks
+#                it), and refuses an older one.
 #   --git-write  mounts a worktree's main .git writable.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
@@ -57,6 +65,9 @@ die() {
   exit 2
 }
 
+# The first gh with `gh auth status --json`, which --gh reads (its 2.81.0
+# release notes).
+GH_MIN=2.81.0
 PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,7 +78,11 @@ while [ $# -gt 0 ]; do
     -e)
       [[ "${2:-}" == [A-Za-z_]*=* ]] || die "-e takes VAR=VALUE, not '${2:-}'"
       EXTRA+=(-e "$2"); shift 2 ;;
-    -h|--help) usage; echo "The comment at the top of $0 says more."; exit 0 ;;
+    -h|--help)
+      usage
+      echo "--gh needs gh $GH_MIN or newer, the first with \`gh auth status --json\`."
+      echo "The comment at the top of $0 says more."
+      exit 0 ;;
     --) shift; break ;;
     -*) usage >&2; die "no such option: $1" ;;
     *) break ;;
@@ -95,7 +110,7 @@ cleanup() {
   trap '' TERM INT HUP
   docker rm -f -v "$NAME" "$PG" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
-  if [ -n "$GH_DIR" ]; then rm -rf -- "$GH_DIR"; fi
+  rm -rf -- "$GH_DIR"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -115,6 +130,11 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-venv:/venv" -v "$PREFIX-dev-cache:/home/dev/.cache")
+DRAFTS="${XDG_CACHE_HOME:-$HOME/.cache}/derbynet-drafts"
+if [ -d "$DRAFTS" ]; then
+  DRAFTS="$(cd "$DRAFTS" && pwd -P)"
+  MOUNTS+=(-v "$DRAFTS:$DRAFTS:ro" -v "$DRAFTS:/home/dev/.cache/derbynet-drafts:ro")
+fi
 GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" ||
   die "$ROOT is not a git checkout"
 case "$GIT_COMMON/" in
@@ -129,6 +149,20 @@ for var in $(compgen -e); do
     DERBYNET_*) ENV+=(-e "$var") ;;
   esac
 done
+# In the image the command's stdout is docker's pipe and its parents are the
+# container's, so tools/pytest-under-load.sh reads here whether the host's
+# stdout is a pipe and whether a `timeout` runs the wrapper (#551).
+if [ -p /dev/stdout ]; then ENV+=(-e DEV_HOST_STDOUT=pipe); else ENV+=(-e DEV_HOST_STDOUT=file); fi
+pid=$PPID
+# Up to init, whose parent, 0, is no process, and ps names none once a
+# parent is gone.
+while [[ $pid =~ ^[1-9][0-9]*$ ]]; do
+  if [ "$(ps -o comm= -p "$pid" || true)" = timeout ]; then
+    ENV+=(-e DEV_HOST_TIMEOUT=1)
+    break
+  fi
+  pid=$(ps -o ppid= -p "$pid" | tr -d ' ' || true)
+done
 
 if [ -n "$LOCK_WANTED" ]; then
   LOCK="${DERBYNET_LOAD_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/derbynet/load-run.lock}"
@@ -141,6 +175,11 @@ fi
 
 if [ -n "$GH_WANTED" ]; then
   command -v gh >/dev/null || die "--gh needs gh on the host"
+  GH_VERSION="$(gh --version | sed -n '1s/^gh version \([0-9][0-9.]*\).*/\1/p')" || true
+  LOWEST="$(printf '%s\n' "$GH_MIN" "$GH_VERSION" | sort -V)"
+  # A gh that names no version sorts first, and is refused too.
+  [ "${LOWEST%%$'\n'*}" = "$GH_MIN" ] ||
+    die "--gh needs gh $GH_MIN or newer, the first with \`gh auth status --json\`; this is gh ${GH_VERSION:-of no version it names} ($(command -v gh))"
   GH_DIR="$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-gh.XXXXXX")"
   TOKEN="$(gh auth token --hostname github.com)" ||
     die "--gh: the host's gh is not logged in to github.com (gh auth login)"
@@ -167,8 +206,14 @@ if [ -n "$PG_WANTED" ]; then
     docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break
     sleep 1
   done
-  docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null ||
-    die "Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT)"
+  if ! docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then
+    # Its last lines say why: a busy machine once gave up waiting with no
+    # message (#52 retro, tools/pytest-postgres.sh).
+    echo "dev.sh: Postgres in $PG was not ready after $WAIT s (set DERBYNET_PG_WAIT);" \
+         "its last log lines:" >&2
+    docker logs --tail 20 "$PG" >&2 || true
+    exit 2
+  fi
   ENV+=(-e "DATABASE_URL=postgres://postgres:postgres@$PG:5432/derbynet")
 fi
 

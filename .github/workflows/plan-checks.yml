@@ -65,8 +65,12 @@ jobs:
         if: github.event_name != 'issues'
         run: bash server/docs/adr/check-paths.sh --docs docs
 
+      # DERBYNET_DEV_TOOLS: a plan tool a test runs by its path runs on this
+      # 3.14, not through server/tools/dev.sh (plan/bin/dev-python).
       - name: Test the plan tools
         if: github.event_name != 'issues'
+        env:
+          DERBYNET_DEV_TOOLS: '1'
         run: uv run --no-project --python 3.14 python -I -m unittest discover -s plan/tests
 
       # The source checks that read plan/ (D128): server.yml skips a PR that

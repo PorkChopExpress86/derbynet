@@ -103,8 +103,9 @@ jobs:
 
   # docs/developer-guide.md's commands, as written (#414), by
   # server/docker/ci/guide-commands.sh from server/docs/guide-commands.tsv.
-  # The browser install downloads Playwright's Chromium; the shell-suite
-  # block starts a development server on port 8000 and runs
+  # The setup and browser stages build the dev image and run through
+  # server/tools/dev.sh (D146, #551); the shell-suite block starts a
+  # development server on port 8000 with the runner's uv and runs
   # testing/reset-database.sh against it.
   guide:
     name: guide commands
@@ -280,13 +281,17 @@ jobs:
           # plan/tests read origin/master, as in plan-checks.yml.
           fetch-depth: 0
 
+      # server/README.md's "In the dev image" lines, as written: each
+      # wrapper line here is one of them (tests/test_dev_wrapper.py).
       - name: Build the image and lint through the wrapper
-        run: tools/dev.sh sh -c 'uv sync --locked && uv run ruff check && uv run ruff format --check'
+        run: |
+          tools/dev.sh uv sync --locked
+          tools/dev.sh uv run ruff check
+          tools/dev.sh uv run ruff format --check
+          tools/dev.sh uv run python manage.py makemigrations --check --dry-run
 
-      # From the checkout's root, as plan-checks.yml runs them.
       - name: Test the plan tools through the wrapper
-        working-directory: .
-        run: server/tools/dev.sh python3 -I -m unittest discover -s plan/tests
+        run: (cd .. && server/tools/dev.sh python3 -I -m unittest discover -s plan/tests)
 
       - name: Run the browser harness tests through the wrapper
         run: tools/dev.sh uv run pytest -v -rs -n auto -m browser ui/tests/browser/test_harness.py

@@ -81,7 +81,7 @@ TLA2TOOLS=$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=java \
 When TLC reports a counterexample:
 
 1. Read the counterexample as a sequence of service calls (`record_timer_result`, `record_manual_result`, `import_result`, `select_heat`, `advance`, `set_racing`, `rerun`, `reinstate`, `discard_heat`, `restore_results`, `start_waiting_step`, `skip_waiting_step`, `set_step_waits`).
-2. Replay that exact sequence against the real Django services in `server/` with `uv run pytest` (see `server/racing/tests/test_result_changes_rebuild_the_final.py` for the `two_step_playlist` fixture pattern).
+2. Replay that exact sequence against the real Django services in `server/` with `tools/dev.sh uv run pytest` (see `server/racing/tests/test_result_changes_rebuild_the_final.py` for the `two_step_playlist` fixture pattern).
 3. If the real Django services reproduce the violation, it is a **real bug** — do not weaken the invariant or the model.
 4. If the real Django services reject a step or behave differently from the model, the model has drifted — update `HeatIntermission.tla` to match the real code and re-run.
 

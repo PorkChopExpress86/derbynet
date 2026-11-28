@@ -20,20 +20,22 @@ CONTEXT = ROOT / "server" / "docker" / "dev"
 WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
-# An image exists only when STUB_IMAGE_EXISTS is set, and a build fails
-# when STUB_BUILD_FAILS is; the foreground `run` saves its environment in
-# run-env and
-# waits up to STUB_RUN_SLEEP seconds and exits STUB_STATUS, or 137 as soon
-# as an `rm` has run, as `docker rm -f` ends a real run; `exec` (pg_isready)
-# fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
-# seconds after recording itself.
+# An image exists only when STUB_IMAGE_EXISTS is set, a build fails when
+# STUB_BUILD_FAILS is, a network when STUB_NETWORK_FAILS is, and the
+# Postgres `run -d` when STUB_PG_FAILS_TO_START is; the foreground `run`
+# saves its environment in run-env and waits up to STUB_RUN_SLEEP seconds
+# and exits STUB_STATUS, or 137 as soon as an `rm` has run, as `docker rm
+# -f` ends a real run; `exec` (pg_isready) fails its first STUB_PG_FAILS
+# times; `logs` prints one line; and `rm` sleeps STUB_RM_SLEEP seconds
+# after recording itself.
 DOCKER = """#! /bin/bash
 { printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
 case "$1" in
   image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
   build) [ -z "$STUB_BUILD_FAILS" ]; exit ;;
+  network) [ "$2" != create ] || [ -z "$STUB_NETWORK_FAILS" ]; exit ;;
   run)
-    [ "$2" = -d ] && exit 0
+    if [ "$2" = -d ]; then [ -z "$STUB_PG_FAILS_TO_START" ]; exit; fi
     env > "$(dirname "$0")/run-env"
     for _ in $(seq $((${STUB_RUN_SLEEP:-0} * 10))); do
       [ -e "$(dirname "$0")/removed" ] && exit 137
@@ -44,6 +46,7 @@ case "$1" in
     n=$(cat "$(dirname "$0")/pg-tries" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$(dirname "$0")/pg-tries"
     [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
+  logs) echo "stub postgres: the last log line" ;;
   rm)
     sleep "${STUB_RM_SLEEP:-0}"
     echo rm-done >> "$(dirname "$0")/calls"
@@ -52,9 +55,14 @@ esac
 exit 0
 """
 
-# Logged in as `octo` with token `gho_stub`, unless STUB_GH_LOGGED_OUT.
+# Logged in as `octo` with token `gho_stub`, unless STUB_GH_LOGGED_OUT; its
+# version is STUB_GH_VERSION, 2.105.0 by default.
 GH = """#! /bin/bash
 echo "gh $*" >> "$(dirname "$0")/calls"
+if [ "$1" = --version ]; then
+  echo "gh version ${STUB_GH_VERSION-2.105.0} (2026-11-17)"
+  exit 0
+fi
 [ -z "$STUB_GH_LOGGED_OUT" ] || exit 1
 case "$1 $2" in
   "auth token") echo gho_stub ;;
@@ -353,6 +361,33 @@ def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
     assert not folder.exists()
 
 
+@pytest.mark.parametrize(
+    "version, refused",
+    [
+        ("2.45.0", True),
+        ("2.80.9", True),
+        ("", True),
+        ("2.81.0", False),
+        ("2.100.1", False),
+    ],
+)
+def test_gh_older_than_2_81_is_refused_naming_the_version(tmp_path, version, refused):
+    """`gh auth status --json` came in gh 2.81.0 (its release notes);
+    Ubuntu's 2.45.0 has no `--json` and failed the login read (#551)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "--gh", "true", cwd=clone, env={"STUB_GH_VERSION": version}
+    )
+
+    if refused:
+        assert result.returncode == 2
+        assert "--gh needs gh 2.81.0 or newer" in result.stderr
+        assert f"this is gh {version or 'of no version it names'}" in result.stderr
+        assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_gh_with_no_host_login_stops_and_leaves_no_folder(tmp_path):
     clone, _ = checkout(tmp_path)
     result, calls = dev(
@@ -481,9 +516,42 @@ def test_pg_that_never_answers_stops_before_the_command(tmp_path):
 
     assert result.returncode == 2
     assert "was not ready after 2 s" in result.stderr
+    # Its log says why, as tools/pytest-postgres.sh's did (#52 retro).
+    pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
+    assert ["logs", "--tail", "20", pg] in calls
+    assert "stub postgres: the last log line" in result.stderr
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
     pg = options([c for c in calls if c[:2] == ["run", "-d"]][0], "--name")[0]
     assert ["rm", "-f", "-v", pg.replace("-dev-pg-", "-dev-"), pg] in calls
+
+
+@pytest.mark.parametrize("xdg", [False, True])
+def test_the_drafts_folder_is_mounted_read_only_at_its_host_path(tmp_path, xdg):
+    """A PR body drafted under ~/.cache/derbynet-drafts/N/ is outside the
+    checkout, and `pr-evidence N --check` reads it in the image (#551)."""
+    clone, _ = checkout(tmp_path)
+    cache = tmp_path / ("xdg" if xdg else ".cache")
+    (cache / "derbynet-drafts" / "551").mkdir(parents=True)
+    env = {"XDG_CACHE_HOME": str(cache)} if xdg else {}
+    result, calls = dev(tmp_path, "true", cwd=clone, env=env)
+
+    assert result.returncode == 0, result.stderr
+    drafts = cache.resolve() / "derbynet-drafts"
+    mounts = options(the_run(calls), "-v")
+    assert f"{drafts}:{drafts}:ro" in mounts
+    # Where `~/.cache/derbynet-drafts/...`, as a body cites it, names it in
+    # the image, whose HOME is /home/dev.
+    assert f"{drafts}:/home/dev/.cache/derbynet-drafts:ro" in mounts
+
+
+def test_no_drafts_folder_mounts_none(tmp_path):
+    clone, _ = checkout(tmp_path)
+    (tmp_path / "xdg").mkdir()
+    _, calls = dev(
+        tmp_path, "true", cwd=clone, env={"XDG_CACHE_HOME": str(tmp_path / "xdg")}
+    )
+
+    assert not any("derbynet-drafts" in v for v in options(the_run(calls), "-v"))
 
 
 def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):
@@ -529,6 +597,7 @@ def test_help_prints_the_usage_and_calls_no_docker(tmp_path):
 
     assert result.returncode == 0
     assert result.stdout.startswith("Usage: server/tools/dev.sh [--pg]")
+    assert "--gh needs gh 2.81.0 or newer" in result.stdout
     assert calls == []
 
 
@@ -572,11 +641,19 @@ def test_a_copy_outside_git_stops_with_2(tmp_path):
     assert not any(c[0] == "run" for c in calls if isinstance(c, list))
 
 
-@pytest.mark.parametrize("tty", [True, False], ids=["terminal", "pipe"])
-def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty):
+@pytest.mark.parametrize(
+    "tty,out",
+    [(True, True), (False, False), (True, False), (False, True)],
+    ids=["terminal", "pipe", "terminal-in-pipe-out", "pipe-in-terminal-out"],
+)
+def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty, out):
+    """A tty only when stdin and stdout are both terminals."""
     clone, _ = checkout(tmp_path)
-    leader, follower = os.openpty() if tty else os.pipe()
-    io = {"stdin": follower, "stdout": follower} if tty else {"stdin": leader}
+    terminal, pipe = os.openpty(), os.pipe()
+    leader, follower = terminal
+    io = {"stdin": follower if tty else pipe[0]}
+    if out:
+        io["stdout"] = follower
     try:
         result = subprocess.run(
             ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
@@ -588,8 +665,175 @@ def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty):
             **({"stdout": subprocess.DEVNULL} | io),
         )
     finally:
-        os.close(leader)
-        os.close(follower)
+        for fd in (*terminal, *pipe):
+            os.close(fd)
 
     assert result.returncode == 0, result.stderr
-    assert ("-t" in the_run(calls_of(tmp_path))) is tty
+    assert ("-t" in the_run(calls_of(tmp_path))) is (tty and out)
+
+
+def test_a_uv_lock_with_no_playwright_stops_before_docker(tmp_path):
+    clone, _ = checkout(tmp_path)
+    (clone / "server" / "uv.lock").write_text('[[package]]\nname = "pillow"\n')
+    result, calls = dev(tmp_path, "true", cwd=clone)
+
+    assert result.returncode == 2
+    assert "dev.sh: server/uv.lock pins no playwright version" in result.stderr
+    assert not any(c[0] in ("build", "run") for c in calls if isinstance(c, list))
+
+
+def test_gh_with_no_gh_on_the_host_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    stubs(tmp_path)
+    # Every program on PATH but gh, beside the docker stand-in.
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    for folder in os.environ["PATH"].split(":"):
+        for path in Path(folder).glob("*") if Path(folder).is_dir() else []:
+            if path.name != "gh" and not os.path.lexists(bare / path.name):
+                (bare / path.name).symlink_to(path)
+    (bare / "docker").unlink(missing_ok=True)
+    (bare / "docker").symlink_to(tmp_path / "bin" / "docker")
+    result = subprocess.run(
+        ["bash", str(clone / "server" / "tools" / "dev.sh"), "--gh", "true"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**environment(tmp_path, {}), "PATH": str(bare)},
+    )
+
+    assert result.returncode == 2
+    assert "dev.sh: --gh needs gh on the host" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls_of(tmp_path))
+
+
+def test_a_network_it_cannot_create_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "true", cwd=clone, env={"STUB_NETWORK_FAILS": "1"})
+
+    assert result.returncode == 2
+    assert "dev.sh: cannot create the network r1-dev-" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+def test_a_postgres_that_does_not_start_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "--pg", "true", cwd=clone, env={"STUB_PG_FAILS_TO_START": "1"}
+    )
+
+    assert result.returncode == 2
+    assert "dev.sh: cannot start postgres:17 as r1-dev-pg-" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+# The dev-image job's wrapper lines that are no line of the README's block,
+# and why.
+HARNESS = "tools/dev.sh uv run pytest -v -rs -n auto -m browser"
+NOT_IN_THE_README = {
+    f"{HARNESS} ui/tests/browser/test_harness.py": (
+        "a smoke test of the image's Chromium; the server workflow's ui job"
+        " runs the whole browser suite"
+    ),
+}
+
+
+def readme_block():
+    """The lines of server/README.md's ```sh block under "In the dev image"."""
+    text = (ROOT / "server" / "README.md").read_text()
+    section = text.split("\n### In the dev image\n", 1)[1]
+    return section.split("```sh\n", 1)[1].split("\n```", 1)[0].splitlines()
+
+
+def test_each_readme_line_runs_through_the_wrapper_on_paths_that_exist():
+    """So the block can't drift from the wrapper (#549 retro)."""
+    lines = readme_block()
+    assert len(lines) >= 8
+    for line in lines:
+        if line.startswith("(cd .. && "):
+            base, words = ROOT, line.removeprefix("(cd .. && ").rstrip(")").split()
+            assert words[0] == "server/tools/dev.sh", line
+        else:
+            base, words = ROOT / "server", line.split()
+            assert words[0] == "tools/dev.sh", line
+        for word in words[1:]:
+            if word.startswith("-"):
+                continue
+            if "/" in word or word.endswith(".py"):
+                assert (base / word).exists(), f"{line}: no {word}"
+
+
+def test_the_dev_image_job_runs_the_readme_lines():
+    job = WORKFLOW.read_text().split("\n  dev-image:\n", 1)[1]
+    job = re.split(r"\n  [a-z-]+:\n", job, maxsplit=1)[0]
+    ran = [
+        line.strip().removeprefix("run: ")
+        for line in job.splitlines()
+        if "dev.sh" in line and not line.strip().startswith("#")
+    ]
+    assert ran
+    block = readme_block()
+    assert [
+        line for line in ran if line not in block and line not in NOT_IN_THE_README
+    ] == []
+
+
+def test_it_says_whether_the_host_s_stdout_is_a_pipe(tmp_path):
+    """tools/pytest-under-load.sh reads it: in the image its own stdout is
+    always docker's pipe."""
+    clone, _ = checkout(tmp_path)
+    found = {}
+    for kind in ("pipe", "file"):
+        out = subprocess.PIPE if kind == "pipe" else open(tmp_path / "out", "w")
+        subprocess.run(
+            ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+            cwd=clone,
+            stdout=out,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            env=environment(tmp_path, {}),
+        )
+        found[kind] = options(the_run(calls_of(tmp_path)), "-e")
+        (tmp_path / "bin" / "calls").unlink()
+    assert "DEV_HOST_STDOUT=pipe" in found["pipe"]
+    assert "DEV_HOST_STDOUT=file" in found["file"]
+    assert "DEV_HOST_TIMEOUT=1" not in found["file"]
+
+
+def test_it_says_when_a_timeout_runs_it(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result = subprocess.run(
+        ["timeout", "50", "bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")
+
+
+def test_it_says_when_a_timeout_is_a_grandparent_of_it(tmp_path):
+    """A shell between `timeout` and the wrapper, as a script that runs it
+    as one of several commands: the walk up the parents reaches `timeout`."""
+    clone, _ = checkout(tmp_path)
+    result = subprocess.run(
+        [
+            "timeout",
+            "50",
+            "bash",
+            "-c",
+            'bash "$1" true; :',
+            "sh",
+            str(clone / "server" / "tools" / "dev.sh"),
+        ],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")
