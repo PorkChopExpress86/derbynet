@@ -20,7 +20,9 @@ CONTEXT = ROOT / "server" / "docker" / "dev"
 WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
-# An image exists only when STUB_IMAGE_EXISTS is set; the foreground `run`
+# An image exists only when STUB_IMAGE_EXISTS is set, and a build fails
+# when STUB_BUILD_FAILS is; the foreground `run` saves its environment in
+# run-env and
 # waits up to STUB_RUN_SLEEP seconds and exits STUB_STATUS, or 137 as soon
 # as an `rm` has run, as `docker rm -f` ends a real run; `exec` (pg_isready)
 # fails its first STUB_PG_FAILS times; and `rm` sleeps STUB_RM_SLEEP
@@ -29,8 +31,10 @@ DOCKER = """#! /bin/bash
 { printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
 case "$1" in
   image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
+  build) [ -z "$STUB_BUILD_FAILS" ]; exit ;;
   run)
     [ "$2" = -d ] && exit 0
+    env > "$(dirname "$0")/run-env"
     for _ in $(seq $((${STUB_RUN_SLEEP:-0} * 10))); do
       [ -e "$(dirname "$0")/removed" ] && exit 137
       sleep 0.1
@@ -169,6 +173,9 @@ def test_the_command_runs_as_the_host_ids_in_the_folder_with_prefixed_names(tmp_
     env = options(run, "-e")
     assert f"DEV_UID={os.getuid()}" in env and f"DEV_GID={os.getgid()}" in env
     assert "DERBYNET_TEST_PREFIX=r1" in env
+    # tini reaps the zombies of xdist and Chromium; Chromium needs more
+    # /dev/shm than docker's 64 MB.
+    assert "--init" in run and "--shm-size=2g" in run
     assert sorted(options(run, "-v")) == sorted(
         [f"{clone}:{clone}", "r1-dev-venv:/venv", "r1-dev-cache:/home/dev/.cache"]
     )
@@ -321,6 +328,7 @@ def test_gh_mounts_a_login_read_only_and_removes_it(tmp_path):
     assert folder.parent == tmp_path / "run"
     assert "GH_CONFIG_DIR=/run/dev-gh" in options(run, "-e")
     assert not any("gho_stub" in arg for arg in run)
+    assert "gho_stub" not in (tmp_path / "bin" / "run-env").read_text()
     hosts = (seen / "hosts.yml").read_text()
     assert "user: octo" in hosts and "oauth_token: gho_stub" in hosts
     assert not folder.exists()
@@ -467,3 +475,102 @@ def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):
     result, _ = dev(tmp_path, "-e", "A", "true", cwd=clone)
     assert result.returncode == 2
     assert "-e takes VAR=VALUE, not 'A'" in result.stderr
+
+
+def test_after_double_dash_a_command_may_start_with_a_dash(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--", "--pg", "x", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    assert the_run(calls)[-2:] == ["--pg", "x"]
+    assert [c for c in calls if c[:2] == ["run", "-d"]] == []
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ([], "give a COMMAND to run"),
+        (["--pg"], "give a COMMAND to run"),
+        (["--bogus", "true"], "no such option: --bogus"),
+    ],
+    ids=["nothing", "options-only", "unknown-option"],
+)
+def test_a_call_it_cannot_run_stops_with_2_before_docker(tmp_path, args, message):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, *args, cwd=clone)
+
+    assert result.returncode == 2
+    assert message in result.stderr and "Usage: " in result.stderr
+    assert calls == []
+
+
+def test_help_prints_the_usage_and_calls_no_docker(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "-h", "true", cwd=clone)
+
+    assert result.returncode == 0
+    assert result.stdout.startswith("Usage: server/tools/dev.sh [--pg]")
+    assert calls == []
+
+
+def test_a_failed_build_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "true", cwd=clone, env={"STUB_BUILD_FAILS": "1"})
+
+    assert result.returncode == 2
+    assert "the build of r1-dev:" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+def test_a_lock_folder_it_cannot_make_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    (tmp_path / "file").write_text("")
+    lock = tmp_path / "file" / "locks" / "load.lock"
+    result, calls = dev(
+        tmp_path, "--lock", "true", cwd=clone, env={"DERBYNET_LOAD_LOCK": str(lock)}
+    )
+
+    assert result.returncode == 2
+    assert f"cannot make the load lock's folder {lock.parent}" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+def test_a_copy_outside_git_stops_with_2(tmp_path):
+    clone, _ = checkout(tmp_path)
+    copy = tmp_path / "copy"
+    (copy / "server").mkdir(parents=True)
+    for part in ("tools", "docker", "uv.lock"):
+        subprocess.run(
+            ["cp", "-r", str(clone / "server" / part), str(copy / "server")],
+            check=True,
+        )
+    result, calls = dev(
+        tmp_path, "true", cwd=copy, env={"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    )
+
+    assert result.returncode == 2
+    assert f"{copy} is not a git checkout" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+@pytest.mark.parametrize("tty", [True, False], ids=["terminal", "pipe"])
+def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty):
+    clone, _ = checkout(tmp_path)
+    leader, follower = os.openpty() if tty else os.pipe()
+    io = {"stdin": follower, "stdout": follower} if tty else {"stdin": leader}
+    try:
+        result = subprocess.run(
+            ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+            cwd=clone,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            env=environment(tmp_path, {}),
+            **({"stdout": subprocess.DEVNULL} | io),
+        )
+    finally:
+        os.close(leader)
+        os.close(follower)
+
+    assert result.returncode == 0, result.stderr
+    assert ("-t" in the_run(calls_of(tmp_path))) is tty

@@ -35,14 +35,17 @@
 #                hosts.yml in a 0700 folder under XDG_RUNTIME_DIR (else
 #                TMPDIR, else /tmp), mounted read-only as GH_CONFIG_DIR and
 #                removed when the run exits, so no token is in the
-#                container's environment.  A SIGKILL of this script leaves
-#                that folder behind.
+#                container's environment.
 #   --git-write  mounts a worktree's main .git writable.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
 # It exits with COMMAND's status, or 2 with a message when it cannot start
 # it.  A SIGTERM, SIGINT or SIGHUP removes the run's containers and network
-# and exits 143, 130 or 129.
+# and exits 143, 130 or 129.  A SIGKILL removes nothing: the run's container
+# goes on to COMMAND's end, and the Postgres container, the network and
+# --gh's folder stay until they are removed by name (PREFIX-dev-PID,
+# PREFIX-dev-pg-PID, PREFIX-dev-gh.*); while the container runs, it can
+# still read that token.
 
 set -e -E -o pipefail
 
@@ -112,7 +115,8 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-venv:/venv" -v "$PREFIX-dev-cache:/home/dev/.cache")
-GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
+GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" ||
+  die "$ROOT is not a git checkout"
 case "$GIT_COMMON/" in
   "$ROOT"/*) ;;
   *) MOUNTS+=(-v "$GIT_COMMON:$GIT_COMMON$GIT_MODE") ;;

@@ -9,10 +9,7 @@
 # Chromium installed here is the one the locked playwright package drives.
 FROM python:3.14-slim-trixie
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /usr/local/bin/
-ARG PLAYWRIGHT_VERSION
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN test -n "$PLAYWRIGHT_VERSION" \
- && apt-get update \
+RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libxml2-utils imagemagick openjdk-21-jdk-headless jq curl git ca-certificates \
       iproute2 procps util-linux bsdextrautils \
@@ -23,10 +20,15 @@ RUN test -n "$PLAYWRIGHT_VERSION" \
       > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /venv /home/dev/.cache
+# After the packages, so a new playwright version reuses their layer.
+ARG PLAYWRIGHT_VERSION
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN test -n "$PLAYWRIGHT_VERSION" \
  && uvx --python /usr/local/bin/python3.14 --from "playwright==$PLAYWRIGHT_VERSION" \
       playwright install --with-deps chromium \
- && rm -rf /var/lib/apt/lists/* /root/.cache \
- && mkdir -p /venv /home/dev/.cache
+ && rm -rf /var/lib/apt/lists/* /root/.cache
 # HOME and the volumes' mount points belong to the runtime user, whom the
 # entrypoint makes owner of them; the rest of the image stays root's.
 ENV HOME=/home/dev XDG_CACHE_HOME=/home/dev/.cache \
