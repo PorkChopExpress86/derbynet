@@ -163,7 +163,8 @@ if [ -n "$GH_WANTED" ]; then
   command -v gh >/dev/null || die "--gh needs gh on the host"
   GH_VERSION="$(gh --version | sed -n '1s/^gh version \([0-9][0-9.]*\).*/\1/p')" || true
   LOWEST="$(printf '%s\n' "$GH_MIN" "$GH_VERSION" | sort -V)"
-  [ -n "$GH_VERSION" ] && [ "${LOWEST%%$'\n'*}" = "$GH_MIN" ] ||
+  # A gh that names no version sorts first, and is refused too.
+  [ "${LOWEST%%$'\n'*}" = "$GH_MIN" ] ||
     die "--gh needs gh $GH_MIN or newer, the first with \`gh auth status --json\`; this is gh ${GH_VERSION:-of no version it names} ($(command -v gh))"
   GH_DIR="$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-gh.XXXXXX")"
   TOKEN="$(gh auth token --hostname github.com)" ||
