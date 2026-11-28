@@ -14,7 +14,7 @@ The PHP server under `website/` is frozen: fix every defect in the Django port (
 
 ## Running things
 
-- The host needs only docker, bash, git and gh (D146): Django checks (pytest, ruff, migrations, xdist rules), plan/tests and the `plan/bin` Python tools run in the dev image through `server/tools/dev.sh`, as `server/README.md` ("In the dev image") shows; run the Django ones from `server/` as `tools/dev.sh uv run ...`.
+- The host needs only docker, bash, git and gh (D146): Django checks (pytest, ruff, migrations, xdist rules) and plan/tests run through `server/tools/dev.sh`, as `server/README.md`, "In the dev image", shows.
 - Builds and tests run in containers through `testing/docker/run-suite.sh`; the host has no PHP, Java, or Ant. Run it from a regular clone, not a git worktree.
 - To see what PHP does with one script, from a worktree too: `testing/docker/php-scratch.sh` (usage in `testing/README.md`).
 - Tests that pass on SQLite can fail on Postgres, which CI also runs. Check with `server/tools/pytest-postgres.sh`.
