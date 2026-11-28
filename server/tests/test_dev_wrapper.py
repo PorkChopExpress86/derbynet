@@ -777,3 +777,39 @@ def test_the_dev_image_job_runs_the_readme_lines():
     assert [
         line for line in ran if line not in block and line not in NOT_IN_THE_README
     ] == []
+
+
+def test_it_says_whether_the_host_s_stdout_is_a_pipe(tmp_path):
+    """tools/pytest-under-load.sh reads it: in the image its own stdout is
+    always docker's pipe."""
+    clone, _ = checkout(tmp_path)
+    found = {}
+    for kind in ("pipe", "file"):
+        out = subprocess.PIPE if kind == "pipe" else open(tmp_path / "out", "w")
+        subprocess.run(
+            ["bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+            cwd=clone,
+            stdout=out,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            env=environment(tmp_path, {}),
+        )
+        found[kind] = options(the_run(calls_of(tmp_path)), "-e")
+        (tmp_path / "bin" / "calls").unlink()
+    assert "DEV_HOST_STDOUT=pipe" in found["pipe"]
+    assert "DEV_HOST_STDOUT=file" in found["file"]
+    assert "DEV_HOST_TIMEOUT=1" not in found["file"]
+
+
+def test_it_says_when_a_timeout_runs_it(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result = subprocess.run(
+        ["timeout", "50", "bash", str(clone / "server" / "tools" / "dev.sh"), "true"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment(tmp_path, {}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")

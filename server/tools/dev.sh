@@ -149,6 +149,18 @@ for var in $(compgen -e); do
     DERBYNET_*) ENV+=(-e "$var") ;;
   esac
 done
+# In the image the command's stdout is docker's pipe and its parents are the
+# container's, so tools/pytest-under-load.sh reads here whether the host's
+# stdout is a pipe and whether a `timeout` runs the wrapper (#551).
+if [ -p /dev/stdout ]; then ENV+=(-e DEV_HOST_STDOUT=pipe); else ENV+=(-e DEV_HOST_STDOUT=file); fi
+pid=$PPID
+while [ "${pid:-0}" -gt 1 ]; do
+  if [ "$(ps -o comm= -p "$pid" || true)" = timeout ]; then
+    ENV+=(-e DEV_HOST_TIMEOUT=1)
+    break
+  fi
+  pid=$(ps -o ppid= -p "$pid" | tr -d ' ') || pid=1
+done
 
 if [ -n "$LOCK_WANTED" ]; then
   LOCK="${DERBYNET_LOAD_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/derbynet/load-run.lock}"

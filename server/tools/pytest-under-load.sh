@@ -107,7 +107,12 @@ refuse() {
        "with no pipe and no timeout, and read the summary it prints." >&2
   exit 2
 }
-[ -p /dev/stdout ] && refuse "its output is a pipe"
+# Through tools/dev.sh its stdout is docker's pipe, so it reads what dev.sh
+# saw of the host's: DEV_HOST_STDOUT and DEV_HOST_TIMEOUT (#551).
+if [ -p /dev/stdout ] && [ "${DEV_HOST_STDOUT:-pipe}" = pipe ]; then
+  refuse "its output is a pipe"
+fi
+[ -z "${DEV_HOST_TIMEOUT:-}" ] || refuse "it runs under timeout"
 pid=$PPID
 while [ "${pid:-0}" -gt 1 ]; do
   [ "$(ps -o comm= -p "$pid" || true)" = timeout ] && refuse "it runs under timeout"

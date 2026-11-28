@@ -67,6 +67,21 @@ def test_a_pipe_is_refused():
     assert result.stdout == ""
 
 
+def test_through_dev_sh_the_host_s_file_output_is_no_pipe():
+    """In the image stdout is docker's pipe; dev.sh says the host's was a
+    file, as run_in_background gives it (#551's hand-off was refused)."""
+    script = f"'{SCRIPT}' --loops 0 tests/test_pytest_under_load.py | cat"
+    result = run(f"DEV_HOST_STDOUT=file {script}")
+    assert "its output is a pipe" not in result.stderr
+    assert "its output is a pipe" in run(f"DEV_HOST_STDOUT=pipe {script}").stderr
+
+
+def test_through_dev_sh_a_host_timeout_is_refused():
+    result = run(f"DEV_HOST_TIMEOUT=1 '{SCRIPT}' --loops 0 tests >/dev/null")
+    assert result.returncode == 2
+    assert "it runs under timeout" in result.stderr
+
+
 @pytest.mark.skipif(
     not (shutil.which("timeout") and shutil.which("ps")), reason="no timeout or ps"
 )
