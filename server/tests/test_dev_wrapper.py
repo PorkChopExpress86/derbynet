@@ -643,14 +643,15 @@ def test_a_copy_outside_git_stops_with_2(tmp_path):
 
 @pytest.mark.parametrize(
     "tty,out",
-    [(True, True), (False, False), (True, False)],
-    ids=["terminal", "pipe", "terminal-in-pipe-out"],
+    [(True, True), (False, False), (True, False), (False, True)],
+    ids=["terminal", "pipe", "terminal-in-pipe-out", "pipe-in-terminal-out"],
 )
 def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty, out):
     """A tty only when stdin and stdout are both terminals."""
     clone, _ = checkout(tmp_path)
-    leader, follower = os.openpty() if tty else os.pipe()
-    io = {"stdin": follower if tty else leader}
+    terminal, pipe = os.openpty(), os.pipe()
+    leader, follower = terminal
+    io = {"stdin": follower if tty else pipe[0]}
     if out:
         io["stdout"] = follower
     try:
@@ -664,8 +665,8 @@ def test_a_terminal_gets_a_tty_and_a_pipe_none(tmp_path, tty, out):
             **({"stdout": subprocess.DEVNULL} | io),
         )
     finally:
-        os.close(leader)
-        os.close(follower)
+        for fd in (*terminal, *pipe):
+            os.close(fd)
 
     assert result.returncode == 0, result.stderr
     assert ("-t" in the_run(calls_of(tmp_path))) is (tty and out)
