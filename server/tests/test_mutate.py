@@ -143,7 +143,8 @@ def test_a_kill_names_the_tests_that_did_not_kill_it(project, order, spared):
     run = mutate(project, "a < b", "a <= b", *ids)
     assert run.returncode == 0, run.stdout + run.stderr
     last = run.stdout.splitlines()[-1]
-    assert last == f"KILLED  mod.py: 'a < b' -> 'a <= b'  ({spared})"
+    by = "by test_mod.py::test_the_bound"
+    assert last == f"KILLED  mod.py: 'a < b' -> 'a <= b'  ({by}; {spared})"
 
 
 def test_a_kill_under_q_names_no_unrun_count(project):
@@ -152,12 +153,16 @@ def test_a_kill_under_q_names_no_unrun_count(project):
     ids = ["test_mod.py::test_the_bound", "test_mod.py::test_other"]
     run = mutate(project, "a < b", "a <= b", "-q", *ids)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.splitlines()[-1] == "KILLED  mod.py: 'a < b' -> 'a <= b'"
+    assert run.stdout.splitlines()[-1] == (
+        "KILLED  mod.py: 'a < b' -> 'a <= b'  (by test_mod.py::test_the_bound)"
+    )
 
 
 def test_a_kill_by_its_only_test_names_no_other(project):
     run = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound")
-    assert run.stdout.splitlines()[-1] == "KILLED  mod.py: 'a < b' -> 'a <= b'"
+    assert run.stdout.splitlines()[-1] == (
+        "KILLED  mod.py: 'a < b' -> 'a <= b'  (by test_mod.py::test_the_bound)"
+    )
 
 
 HELPER_TESTS = """\
@@ -183,7 +188,7 @@ def test_in_its_body():
         (
             "a > b",
             "test_through_a_helper",
-            "  (failed in helper check at test_helper.py:5, not a test)",
+            "; failed in helper check at test_helper.py:5, not a test",
         ),
         ("a > b", "test_in_its_body", ""),
         # Raised in the code under test, called from the test's body.
@@ -191,7 +196,7 @@ def test_in_its_body():
         (
             "[][1]",
             "test_through_a_helper",
-            "  (failed in helper check at test_helper.py:5, not a test)",
+            "; failed in helper check at test_helper.py:5, not a test",
         ),
     ],
 )
@@ -201,7 +206,9 @@ def test_a_mutant_killed_in_a_helper_names_it(project, new, test, note):
     (project / "test_helper.py").write_text(HELPER_TESTS)
     run = mutate(project, "a < b", new, f"test_helper.py::{test}")
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.splitlines()[-1] == f"KILLED  mod.py: 'a < b' -> {new!r}{note}"
+    assert run.stdout.splitlines()[-1] == (
+        f"KILLED  mod.py: 'a < b' -> {new!r}  (by test_helper.py::{test}{note})"
+    )
 
 
 HELPERS = """\
@@ -503,6 +510,8 @@ def test_a_run_with_an_error_and_no_failure_is_refused(project):
     assert run.returncode == 2
     assert run.stdout.splitlines()[-1].startswith("REFUSED")
     assert "error" in run.stdout.splitlines()[-1]
+    # Only a kill names a test that killed it.
+    assert "by an error in" not in run.stdout.splitlines()[-1]
 
 
 def test_a_failure_beside_an_error_is_killed(project):
@@ -1442,7 +1451,92 @@ def test_a_mutant_that_signals_a_process_outside_the_tree_reads_killed_with_the_
     assert run.returncode == 0, run.stdout + run.stderr
     last = run.stdout.splitlines()[-1]
     assert last.startswith("KILLED  victim.py: "), run.stdout
-    assert "(kill_guard refused os.kill(" in last
+    assert f"::{test}; kill_guard refused os.kill(" in last
+    # pytest counts a teardown's refusal as an error, not a failure.
+    by = "by an error in" if test == "test_stops_in_teardown" else "by"
+    assert f"({by} test_guard.py::{test}; " in last
+    assert outside_process.alive(outside)
+
+
+# A teardown that signals the sleeper outside the tree with no mutant in, as
+# #549's fixture's os.killpg did, and counts its runs.
+UNMUTATED_REFUSAL_TESTS = """\
+import os
+import signal
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def signals_outside():
+    yield
+    with open("runs", "a") as runs:
+        runs.write(f"{Path('mod.py').read_text() == Path('original').read_text()}\\n")
+    os.kill(int(Path("outside.pid").read_text()), signal.SIGTERM)
+
+
+def test_the_bound(signals_outside):
+    from mod import bound
+    assert bound(1, 2)
+
+
+def test_pick(signals_outside):
+    from mod import pick
+    assert pick(1, 1) == 1
+"""
+
+
+def test_a_refusal_without_the_mutant_too_is_refused(project, outside):
+    """#549's six hand mutants of dev.sh read KILLED on a fixture's refused
+    os.killpg, which the unmutated tests hit as well (#549 retro). `a <= b`
+    keeps `bound(1, 2)` true, so the mutant survives the assert."""
+    (project / "test_unmutated.py").write_text(UNMUTATED_REFUSAL_TESTS)
+    (project / "original").write_text(MODULE)
+    run = mutate(project, "a < b", "a <= b", "test_unmutated.py::test_the_bound")
+    assert run.returncode == 2, run.stdout + run.stderr
+    last = run.stdout.splitlines()[-1]
+    assert last.startswith(
+        "REFUSED  mod.py: 'a < b' -> 'a <= b'  (without the mutant too,"
+        " kill_guard refused os.kill("
+    ), last
+    assert last.endswith(
+        "so every mutant would read KILLED: signal only what the test started)"
+    )
+    runs = (project / "runs").read_text().splitlines()
+    assert runs[0] == "False" and runs[-1] == "True", "the mutant's run, then one"
+    assert runs.count("True") == 1
+    assert (project / "mod.py").read_text() == MODULE
+    assert outside_process.alive(outside)
+
+
+def test_a_kill_with_no_refusal_runs_the_tests_once(project):
+    (project / "test_counted.py").write_text(
+        "from pathlib import Path\n"
+        "from mod import bound\n\n\n"
+        "def test_counted():\n"
+        "    with open(Path('runs'), 'a') as runs:\n"
+        "        runs.write('run\\n')\n"
+        "    assert not bound(2, 2)\n"
+    )
+    run = mutate(project, "a < b", "a <= b", "test_counted.py::test_counted")
+    assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout
+    assert (project / "runs").read_text() == "run\n"
+
+
+def test_listed_refuses_each_mutant_with_one_unmutated_run(project, outside):
+    commit(project, MODULE + PICK)
+    (project / "test_unmutated.py").write_text(UNMUTATED_REFUSAL_TESTS)
+    (project / "original").write_text(MODULE + PICK)
+    run = listed(project, "test_unmutated.py::test_pick")
+    listed_rows = [r for r in rows(run) if r[:8].strip() in ("KILLED", "REFUSED")]
+    assert len(listed_rows) == 6, run.stdout
+    assert all(
+        r.startswith("REFUSED") and "(without the mutant too, kill_guard refused" in r
+        for r in listed_rows
+    ), run.stdout
+    assert run.returncode == 2
+    assert (project / "runs").read_text().count("True") == 1, "one unmutated run"
     assert outside_process.alive(outside)
 
 
@@ -1568,7 +1662,7 @@ def test_a_should_pass_mutant_that_signals_a_process_outside_the_tree_breaks(
     assert run.returncode == 1, run.stdout + run.stderr
     last = run.stdout.splitlines()[-1]
     assert last.startswith("BROKE  victim.py: "), run.stdout
-    assert "(kill_guard refused os.kill(" in last
+    assert "(by test_guard.py::test_stops_its_own_sleeper; kill_guard refused" in last
     assert outside_process.alive(outside)
 
 
@@ -1699,7 +1793,7 @@ def test_a_process_the_run_left_running_is_named_and_killed(project):
     pid = int((project / "stray").read_text())
     last = run.stdout.splitlines()[-1]
     assert last.startswith("KILLED  mod.py"), run.stdout + run.stderr
-    assert last.endswith(f"(left 1 processes running, now killed: {pid} sleep)")
+    assert last.endswith(f"; left 1 processes running, now killed: {pid} sleep)")
     assert (
         not Path(f"/proc/{pid}").exists()
         or "Z" in (Path(f"/proc/{pid}/stat").read_text().split()[2])
@@ -1763,7 +1857,9 @@ def test_a_kill_with_no_traceback_line_names_no_error(project, tb):
     subprocess.run([*GIT, "add", "."], cwd=project, check=True)
     subprocess.run([*GIT, "commit", "-qm", "scaffold"], cwd=project, check=True)
     run = mutate(project, "1 + 1", "1 + 2", tb, "test_scaffold.py::test_reads_the_tab")
-    assert run.stdout.splitlines()[-1] == "KILLED  mod.py: '1 + 1' -> '1 + 2'"
+    assert run.stdout.splitlines()[-1] == (
+        "KILLED  mod.py: '1 + 1' -> '1 + 2'  (by test_scaffold.py::test_reads_the_tab)"
+    )
 
 
 def test_a_kill_on_an_assert_names_no_error(project):
@@ -1794,6 +1890,68 @@ def test_a_kill_under_count_gives_the_runs_it_failed_in(project, count):
     subprocess.run([*GIT, "commit", "-qm", "sometimes"], cwd=project, check=True)
     run = mutate(project, "1 + 1", "1 + 2", *count, "test_sometimes.py::test_sometimes")
     last = run.stdout.splitlines()[-1]
-    assert last == "KILLED  mod.py: '1 + 1' -> '1 + 2'  (failed in 2 of 4 runs)", (
-        run.stdout + run.stderr
+    assert last == (
+        "KILLED  mod.py: '1 + 1' -> '1 + 2'"
+        "  (by test_sometimes.py::test_sometimes[1-4]; failed in 2 of 4 runs)"
+    ), run.stdout + run.stderr
+
+
+# A shell script and its test, for the shell mutants (#549 retro).
+SCRIPT = '#!/bin/bash\n[ "$1" = ok ] || exit 3\necho fine\n'
+SCRIPT_TESTS = """\
+import subprocess
+
+
+def test_a_bad_argument_exits_3():
+    assert subprocess.run(["bash", "tool", "bad"]).returncode == 3
+"""
+
+
+def with_script(project):
+    """`tool`, with no extension, added by the last commit."""
+    (project / "tool").write_text(SCRIPT)
+    (project / "test_tool.py").write_text(SCRIPT_TESTS)
+    subprocess.run([*GIT, "add", "tool"], cwd=project, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "tool"], cwd=project, check=True)
+
+
+def test_listed_runs_a_shell_scripts_mutants(project):
+    """#549's twelve untested branches of dev.sh were reached by no listed
+    mutant, since `--listed` skipped shell files (#549 retro)."""
+    with_script(project)
+    run = listed(project, "test_tool.py::test_a_bad_argument_exits_3")
+    assert rows(run)[:1] == ["KILLED    tool:2  fallback  || exit 3  ->  || true"], (
+        run.stdout
     )
+    assert "1 listed: 1 KILLED" in run.stdout
+    assert (project / "tool").read_text() == SCRIPT
+
+
+def test_a_shell_mutant_that_does_not_parse_is_refused(project):
+    with_script(project)
+    run = mutate(
+        project,
+        "|| exit 3",
+        "|| (exit 3",
+        "test_tool.py::test_a_bad_argument_exits_3",
+        file="tool",
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "the mutant does not parse as shell (" in run.stderr
+    assert (project / "tool").read_text() == SCRIPT
+
+
+def test_a_shell_script_that_did_not_parse_is_not_refused_for_it(project):
+    with_script(project)
+    # An `if` with no `fi`, after the shebang that makes it a shell script.
+    (project / "tool").write_text(SCRIPT.replace("\n", "\nif true; then\n", 1))
+    subprocess.run([*GIT, "commit", "-qam", "broken"], cwd=project, check=True)
+    run = mutate(
+        project,
+        "|| exit 3",
+        "|| (exit 3",
+        "test_tool.py::test_a_bad_argument_exits_3",
+        file="tool",
+    )
+    assert "does not parse as shell" not in run.stderr, run.stderr
+    assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout

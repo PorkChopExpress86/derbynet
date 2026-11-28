@@ -76,6 +76,31 @@ is listed. A Python file with no tree, one that can't be read or parsed,
 keeps the line rule: every `if (` but a line's leading Python `if` is read
 as JavaScript, a comprehension's too, beside its Python rows.
 
+A shell script (a `.sh` file, or a script whose shebang names a shell,
+`#!/bin/bash` or `#!/usr/bin/env bash`) is read one line at a time, as
+shell and no JavaScript, for each branch #549's review found untested in
+tools/dev.sh, which no listed mutant reached (#549 retro):
+
+- a `|| ...` fallback and an `&& ...` follow-on, outside quotes and
+  brackets, made `|| true` and `&& true`, so it never runs; one that is
+  `true` or `:` already, or ends the line to go on below, lists nothing;
+- an `if`, `elif`, `while` or `until` condition on one line with its
+  `then` or `do`, made true and made false, but a `while` is only made
+  false and an `until` only true, which would never end;
+- a case arm on one line, `pattern) ... ;;`, with each statement but a
+  `shift`, `break`, `continue`, `exit`, `die`, `fail` or `return` taken
+  out, so an option loop still moves on and stops; an arm that holds
+  only a stop gets `:`, and one that only moves on lists nothing;
+- a line that is a `die`, `fail` or `exit` alone, made `:`.
+
+A mutant that `bash -n` rejects, where the script passes, is not listed:
+#560's review found 7 of 1148, among them `|| {` made `|| true` and
+`exit 0 ;;` made `:`. A shebang may hold a space, `#! /bin/bash`, as the
+git hooks' do. A shell line inside a string that spans lines, such as an
+`awk` program, is read as shell too. A condition or fallback that spans lines, a
+`[[ ... ]]`'s own operators and a function's body as a whole are left to
+hand mutants.
+
 A Python file read by its AST also lists each member of a set literal
 (`frozenset({...})`'s too) and of the tuple or list an `in` or `not in`
 tests, taken away with its comma (#356's review took `"range"` out of a
@@ -104,6 +129,14 @@ LISTENER = re.compile(r"(?:\baddEventListener|\.on)\(\s*(['\"`])([^'\"`]+)\1")
 JS_GUARD = re.compile(r"^\s*if\s*\(.*\)\s*return\b[^;]*;?\s*$")
 JS_CALL = re.compile(r"^\s*(?!(?:if|return|while|for|switch)\b)[\w$.]+\(.*\);?\s*$")
 PY_IF = re.compile(r"^\s*(?:if|elif)\s+(.+):\s*(?:#.*)?$")
+# A shell condition on one line with its `then` or `do`, a case arm on one
+# line, and a line that ends the script.
+SH_IF = re.compile(r"^\s*(if|elif|while|until)\s+(.+?)\s*;\s*(?:then|do)\b")
+SH_ARM = re.compile(r"^\s*[^\s()#][^()]*\)\s+(.+?)\s*;;\s*(?:#.*)?$")
+SH_STOP = re.compile(r"^\s*((?:die|fail|exit)(?:\s.*?)?)\s*$")
+# An arm's statements that move an option loop on, or stop it.
+SH_KEEP = re.compile(r"^(?:shift|break|continue|exit|die|fail|return)(?:\s|$)")
+SH_SHEBANG = re.compile(rb"^#!\s*\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b")
 OPEN, CLOSE = "([{", ")]}"
 
 
@@ -278,6 +311,95 @@ def is_python(root: Path | None, path: str) -> bool:
     except OSError:
         return False
     return first.startswith(b"#!") and b"python" in first
+
+
+def is_shell(root: Path | None, path: str) -> bool:
+    """A `.sh` file, or a script with no extension whose shebang names a
+    shell, such as `plan/bin/pr-wait`."""
+    if path.endswith(".sh"):
+        return True
+    if root is None or Path(path).suffix:
+        return False
+    try:
+        with open(root / path, "rb") as f:
+            first = f.readline()
+    except OSError:
+        return False
+    return bool(SH_SHEBANG.match(first))
+
+
+def shell_parses(text: str) -> bool:
+    """Whether `bash -n` reads the script without a syntax error."""
+    done = subprocess.run(["bash", "-n"], input=text.encode(), capture_output=True)
+    return done.returncode == 0
+
+
+def shell_operators(text: str) -> tuple[list[tuple[int, str]], int]:
+    """(column, operator) of each `||`, `&&` and `;` outside quotes and
+    brackets, and the column a comment starts at, or the line's length."""
+    found, depth, quote, i = [], 0, None, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t"):
+            return found, i
+        elif c in "({[":
+            depth += 1
+        elif c in ")}]":
+            # A case arm's pattern ends in a `)` that opened nothing.
+            depth = max(depth - 1, 0)
+        elif depth == 0 and text[i : i + 2] in ("||", "&&"):
+            found.append((i, text[i : i + 2]))
+            i += 1
+        elif depth == 0 and c == ";":
+            found.append((i, ";"))
+        i += 1
+    return found, len(text)
+
+
+def shell_mutants(text: str) -> list[tuple[str, str, str]]:
+    """The mutants one line of a shell script holds (#549 retro)."""
+    found = []
+    ops, end = shell_operators(text)
+    for n, (at, op) in enumerate(ops):
+        if op == ";":
+            continue
+        stop = ops[n + 1][0] if n + 1 < len(ops) else end
+        rest = text[at + 2 : stop].strip()
+        # `|| true` is its own mutant, which mutants() drops.
+        if rest and rest != ":" and not rest.endswith("\\"):
+            kind = "fallback" if op == "||" else "follow-on"
+            found.append((kind, f"{op} {rest}", f"{op} true"))
+    if m := SH_IF.match(text):
+        kind, condition = m.group(1), m.group(2)
+        for value in {"while": ["false"], "until": ["true"]}.get(
+            kind, ["true", "false"]
+        ):
+            found.append(("condition", condition, value))
+    if m := SH_ARM.match(text):
+        body = m.group(1)
+        # Split where shell_operators() finds a `;`, not inside quotes.
+        cuts = [at for at, op in shell_operators(body)[0] if op == ";"]
+        parts = [
+            body[a + 1 : b].strip()
+            for a, b in zip([-1, *cuts], [*cuts, len(body)], strict=True)
+        ]
+        kept = [part for part in parts if SH_KEEP.match(part)]
+        if len(kept) < len(parts):
+            found.append(("arm", body, "; ".join(kept) or ":"))
+        elif not any(re.match(r"(?:shift|break|continue)\b", k) for k in kept):
+            found.append(("arm", body, ":"))
+    elif m := SH_STOP.match(text):
+        found.append(("stop", m.group(1), ":"))
+    return found
 
 
 def line_mutants(
@@ -584,9 +706,10 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
         added.setdefault(path, []).append((line, text))
     out = []
     for path, rows in added.items():
-        code, python, text = (
+        code, python, shell, text = (
             css_code(root, path),
             is_python(root, path),
+            is_shell(root, path),
             source(root, path),
         )
         conditions, spans = [], None
@@ -604,13 +727,21 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
         starts = offsets(text) if text is not None else None
         lines = text.split("\n") if text is not None else None
         found = []
+        # A shell mutant that `bash -n` rejects, where the script passed, is
+        # dropped: #560's review found 7 of 1148, `|| {` made `|| true` among
+        # them, and each left a `--listed` round at exit 2.
+        check_shell = shell and text is not None and shell_parses(text)
         for line, row in rows:
             if code is not None and line <= len(code):
                 row = code[line - 1]
             strings = None
             if spans is not None and line <= len(lines):
                 strings = [(a - starts[line], b - starts[line]) for a, b in spans]
-            for kind, old, new in line_mutants(path, row, python, by_ast, strings):
+            if shell:
+                each = shell_mutants(row)
+            else:
+                each = line_mutants(path, row, python, by_ast, strings)
+            for kind, old, new in each:
                 span = None
                 if (
                     lines is not None
@@ -619,6 +750,10 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
                 ):
                     start = starts[line] + lines[line - 1].index(old)
                     span = (start, start + len(old))
+                    if check_shell and not shell_parses(
+                        text[:start] + new + text[start + len(old) :]
+                    ):
+                        continue
                 found.append((line, 0, Mutant(path, line, kind, old, new, span)))
         for line, kind, old, new, span in conditions:
             found.append((line, 1, Mutant(path, line, kind, old, new, span)))
