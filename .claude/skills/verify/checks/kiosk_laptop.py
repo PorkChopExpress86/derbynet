@@ -7,7 +7,9 @@ full-screen Chromium (D147, #554):
 after `launch` and `seed` of that run. The kiosk opens `kiosk.php` with an
 address and no login, as `extras/scripts/kiosk.sh` does. A coordinator,
 through the legacy API in a session of its own, finds it in
-`poll.kiosk.all`, names it Main, applies the Racing scene, which gives Main
+`poll.kiosk.all`, applies the Welcome scene and names the kiosk Main, which
+takes the Welcome page as a new name takes the current scene's page
+(`kiosks.services.assign`), then applies the Racing scene, which gives Main
 the Now Racing page, and asks for a reload. The log shows each step and the
 window's size on each page.
 
@@ -101,17 +103,18 @@ def drive(page, shot):
     ]
     print(f"poll.kiosk.all lists {json.dumps(listed)}")
     assert len(listed) == 1, listed
+    bound = POLL_MS + SLACK_MS
     # A kiosk is added with no name, and a scene moves kiosks by name.
+    coordinator.post(action="scene.apply", name="Welcome")
     coordinator.post(action="kiosk.assign", address=ADDRESS, name="Main")
     page.wait_for_function(
-        "[...document.querySelectorAll('[data-kiosk-name]')]"
-        ".some(e => e.textContent === 'Main')",
-        timeout=POLL_MS + SLACK_MS,
+        "document.body.dataset.page === 'kiosks/welcome.kiosk'", timeout=bound
     )
-    fills_the_screen(page, "kiosks/identify.kiosk")
+    page.wait_for_load_state("load")
+    print(f"named Main under Welcome: load {len(loads)} shows kiosks/welcome.kiosk")
+    fills_the_screen(page, "kiosks/welcome.kiosk")
     shot("kiosk-before-scene")
 
-    bound = POLL_MS + SLACK_MS
     count = len(loads)
     coordinator.post(action="scene.apply", name="Racing")
     applied = time.monotonic()
