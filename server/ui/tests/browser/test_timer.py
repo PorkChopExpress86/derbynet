@@ -528,6 +528,8 @@ def test_identified_waits_for_hello(login, event, page_errors):
     page = login("RaceCoordinator")
     page_errors.allow(r"request failed: \S*/action.php net::ERR_FAILED$")
     page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
+    # WebKit's text for the same abort (BLOCKED, #553).
+    page_errors.allow(r"request failed: \S*/action.php Blocked by Web Inspector$")
     sent = []
 
     def route(route):

@@ -50,6 +50,8 @@ def test_an_aborted_htmx_request_is_no_page_error(page, page_errors, event):
     expect(page.locator("#slow.htmx-request")).to_have_count(1)
     with page.expect_console_message(lambda m: m.text == "htmx:sendAbort"):
         page.evaluate("() => htmx.trigger('#slow', 'htmx:abort')")
+    # WebKit's cancel is held until the frame's next request (#553).
+    page.in_flight.report_held()
     assert page_errors.aborts == 1
 
 
@@ -1654,4 +1656,24 @@ def test_a_beacon_the_block_refuses_is_no_page_error(page, page_errors, event):
         page.evaluate("() => navigator.sendBeacon('/held-request?later')")
     page.wait_for_timeout(200)
     # One read: the console line, where there is one, came with the failure.
+    assert page_errors.errors == []
+
+
+def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
+    """A fetch a page's poll starts once its navigation is under way:
+    WebKit refuses it with the page error "URL due to access control
+    checks." and no request, where Chromium sends nothing, as the replay
+    page's 250 ms poll showed (`test_debug_shows_the_log_on_both_pages`,
+    #553). The poll catches its fetch's failure, as the pages' polls do."""
+    refused = []
+    page.on("pageerror", lambda e: refused.append(str(e)))
+    page.goto("/login/")
+    page.evaluate(
+        "() => setInterval(() => fetch('/login/?as-it-leaves').catch(() => {}), 5)"
+    )
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    if engine(page) == "webkit":
+        assert refused and all(map(conftest.WEBKIT_LEFT_FETCH.fullmatch, refused))
+    # one read: the refusals came before the commit the goto waited for.
     assert page_errors.errors == []

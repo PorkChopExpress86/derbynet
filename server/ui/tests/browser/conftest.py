@@ -407,6 +407,8 @@ class PageErrors:
         self.allowed_missing: list[re.Pattern] = []
         self.aborts = 0
         self._after_request = False
+        # Reports the failures the harness holds (`InFlight.cancelled`).
+        self.flush = None
 
     def allow(self, pattern: str):
         self.allowed.append(re.compile(pattern))
@@ -437,6 +439,9 @@ class PageErrors:
             self.add(f"console: {text}")
 
     def final(self) -> list[str]:
+        """The errors, once `flush` has reported what the harness held."""
+        if self.flush:
+            self.flush()
         if self._after_request:
             self._after_request = False
             self.add("console: htmx:afterRequest")
@@ -485,6 +490,8 @@ class InFlight:
         # What WebKit's `WEBKIT_CANCELLED` failures left to report, not yet
         # told apart (`cancelled`), by frame.
         self.held = {}
+        # The frames whose last request was a navigation's.
+        self.leaving = set()
         context.on("request", self.sent)
         context.on("requestfinished", lambda r: self.requests.discard(r))
         context.on("requestfailed", lambda r: self.requests.discard(r))
@@ -565,6 +572,10 @@ class InFlight:
 
     def sent(self, request):
         frame = _frame_of(request)
+        if request.is_navigation_request():
+            self.leaving.add(frame)
+        else:
+            self.leaving.discard(frame)
         if frame in self.held:
             if request.is_navigation_request():
                 del self.held[frame]
@@ -815,8 +826,11 @@ BLOCKED = ("inspector", "net::ERR_BLOCKED_BY_CLIENT", "Blocked by Web Inspector"
 # an `AbortController` or `xhr.abort()`, where Chromium's is
 # `net::ERR_ABORTED` (`test_webkit_names_a_page_abort_cancelled`, #553).
 WEBKIT_CANCELLED = "Load request cancelled"
-# htmx's console errors for an XMLHttpRequest that fires `error`.
-WEBKIT_HTMX_ERROR = ("htmx:afterRequest", "htmx:sendError")
+# htmx's console errors for an XMLHttpRequest WebKit cancels: `error`'s
+# pair, or `abort`'s, which the page errors drop.
+WEBKIT_HTMX_ERROR = ("htmx:afterRequest", "htmx:sendError", "htmx:sendAbort")
+# WebKit's page error for a fetch a document starts as it is left (#553).
+WEBKIT_LEFT_FETCH = re.compile(r"\S+ due to access control checks\.")
 # WebKit's console lines for a beacon and a navigation its route's block
 # refused (#553).
 WEBKIT_BLOCKED_LINE = re.compile(
@@ -983,19 +997,27 @@ def page(browser, live_server, size, page_errors):
         # (`test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`).
         context.route("**/*", lambda route: route.fallback())
     in_flight = InFlight(context)
+    page_errors.flush = in_flight.report_held
     page = context.new_page()
     page.size = size
     page.in_flight = in_flight
-    page.on(
-        "pageerror",
-        lambda error: (
-            not (
-                getattr(page, "barrier_sent", False)
-                and WEBKIT_REFUSED.fullmatch(str(error))
-            )
-            and page_errors.add(f"pageerror: {error}")
-        ),
-    )
+
+    def page_error(error):
+        text = str(error)
+        if getattr(page, "barrier_sent", False) and WEBKIT_REFUSED.fullmatch(text):
+            return
+        report = lambda: page_errors.add(f"pageerror: {text}")  # noqa: E731
+        if WEBKIT_LEFT_FETCH.fullmatch(text) and (
+            page.main_frame in in_flight.leaving
+            or in_flight.hold_with(page.main_frame, report)
+        ):
+            # A fetch the document started as it was left: WebKit refuses
+            # it, with no request, where Chromium sends nothing
+            # (`test_a_fetch_as_the_page_leaves_is_no_page_error`, #553).
+            return
+        report()
+
+    page.on("pageerror", page_error)
 
     def console(msg):
         if msg.type != "error":
@@ -1019,6 +1041,12 @@ def page(browser, live_server, size, page_errors):
             and request.url.endswith(SETTLE_BARRIER)
             and getattr(page, "barrier_sent", False)
         ):
+            return
+        if request.failure == WEBKIT_CANCELLED and "range" in request.headers:
+            # WebKit's media loader cancels its own range requests as it
+            # reads a video, where Chromium reports none: the award kiosk's
+            # confetti, `bytes=977473-` (test_kiosk_pages.py::
+            # test_the_award_kiosk_shows_the_current_award_at_the_nudge, #553).
             return
         if request.failure == WEBKIT_CANCELLED:
             error = f"request failed: {request.url} {failure(request)}"
