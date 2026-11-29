@@ -131,6 +131,8 @@ def test_kiosk_runs_once_in_a_window_that_fills_the_screen(
         tmp_path,
         live_server.url,
         "def drive(page, shot):\n"
+        "    page.set_content('<h1>first frame</h1>')\n"
+        "    shot('first')\n"
         "    page.goto('/kiosk.php?address=driver-test')\n"
         "    shot('kiosk')\n"
         "    print('seen', page.evaluate('JSON.stringify([innerWidth, innerHeight,"
@@ -150,7 +152,12 @@ def test_kiosk_runs_once_in_a_window_that_fills_the_screen(
         "kiosk: 1920x1080"
     ]
     assert png_size(evidence / "kiosk-kiosk.png") == (1920, 1080)
-    assert sorted(p.name for p in evidence.glob("*.png")) == ["kiosk-kiosk.png"]
+    # A shot at once, as Chromium falls back from a GPU process Xvfb can't
+    # start to SwiftShader, failed on CI's runner (#554).
+    assert sorted(p.name for p in evidence.glob("*.png")) == [
+        "first-kiosk.png",
+        "kiosk-kiosk.png",
+    ]
     assert log[-1] == "drive: ok, 0 errors"
 
 

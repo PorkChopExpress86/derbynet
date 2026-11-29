@@ -63,6 +63,11 @@ KIOSK_ARGS = [
     "--disable-infobars",
     "--kiosk",
 ]
+# Xvfb has no GPU. Without this Chromium starts a GPU process, which quits
+# to fall back to SwiftShader, and a screenshot taken meanwhile fails with
+# "Unable to capture screenshot" (CI's runner, #554). A kiosk laptop has a
+# GPU; this draws the same page in software.
+NO_GPU = ["--disable-gpu"]
 # How long openbox gets to take the screen, and each of Xvfb and openbox
 # to stop, in s.
 WM_WAIT = 10
@@ -198,7 +203,7 @@ def main(argv=None):
                         context = playwright.chromium.launch_persistent_context(
                             Path(folder) / "profile",
                             headless=False,
-                            args=KIOSK_ARGS,
+                            args=KIOSK_ARGS + NO_GPU,
                             no_viewport=True,
                             base_url=args.base,
                             env=env,
