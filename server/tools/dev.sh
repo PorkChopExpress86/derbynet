@@ -155,8 +155,9 @@ CIDFILE="$(mktemp -u "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-cid.XXXXXX
 
 # Set by a signal's trap, so cleanup stops the command before removing it.
 SIGNALLED=
-# Under the pre-push hook's KILL_WAIT of 10 s, after which it KILLs this
-# script and its cleanup with it.
+# Under the default KILL_WAIT of the pre-push hook and pr-merge, 10 s, after
+# which they KILL this script and its cleanup with it
+# (tests/test_dev_wrapper.py::test_the_stop_ends_inside_the_callers_kill_wait).
 STOP_WAIT=5
 
 # Removes what the run made, by name, whatever exists of it; a second

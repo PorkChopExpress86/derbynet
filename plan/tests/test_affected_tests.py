@@ -4309,5 +4309,35 @@ class RealTree(unittest.TestCase):
                 self.assertNotIn('[fallback]', section(out, path))
 
 
+
+class UnprefixedWorktree(unittest.TestCase):
+    """tools/dev.sh refuses a branch worktree with no DERBYNET_TEST_PREFIX,
+    so the report says so before the commands it prints (#554 retro)."""
+
+    def first_line(self, cwd, **environ):
+        env = {k: v for k, v in git_env().items() if k != 'DERBYNET_TEST_PREFIX'}
+        result = subprocess.run([sys.executable, '-I', str(AFFECTED), '--stdin'], cwd=cwd,
+                                env={**env, **environ}, input='notes/x.md\n',
+                                capture_output=True, text=True, check=True)
+        return result.stdout.splitlines()[0]
+
+    def test_a_branch_worktree_with_no_prefix_names_the_export_first(self):
+        with git_repo({'notes/x.md': ''}) as root:
+            subprocess.run(['git', 'commit', '-q', '-m', 'base'], cwd=root, env=git_env(),
+                           check=True)
+            worktree = root / 'wt'
+            subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'w', str(worktree)],
+                           cwd=root, env=git_env(), check=True)
+            self.assertIn('DERBYNET_TEST_PREFIX is unset, so tools/dev.sh refuses each '
+                          'command below: export DERBYNET_TEST_PREFIX=', self.first_line(worktree))
+            for cwd, environ in ((worktree, {'DERBYNET_TEST_PREFIX': 't1'}), (root, {})):
+                with self.subTest(cwd=cwd, environ=environ):
+                    self.assertTrue(self.first_line(cwd, **environ).startswith(
+                        'affected-tests: 1 changed files'))
+            subprocess.run(['git', 'checkout', '-q', '--detach'], cwd=worktree,
+                           env=git_env(), check=True)
+            self.assertTrue(self.first_line(worktree).startswith('affected-tests: 1 changed'))
+
+
 if __name__ == '__main__':
     unittest.main()

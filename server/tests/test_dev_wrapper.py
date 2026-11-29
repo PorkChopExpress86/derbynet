@@ -31,8 +31,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 # saves its environment in run-env and waits up to STUB_RUN_SLEEP seconds
 # and exits STUB_STATUS, or 137 as soon as an `rm` has run, as `docker rm
 # -f` ends a real run; `exec` (pg_isready) fails its first STUB_PG_FAILS
-# times; `logs` prints one line; and `rm` sleeps STUB_RM_SLEEP seconds
-# after recording itself.
+# times; `logs` prints one line; and `rm` and `stop` sleep STUB_RM_SLEEP
+# and STUB_STOP_SLEEP seconds after recording themselves.
 DOCKER = """#! /bin/bash
 { printf '%s\\n' "$@"; echo --; } >> "$(dirname "$0")/calls"
 case "$1" in
@@ -59,6 +59,9 @@ case "$1" in
     echo $((n + 1)) > "$(dirname "$0")/pg-tries"
     [ "$n" -ge "${STUB_PG_FAILS:-0}" ]; exit ;;
   logs) echo "stub postgres: the last log line" ;;
+  stop)
+    sleep "${STUB_STOP_SLEEP:-0}"
+    echo stop-done >> "$(dirname "$0")/calls" ;;
   rm)
     sleep "${STUB_RM_SLEEP:-0}"
     echo rm-done >> "$(dirname "$0")/calls"
@@ -143,7 +146,7 @@ def calls_of(tmp_path):
         if line == "--":
             found.append(current)
             current = []
-        elif line.startswith("gh ") or line == "rm-done":
+        elif line.startswith("gh ") or line in ("rm-done", "stop-done"):
             found.append(line)
         else:
             current.append(line)
@@ -558,6 +561,40 @@ def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path):
     calls = calls_of(tmp_path)
     assert "rm-done" in calls
     assert ["network", "rm", options(the_run(calls), "--name")[0]] in calls
+
+
+def test_a_second_signal_during_the_stop_does_not_stop_the_cleanup(tmp_path):
+    """The cleanup's `docker stop` waits up to STOP_WAIT for COMMAND, and a
+    second signal then must not leave the containers and network behind
+    (AGENT-BRIEF; #554 retro)."""
+    clone, _ = checkout(tmp_path)
+    proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30", "STUB_STOP_SLEEP": "1"})
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.send_signal(signal.SIGTERM)
+    wait_for(
+        lambda: any(c[0] == "stop" for c in calls_of(tmp_path) if isinstance(c, list)),
+        "the cleanup's stop",
+    )
+    proc.send_signal(signal.SIGTERM)
+
+    assert proc.wait(timeout=30) == 143
+    calls = calls_of(tmp_path)
+    assert "stop-done" in calls
+    assert "rm-done" in calls
+    assert ["network", "rm", options(the_run(calls), "--name")[0]] in calls
+
+
+def test_the_stop_ends_inside_the_callers_kill_wait():
+    """The pre-push hook and pr-merge KILL a run still there KILL_WAIT
+    seconds after its TERM, so dev.sh's `docker stop -t STOP_WAIT` and the
+    removals after it fit inside the default (#554 retro)."""
+    stop_wait = int(re.search(r"^STOP_WAIT=(\d+)$", SCRIPT.read_text(), re.M)[1])
+    for path, pattern in (
+        (ROOT / ".githooks" / "pre-push", r"^KILL_WAIT=\$\{PRE_PUSH_KILL_WAIT:-(\d+)\}$"),
+        (ROOT / "plan" / "bin" / "pr-merge", r"^KILL_WAIT=\$\{KILL_WAIT:-(\d+)\}$"),
+    ):
+        kill_wait = int(re.search(pattern, path.read_text(), re.M)[1])
+        assert stop_wait < kill_wait, path
 
 
 def test_after_a_sigkill_the_next_run_takes_names_of_its_own(tmp_path):

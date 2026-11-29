@@ -265,6 +265,18 @@ class PrMerge(unittest.TestCase):
         # It runs in the dev image, from the checkout (D146, #551).
         self.assertEqual(self.dev_ran.read_text(), f'dev.sh {self.work}\n')
 
+    def test_a_refused_list_passes_dev_shs_message_through(self):
+        """dev.sh refuses a branch worktree with no DERBYNET_TEST_PREFIX, and
+        the refusal names the export (#554 retro)."""
+        head = self.pr('plan/AGENT-BRIEF.md')
+        self.master('plan/bin/affected-tests')
+        refusing = '#!/bin/bash\necho "dev.sh: export DERBYNET_TEST_PREFIX=x" >&2\nexit 2\n'
+        (self.work / 'server' / 'tools' / 'dev.sh').write_text(refusing)
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('dev.sh: export DERBYNET_TEST_PREFIX=x\n(affected-tests failed)',
+                      done.stderr)
+
     def test_base_checked_merges_and_is_not_passed_to_gh(self):
         head = self.pr('plan/AGENT-BRIEF.md')
         self.master('plan/bin/affected-tests')
