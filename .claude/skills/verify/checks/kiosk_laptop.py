@@ -26,7 +26,9 @@ import urllib.request
 
 from drive import PASSWORDS
 
-ADDRESS = "kiosk-laptop-554"
+# A new address each run, so the kiosk registers anew on a database that
+# keeps an earlier run's kiosk on the page that run left it.
+ADDRESS = f"kiosk-laptop-{int(time.time())}"
 POLL_MS = 5000
 SLACK_MS = 1000
 # The window and the page against the screen; a scrollbar takes its width
