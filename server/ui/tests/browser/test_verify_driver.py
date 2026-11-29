@@ -90,6 +90,8 @@ def test_a_script_logs_in_and_shoots_at_both_sizes(tmp_path, live_server, event)
     assert [line for line in log if line.startswith("HEAD ")] == ["HEAD abc123"]
     assert log[-1] == "drive: ok, 0 errors"
     assert any(line.startswith("desktop shot ") and line.endswith("/") for line in log)
+    # Each print ended its line, and the log holds no blank one.
+    assert "" not in log
 
 
 def test_a_console_or_page_error_fails_the_run_and_is_printed(tmp_path):
