@@ -176,10 +176,13 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # Xvfb, xauth and openbox for the verify driver's headed --kiosk run
+      # in test_verify_driver.py, as the dev image has them (#554).
       - name: Install Chromium
         run: |
           sudo sh "$GITHUB_WORKSPACE/.github/ubuntu-mirror.sh"
           uv run playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox
 
       # The browser timer's scripts and profiles.js for /timer.php (#50).
       # The runner's JDK compiles the timer's Java sources for AllProfiles;
