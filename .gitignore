@@ -61,3 +61,6 @@ __pycache__/
 
 # The first pass of docs/tools/fodt-to-md.sh (#61)
 docs/first-pass/
+
+# The deslop ranking's tool output (plan/notes/deslop.md, #555)
+/.slop-cov/

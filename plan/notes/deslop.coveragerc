@@ -1,0 +1,13 @@
+# Coverage settings for the ranking commands in plan/notes/deslop.md (#555).
+# Relative paths let data from another checkout combine with this one's.
+[run]
+relative_files = True
+
+[report]
+omit =
+    */tests/*
+    */migrations/*
+    tools/*
+    conftest.py
+    */conftest.py
+    racing/engine/scheduling/generator_tables.py
