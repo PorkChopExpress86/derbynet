@@ -139,7 +139,12 @@ def _joins(navigations, on, kind, referer):
     frame = _Fake(url=on)
     for event in navigations:
         in_flight.moved(frame, event)
-    request = _Fake(resource_type=kind, headers={"referer": referer}, frame=frame)
+    request = _Fake(
+        resource_type=kind,
+        headers={"referer": referer},
+        frame=frame,
+        is_navigation_request=lambda: False,
+    )
     in_flight.sent(request)
     return request in in_flight.requests
 
@@ -201,6 +206,35 @@ def test_only_a_late_request_of_the_page_left_is_kept_out(
     type: it outlives its page. Any request that could be the new page's
     own, or the same document's after `history.replaceState`, stays in."""
     assert _joins(navigations, on, kind, referer) is joins
+
+
+@pytest.mark.parametrize(
+    "navigation, reported, leaving",
+    [(True, [], True), (False, ["cancelled"], False)],
+    ids=["a-navigation-drops-it", "another-request-reports-it"],
+)
+def test_a_held_cancel_waits_for_its_frame_s_next_request(
+    navigation, reported, leaving
+):
+    """`InFlight.sent` drops a cancel `InFlight.cancelled` holds for a
+    frame when the frame's next request is a navigation, and reports it
+    when it is any other request; it marks the frame `leaving` only while
+    its last request is a navigation's (#553)."""
+    in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
+    frame = _Fake(url=A)
+    errors = []
+    in_flight.cancelled(_Fake(frame=frame), lambda: errors.append("cancelled"))
+    in_flight.sent(
+        _Fake(
+            resource_type="document" if navigation else "fetch",
+            headers={},
+            frame=frame,
+            is_navigation_request=lambda: navigation,
+        )
+    )
+    assert errors == reported
+    assert in_flight.held == {}
+    assert (frame in in_flight.leaving) is leaving
 
 
 def test_only_a_new_document_moves_the_page_left(page):
