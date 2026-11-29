@@ -45,7 +45,7 @@ else
   # VERIFY_PORT=0 lets Docker pick the port, which `docker port` then names.
   # Before launch has started the server there is none to name.
   if [ "$PORT" = 0 ]; then
-    PORT=$(docker port "$SERVER" 8000/tcp 2>/dev/null | sed -n 's/^127\.0\.0\.1://p') || PORT=
+    PORT=$(docker port "$SERVER" 8000/tcp 2>/dev/null | sed -n 's/^127\.0\.0\.1://p') || true
   fi
   BASE="http://127.0.0.1:$PORT"
 fi

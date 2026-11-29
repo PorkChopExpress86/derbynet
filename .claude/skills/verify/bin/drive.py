@@ -37,7 +37,7 @@ SIZES = {
     },
     "desktop": {"viewport": {"width": 1280, "height": 800}},
 }
-PASSWORDS = {name: password for name, password, _, _ in DEFAULT_ROLES if name}
+PASSWORDS = {name: password for name, password, _, _ in DEFAULT_ROLES}
 # Playwright's action and navigation timeout, in ms.
 TIMEOUT = 15_000
 

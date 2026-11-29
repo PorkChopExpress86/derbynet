@@ -50,11 +50,13 @@ def test_a_script_logs_in_and_shoots_at_both_sizes(tmp_path, live_server, event)
         "from drive import log_in\n"
         "def drive(page, shot):\n"
         "    log_in(page, 'RaceCoordinator')\n"
+        "    page.evaluate(\"console.log('fine'); console.warn('careful')\")\n"
         "    shot('home')\n"
         "    print('seen', page.evaluate('JSON.stringify([innerWidth, innerHeight,"
         " navigator.maxTouchPoints > 0, devicePixelRatio])'))\n",
     )
 
+    # A console log or warning is no error.
     assert result.returncode == 0, result.stdout + result.stderr
     # The phone's device scale factor is 2.
     assert png_size(evidence / "home-desktop.png") == (1280, 800)
@@ -77,6 +79,8 @@ def test_a_script_logs_in_and_shoots_at_both_sizes(tmp_path, live_server, event)
     assert seen == wanted
     log = (evidence / "drive.log").read_text().splitlines()
     assert log[0] == "HEAD abc123"
+    # The script's `from drive import log_in` runs no second pass.
+    assert [line for line in log if line.startswith("HEAD ")] == ["HEAD abc123"]
     assert log[-1] == "drive: ok, 0 errors"
     assert any(line.startswith("desktop shot ") and line.endswith("/") for line in log)
 

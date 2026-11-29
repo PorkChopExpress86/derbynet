@@ -22,7 +22,9 @@ SKILL = ROOT / ".claude" / "skills" / "verify" / "bin"
 # and STUB_VOLUMES until an `rm` and a `volume rm`, or always with
 # STUB_STUCK; `inspect` fails with STUB_NO_CONTAINER and prints STUB_STATE
 # or STUB_RUNNING; `port` prints STUB_PORT; `exec ... curl` prints
-# STUB_CODE, or fails with STUB_CURL_FAILS; `exec ... kill` exits
+# STUB_CODE, or fails with STUB_CURL_FAILS or on its first
+# STUB_CURL_FAILS_FIRST calls; `network create` fails with
+# STUB_NETWORK_FAILS; `exec ... kill` exits
 # STUB_KILL_STATUS and, with STUB_NEW_PID, writes it to STUB_PIDFILE after
 # noting whether the restart file exists.
 DOCKER = r"""#! /bin/bash
@@ -41,7 +43,12 @@ case "$1" in
     [ "$2" = rm ] && { touch "$here/volume-rm"; exit 0; }
     [ -e "$here/volume-rm" ] && [ -z "${STUB_STUCK:-}" ] ||
       printf '%s\n' ${STUB_VOLUMES:-} ;;
-  network) [ "$2" = ls ] && [ -n "${STUB_STUCK:-}" ] && echo stuck-net; exit 0 ;;
+  network)
+    if [ "$2" = create ] && [ -n "${STUB_NETWORK_FAILS:-}" ]; then
+      echo "no network"; exit 1
+    fi
+    [ "$2" = ls ] && [ -n "${STUB_STUCK:-}" ] && echo stuck-net
+    exit 0 ;;
   images) printf '%s\n' ${STUB_IMAGES:-} ;;
   rm) touch "$here/rm" ;;
   inspect)
@@ -58,6 +65,9 @@ case "$1" in
     case "$3" in
       curl)
         [ -z "${STUB_CURL_FAILS:-}" ] || { printf '000 '; exit 7; }
+        n=$(($(cat "$here/curls" 2>/dev/null || echo 0) + 1))
+        echo "$n" > "$here/curls"
+        [ "$n" -gt "${STUB_CURL_FAILS_FIRST:-0}" ] || { printf '000 '; exit 7; }
         case "$*" in
           *app.css*) printf '%s' "${STUB_CSS:-200 }" ;;
           *) printf '%s' "${STUB_CODE:-302 http://127.0.0.1:8000/}" ;;
@@ -204,9 +214,12 @@ def test_launch_refuses_a_database_a_run_left(repo):
 
 
 def test_launch_starts_the_server_detached_on_the_run_s_network(repo):
-    result, calls = helper(repo, "launch")
+    began = time.monotonic()
+    result, calls = helper(repo, "launch", env={"VERIFY_WAIT": "30"})
 
     assert result.returncode == 0, result.stderr
+    # It stops waiting once the server answers.
+    assert time.monotonic() - began < 10
     assert ["network", "create", "verify-v1-net"] in calls
     serve = str(repo / ".claude" / "skills" / "verify" / "bin" / "serve")
     assert dev_calls(calls) == [
@@ -690,3 +703,124 @@ def test_serve_trusts_the_phone_s_origin(repo):
     assert result.returncode == 0
     env = (repo.parent / "bin" / "runserver-env.1").read_text().splitlines()
     assert "DERBYNET_CSRF_TRUSTED_ORIGINS=https://h.ts.net" in env
+
+
+def test_launch_stops_when_the_network_cannot_be_made(repo):
+    result, calls = helper(repo, "launch", env={"STUB_NETWORK_FAILS": "1"})
+
+    assert result.returncode == 1
+    assert "no network" in result.stderr
+    assert dev_calls(calls) == []
+
+
+def php_stubs(repo, ss="", suite_status=0):
+    """A run-suite.sh, ss and curl for the PHP launch, which stays on the
+    host."""
+    suite = repo / "testing" / "docker" / "run-suite.sh"
+    suite.parent.mkdir(parents=True)
+    suite.write_text(
+        f'#! /bin/bash\necho "run-suite $*" >> "$STUB_CALLS.php"\n'
+        f'echo "suite said why"\nexit {suite_status}\n'
+    )
+    suite.chmod(0o755)
+    bin_dir = repo.parent / "bin"
+    for name, text in (
+        ("ss", f"#! /bin/bash\necho '{ss}'\n"),
+        ("curl", '#! /bin/bash\necho "curl $*" >> "$STUB_CALLS.curl"\nprintf "200 "\n'),
+    ):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    return bin_dir / "calls.php"
+
+
+def test_php_launch_builds_the_php_server_on_the_host(repo):
+    php = php_stubs(repo)
+    result, calls = helper(repo, "launch", env={"VERIFY_SERVER": "php"})
+
+    assert result.returncode == 0, result.stderr
+    assert php.read_text().splitlines() == ["run-suite harness assets server"]
+    assert dev_calls(calls) == [] and docker_calls(calls, "network") == []
+    assert ["port", "verify-v1-server", "80/tcp"] in calls
+    assert result.stdout.splitlines()[-1] == "ready http://127.0.0.1:8090"
+
+
+def test_php_launch_refuses_a_port_taken_on_the_host(repo):
+    php = php_stubs(repo, ss="LISTEN 0 4096 127.0.0.1:8090 0.0.0.0:*")
+    result, _ = helper(repo, "launch", env={"VERIFY_SERVER": "php"})
+
+    assert result.returncode == 1
+    assert "port 8090 is taken; set VERIFY_PORT" in result.stderr
+    assert not php.exists()
+
+
+def test_php_launch_shows_why_the_build_failed(repo):
+    php_stubs(repo, suite_status=1)
+    result, _ = helper(repo, "launch", env={"VERIFY_SERVER": "php"})
+
+    assert result.returncode == 1
+    assert "suite said why" in result.stderr
+    assert "ready" not in result.stdout
+
+
+def test_restart_waits_for_the_new_runserver_to_answer(repo):
+    """The new pid comes at once and the server answers on the third ask:
+    restart waits for the answer, and no longer than that."""
+    pid(repo, 41)
+    began = time.monotonic()
+    result, _ = helper(
+        repo,
+        "restart",
+        env={"STUB_NEW_PID": "42", "STUB_CURL_FAILS_FIRST": "2", "VERIFY_WAIT": "30"},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "doctor: ok" in result.stdout
+    assert time.monotonic() - began < 10
+
+
+def test_restart_fails_when_the_new_runserver_does_not_answer(repo):
+    pid(repo, 41)
+    result, _ = helper(
+        repo, "restart", env={"STUB_NEW_PID": "42", "STUB_CURL_FAILS": "1"}
+    )
+
+    assert result.returncode == 1
+    assert "doctor: FAIL" in result.stdout
+    assert "ready" not in result.stdout
+
+
+def uv_stub(repo):
+    path = repo.parent / "bin" / "uv"
+    path.write_text('#! /bin/bash\necho "uv $*" >> "$STUB_CALLS.uv"\n')
+    path.chmod(0o755)
+    return repo.parent / "bin" / "calls.uv"
+
+
+def test_seed_and_drive_on_the_host_stop_after_the_image_s_run(repo):
+    """dev.sh's run did the work; nothing runs again on the host."""
+    uv = uv_stub(repo)
+    php_stubs(repo)  # a curl on the host would answer, and record the call
+    seed, _ = helper(repo, "seed")
+    drive, _ = helper(repo, "drive", "s.py")
+
+    assert seed.returncode == 0, seed.stderr
+    assert "seeded" not in seed.stdout
+    assert drive.returncode == 0, drive.stderr
+    assert not uv.exists()
+    assert not (repo.parent / "bin" / "calls.curl").exists()
+
+
+def test_seed_in_the_image_or_on_php_seeds_where_it_runs(repo):
+    for env in ({"DERBYNET_DEV_TOOLS": "1"}, {"VERIFY_SERVER": "php"}):
+        result, calls = helper(repo, "seed", env=env)
+
+        assert dev_calls(calls) == []
+        assert "seed failed: setup.php: no answer from http://" in result.stderr
+
+
+def test_serve_trusts_no_origin_without_a_phone(repo):
+    result, _ = serve(repo)
+
+    assert result.returncode == 0
+    env = (repo.parent / "bin" / "runserver-env.1").read_text()
+    assert "DERBYNET_CSRF_TRUSTED_ORIGINS" not in env
