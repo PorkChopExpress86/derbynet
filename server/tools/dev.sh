@@ -135,10 +135,7 @@ GH_DIR=
 STARTED=
 # Where docker writes the id of the container a --detach call makes, so
 # cleanup removes only that one, never another container named NAME.
-CIDFILE=
-if [ -n "$DETACH" ]; then
-  CIDFILE="$(mktemp -u "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-cid.XXXXXX")"
-fi
+CIDFILE="$(mktemp -u "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-cid.XXXXXX")"
 
 # Removes what the run made, by name, whatever exists of it; a second
 # signal during it is ignored.

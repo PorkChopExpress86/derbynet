@@ -421,12 +421,13 @@ def test_restart_asks_serve_to_start_runserver_again(repo):
 
 def test_restart_says_when_it_cannot_stop_runserver(repo):
     pid(repo, 41)
-    result, _ = helper(repo, "restart", env={"STUB_KILL_STATUS": "1"})
+    result, calls = helper(repo, "restart", env={"STUB_KILL_STATUS": "1"})
 
     assert result.returncode == 1
     assert "cannot stop runserver 41 in verify-v1-server" in result.stderr
     # serve would take a request left behind for the next crash's restart.
     assert not (state(repo) / "restart").exists()
+    assert docker_calls(calls, "exec", "verify-v1-server", "curl") == []
 
 
 def test_restart_fails_when_no_new_runserver_comes(repo):
@@ -784,6 +785,9 @@ def test_php_launch_builds_the_php_server_on_the_host(repo):
     assert php.read_text().splitlines() == ["run-suite harness assets server"]
     assert dev_calls(calls) == [] and docker_calls(calls, "network") == []
     assert ["port", "verify-v1-server", "80/tcp"] in calls
+    # PHP's server is asked from the host, not inside its container.
+    assert docker_calls(calls, "exec") == []
+    assert (repo.parent / "bin" / "calls.curl").read_text().count("index.php") == 1
     assert result.stdout.splitlines()[-1] == "ready http://127.0.0.1:8090"
 
 
