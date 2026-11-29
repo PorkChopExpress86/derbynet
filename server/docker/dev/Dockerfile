@@ -2,8 +2,9 @@
 # server/tools/dev.sh, so the host needs only docker, bash, git and gh.  It
 # holds Python 3.14, uv, Playwright's Chromium with its system libraries,
 # xmllint, ImageMagick, a JDK (build_timer and the timer jar), jq, curl,
-# git and gh.  The project's packages live on the wrapper's venv volume, not
-# in the image.
+# git and gh, and Xvfb and openbox for the verify driver's headed kiosk
+# run (bin/drive --kiosk, #554).  The project's packages live on the
+# wrapper's venv volume, not in the image.
 #
 # dev.sh builds it with PLAYWRIGHT_VERSION read from server/uv.lock, so the
 # Chromium installed here is the one the locked playwright package drives.
@@ -12,7 +13,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /usr/local/bin/
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libxml2-utils imagemagick openjdk-21-jdk-headless jq curl git ca-certificates \
-      iproute2 procps util-linux bsdextrautils \
+      iproute2 procps util-linux bsdextrautils xvfb xauth openbox \
  && install -d -m 755 /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
       https://cli.github.com/packages/githubcli-archive-keyring.gpg \
