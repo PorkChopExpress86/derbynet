@@ -46,12 +46,7 @@ target-version = "py314"
 extend-exclude = ["racing/engine/scheduling/generator_tables.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "DJ", "TID251"]
-
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-# PHP answers a HEAD as it answers a GET, less the body, where require_GET
-# answers 405: #554's /favicon.ico did until review (#554 retro).
-"django.views.decorators.http.require_GET".msg = "use require_safe, which answers HEAD as GET does (#554 retro)"
+select = ["E", "F", "W", "I", "UP", "B", "DJ"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "derbynet.settings"

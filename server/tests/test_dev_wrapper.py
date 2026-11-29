@@ -26,7 +26,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 # Postgres `run -d` when STUB_PG_FAILS_TO_START is; a `--detach` run
 # (`run -d --init --cidfile FILE`) writes cid123 to FILE, then fails when
 # STUB_DETACH_FAILS is, and fails making nothing, as on a name already
-# taken, when STUB_DETACH_CONFLICT is; the foreground `run`
+# taken, when STUB_DETACH_CONFLICT is, after STUB_DETACH_SLEEP seconds; the
+# foreground `run`
 # saves its environment in run-env and waits up to STUB_RUN_SLEEP seconds
 # and exits STUB_STATUS, or 137 as soon as an `rm` has run, as `docker rm
 # -f` ends a real run; `exec` (pg_isready) fails its first STUB_PG_FAILS
@@ -41,6 +42,7 @@ case "$1" in
   volume) [ -z "$STUB_VOLUME_FAILS" ]; exit ;;
   run)
     if [ "$2 $3" = "-d --init" ]; then
+      sleep "${STUB_DETACH_SLEEP:-0}"
       [ -n "$STUB_DETACH_CONFLICT" ] && exit 125
       echo cid123 > "$5"
       [ -z "$STUB_DETACH_FAILS" ]; exit
@@ -300,7 +302,9 @@ def test_a_detached_worktree_with_no_prefix_takes_the_derbynet_names(tmp_path):
     """The pre-push hook's copy and pr-merge's are detached worktrees, which
     a caller older than the refusal runs with no prefix."""
     clone, worktree = checkout(tmp_path)
-    subprocess.run(["git", "-C", str(worktree), "checkout", "-q", "--detach"], check=True)
+    subprocess.run(
+        ["git", "-C", str(worktree), "checkout", "-q", "--detach"], check=True
+    )
     result, calls = dev(
         tmp_path, "true", cwd=worktree, env={"DERBYNET_TEST_PREFIX": ""}
     )
@@ -497,7 +501,39 @@ def test_a_signal_stops_the_command_before_removing_it(tmp_path):
     calls = [c for c in calls_of(tmp_path) if isinstance(c, list)]
     name = options(the_run(calls), "--name")[0]
     stop = calls.index(["stop", "-t", "5", name])
-    assert stop < calls.index(["rm", "-f", "-v", name, name.replace("-dev-", "-dev-pg-")])
+    assert stop < calls.index(
+        ["rm", "-f", "-v", name, name.replace("-dev-", "-dev-pg-")]
+    )
+
+
+def test_a_signal_to_a_detach_call_stops_no_container_of_that_name(tmp_path):
+    """NAME may be the caller's container from an earlier call, which a
+    signal during this one must leave running."""
+    clone, _ = checkout(tmp_path)
+    proc = subprocess.Popen(
+        [
+            "bash",
+            str(clone / "server" / "tools" / "dev.sh"),
+            "--network",
+            "net",
+            "--detach",
+            "v-server",
+            "sleep",
+            "30",
+        ],
+        cwd=clone,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=environment(tmp_path, {"STUB_DETACH_SLEEP": "3"}),
+    )
+    wait_for(
+        lambda: any(c[:3] == ["run", "-d", "--init"] for c in calls_of(tmp_path)),
+        "the detached run",
+    )
+    proc.send_signal(signal.SIGTERM)
+
+    assert proc.wait(timeout=60) == 143
+    assert not any(c[0] == "stop" for c in calls_of(tmp_path) if isinstance(c, list))
 
 
 def test_a_run_that_ends_by_itself_stops_nothing(tmp_path):

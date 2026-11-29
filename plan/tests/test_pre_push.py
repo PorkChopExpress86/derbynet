@@ -350,6 +350,14 @@ class UnprefixedWorktree(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
+            # A detached worktree, as a reviewer's copy is, passes as dev.sh
+            # lets it.
+            del env['DERBYNET_TEST_PREFIX']
+            git('checkout', '-q', '--detach', cwd=worktree)
+            result = subprocess.run(hook, cwd=worktree, env=env, input='',
+                                    capture_output=True, text=True)
+            self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
+
 
 class QuickFirst(unittest.TestCase):
     """In the copy, the xdist half of source-checks.sh runs first, so a
