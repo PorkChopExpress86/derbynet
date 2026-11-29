@@ -126,22 +126,32 @@ def post_message(page, message):
     page.evaluate(POST_MESSAGE, message)
 
 
-# How many moves `drag_by_steps` makes from the handle to the drop point.
-DRAG_STEPS = 15
+# How many moves `drag_by_steps` makes from the handle to the drop point,
+# and the pause after each.
+DRAG_STEPS = 20
+DRAG_PAUSE_MS = 25
 
 
 def drag_by_steps(page, handle, row, past: str):
     """Drag `handle` with the mouse, as a person does, in `DRAG_STEPS`
-    moves, and drop it a quarter of `row`'s height from its top
-    (`past="top"`) or from its bottom (`past="bottom"`), past the row's
-    middle, so the dragged row lands before or after it. Playwright's
-    `drag_to` makes one move, on which WebKit's Sortable reorders nothing
+    moves `DRAG_PAUSE_MS` apart, and drop it a quarter of `row`'s height
+    from its top (`past="top"`) or from its bottom (`past="bottom"`), past
+    the row's middle, so the dragged row lands before or after it.
+    Playwright's `drag_to` makes one move, on which WebKit's Sortable
+    reorders nothing, and 15 moves with no pause moved the row one place
+    in both engines, where these reach the drop point's order in both
     (#553)."""
+    row.scroll_into_view_if_needed()
+    handle.scroll_into_view_if_needed()
     start = handle.bounding_box()  # one read: the press point
     box = row.bounding_box()  # one read: the drop point
     quarter = box["height"] / 4
     y = box["y"] + quarter if past == "top" else box["y"] + box["height"] - quarter
-    page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+    x = start["x"] + start["width"] / 2
+    y0 = start["y"] + start["height"] / 2
+    page.mouse.move(x, y0)
     page.mouse.down()
-    page.mouse.move(start["x"] + start["width"] / 2, y, steps=DRAG_STEPS)
+    for step in range(1, DRAG_STEPS + 1):
+        page.mouse.move(x, y0 + (y - y0) * step / DRAG_STEPS)
+        page.wait_for_timeout(DRAG_PAUSE_MS)
     page.mouse.up()

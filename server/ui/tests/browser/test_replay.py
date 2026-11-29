@@ -302,9 +302,8 @@ def timer(page, message, **fields):
 
 @pytest.mark.chromium_only(
     reason=(
-        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
-        "Playwright's WebKit mock camera gives the replay's offscreen video none "
-        "(readyState 0)"
+        "MediaRecorder, which uploads the clip: Playwright's WebKit build has none "
+        "(ReferenceError: Can't find variable: MediaRecorder)"
     )
 )
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -530,13 +529,6 @@ def assert_no_animation_paused_or_restarted(seen, entry, again):
     assert sorted(restarted) == again, restarted
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
-        "Playwright's WebKit mock camera gives the replay's offscreen video none "
-        "(readyState 0)"
-    )
-)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
@@ -575,13 +567,6 @@ def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, eve
     assert heat_2 - max(again) >= PLACE_WAIT_MS + REPLAY_LINGER_MS, (again, heat_2)
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
-        "Playwright's WebKit mock camera gives the replay's offscreen video none "
-        "(readyState 0)"
-    )
-)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_now_racing_columns_take_the_next_lineup_at_the_first_poll_after_a_replay(
     login, event
@@ -758,13 +743,6 @@ def test_cancel_stops_the_race_starts_timeout(login, event):
     assert page.evaluate("g_last_clip") is None
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
-        "Playwright's WebKit mock camera gives the replay's offscreen video none "
-        "(readyState 0)"
-    )
-)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_delay_right_click_and_resize(login, event, page_errors):
     """The operator's delay holds the playback after the finish; a
@@ -889,9 +867,9 @@ def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, 
 
 @pytest.mark.chromium_only(
     reason=(
-        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
-        "Playwright's WebKit mock camera gives the replay's offscreen video none "
-        "(readyState 0)"
+        "a remote WebRTC stream's frames: in Playwright's WebKit the replay page's "
+        "stream from the camera tab never gets a size (-1x-1), with the ring's video "
+        "in the page"
     )
 )
 @pytest.mark.parametrize(

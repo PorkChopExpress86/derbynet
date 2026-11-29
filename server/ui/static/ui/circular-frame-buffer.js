@@ -40,6 +40,15 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // Without this, iOS produces NotAllowedError at play().
   offscreen_video.playsInline = true;
   offscreen_video.muted = true;
+  // In the page, 1 px and unseen, before play(): WebKit gave a video off
+  // the page no frames (readyState 0, play() never settled), so the ring
+  // stayed empty and no replay played (#553,
+  // test_now_racing_lingers_through_a_replay_and_lands_again_after_it). PHP's ring
+  // keeps it off the page (website/js/circular-frame-buffer.js:19).
+  offscreen_video.setAttribute('aria-hidden', 'true');
+  offscreen_video.style.cssText =
+    'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(offscreen_video);
 
   var offscreen_canvas = document.createElement('canvas');
   offscreen_canvas.width = offscreen_video.width;
@@ -119,6 +128,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       console.log('g_recorder has changed, so stopping the ' + now_msg + ' recorder.');
       this_cfb.stop_recording();
       offscreen_video.srcObject = null;
+      offscreen_video.remove();
     }
   }
 
