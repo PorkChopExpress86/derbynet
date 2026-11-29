@@ -54,7 +54,7 @@ PASSWORDS = {name: password for name, password, _, _ in DEFAULT_ROLES}
 TIMEOUT = 15_000
 # --kiosk: a kiosk laptop's screen, the 1920x1080 of #52's recordings box.
 KIOSK_SCREEN = {"width": 1920, "height": 1080}
-# The flags extras/scripts/kiosk.sh:107-112 starts Chromium with, less its
+# The flags extras/scripts/kiosk.sh:108-113 starts Chromium with, less its
 # last, `–incognito`, whose en dash makes it no flag.
 KIOSK_ARGS = [
     "--noerrdialogs",
@@ -63,8 +63,10 @@ KIOSK_ARGS = [
     "--disable-infobars",
     "--kiosk",
 ]
-# How long openbox gets to take the screen, in s.
+# How long openbox gets to take the screen, and each of Xvfb and openbox
+# to stop, in s.
 WM_WAIT = 10
+STOP_WAIT = 5
 
 
 def log_in(page, role):
@@ -82,39 +84,55 @@ def log_in(page, role):
 def kiosk_display(folder):
     """Yields the environment of an Xvfb screen of KIOSK_SCREEN's size, once
     openbox manages it: openbox runs its --startup command when it has
-    taken the screen."""
+    taken the screen. A failure to start either says why, with what it
+    wrote to stderr."""
     read, write = os.pipe()
     screen = f"{KIOSK_SCREEN['width']}x{KIOSK_SCREEN['height']}x24"
-    xvfb = subprocess.Popen(
-        ["Xvfb", "-displayfd", str(write), "-screen", "0", screen, "-nolisten", "tcp"],
-        pass_fds=(write,),
-        stderr=subprocess.DEVNULL,
-    )
+    xvfb_log = folder / "xvfb.log"
+    wm_log = folder / "openbox.log"
+    with xvfb_log.open("w") as stderr:
+        xvfb = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(write), "-screen", "0", screen]
+            + ["-nolisten", "tcp"],
+            pass_fds=(write,),
+            stderr=stderr,
+        )
     os.close(write)
-    wm = None
+    started = [xvfb]
     try:
         with os.fdopen(read) as displayfd:
             number = displayfd.readline().strip()
         if not number:
-            raise RuntimeError(f"Xvfb exited {xvfb.wait()} with no display")
+            raise RuntimeError(
+                f"Xvfb exited {xvfb.wait()} with no display: {xvfb_log.read_text()}"
+            )
         env = {**os.environ, "DISPLAY": f":{number}"}
         ready = folder / "openbox-ready"
-        wm = subprocess.Popen(
-            ["openbox", "--startup", f"touch {ready}"],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        with wm_log.open("w") as stderr:
+            wm = subprocess.Popen(
+                ["openbox", "--startup", f"touch {ready}"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+            )
+        started.append(wm)
         deadline = time.monotonic() + WM_WAIT
         while not ready.exists():
-            if wm.poll() is not None or time.monotonic() > deadline:
+            if wm.poll() is not None:
+                raise RuntimeError(
+                    f"openbox exited {wm.returncode}: {wm_log.read_text()}"
+                )
+            if time.monotonic() > deadline:
                 raise RuntimeError(f"openbox took no screen in {WM_WAIT} s")
             time.sleep(0.1)
         yield env
     finally:
-        for process in (wm, xvfb):
-            if process:
-                process.terminate()
+        for process in reversed(started):
+            process.terminate()
+            try:
+                process.wait(timeout=STOP_WAIT)
+            except subprocess.TimeoutExpired:
+                process.kill()
                 process.wait()
 
 

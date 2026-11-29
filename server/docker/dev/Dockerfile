@@ -13,7 +13,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /usr/local/bin/
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libxml2-utils imagemagick openjdk-21-jdk-headless jq curl git ca-certificates \
-      iproute2 procps util-linux bsdextrautils xvfb xauth openbox \
+      iproute2 procps util-linux bsdextrautils xvfb openbox \
  && install -d -m 755 /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
       https://cli.github.com/packages/githubcli-archive-keyring.gpg \

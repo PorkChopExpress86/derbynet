@@ -18,7 +18,11 @@ the new page when the answer names one (or a reload). So each change shows
 within POLL_MS + SLACK_MS = 5000 + 1000 ms of the reply that made it: one
 poll, plus the 1000 ms test_kiosk_pages.py's
 test_a_scene_reaches_the_kiosk_within_one_poll_with_no_stream gives the page
-to load and draw (its 6000 ms against the same poll)."""
+to load and draw (its 6000 ms against the same poll). The log prints that
+second part, from the poll's reply to the new page's load: in this headed
+Chromium under Xvfb it took 21 to 78 ms over 12 runs, idle and beside
+tools/pytest-under-load.sh's 8 busy loops (#554), so the slack holds it
+about 12 times over."""
 
 import http.cookiejar
 import json
@@ -87,9 +91,21 @@ def fills_the_screen(page, label):
     assert window["scrollHeight"] <= window["clientHeight"], window
 
 
+def since_poll(loads, polls):
+    """ms from the last `poll.kiosk` reply before the latest load to that
+    load: the time the page took to act on the reply and load again."""
+    reply = max(t for t in polls if t <= loads[-1])
+    return round((loads[-1] - reply) * 1000)
+
+
 def drive(page, shot):
     loads = []
+    polls = []
     page.on("load", lambda: loads.append(time.monotonic()))
+    page.on(
+        "response",
+        lambda r: "query=poll.kiosk&" in r.url and polls.append(time.monotonic()),
+    )
     page.goto(f"/kiosk.php?address={ADDRESS}")
     page.wait_for_function("document.body.dataset.page === 'kiosks/identify.kiosk'")
     print(f"load 1 shows {page.evaluate('document.body.dataset.page')}")
@@ -126,6 +142,7 @@ def drive(page, shot):
     print(
         f"scene.apply Racing: kiosks/now-racing.kiosk after {seen} ms"
         f" (bound {POLL_MS} + {SLACK_MS} ms), load {len(loads)}"
+        f" {since_poll(loads, polls)} ms after the poll reply"
     )
     assert len(loads) == count + 1, loads
     assert seen <= bound, seen
@@ -142,6 +159,7 @@ def drive(page, shot):
     print(
         f"kiosk.reload: load {len(loads)} after {seen} ms"
         f" (bound {POLL_MS} + {SLACK_MS} ms),"
+        f" {since_poll(loads, polls)} ms after the poll reply,"
         f" shows {page.evaluate('document.body.dataset.page')}"
     )
     assert len(loads) == count + 1, loads

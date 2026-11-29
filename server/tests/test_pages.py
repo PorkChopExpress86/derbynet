@@ -111,3 +111,13 @@ def test_favicon_is_php_s_icon_for_a_visitor(client):
     php = SERVER_DIR.parent / "website" / "favicon.ico"
     assert b"".join(response.streaming_content) == php.read_bytes()
     assert "sessionid" not in client.cookies
+
+
+@pytest.mark.django_db
+def test_favicon_answers_head(client):
+    """#554 review: a HEAD gets what a GET gets, less the body (RFC 9110,
+    9.3.2), where `require_GET` answered 405."""
+    response = client.head("/favicon.ico")
+
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("image/")

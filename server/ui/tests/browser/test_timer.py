@@ -198,6 +198,9 @@ def test_the_timer_button_brings_an_open_timer_to_the_front(login):
     assert timer.evaluate("window.focusMessages") == [{"focus": True}]
     # one read: the spy counted every focus call since it went on.
     assert timer.evaluate("window.focusCalls") == 1
+    # one read: every window the context opened was logged as it opened, and
+    # a second window.open() into `timer3` would have left the spy's counts
+    # at nothing.
     assert opened == [timer]
     assert timer.url.endswith("/timer.php")
 
