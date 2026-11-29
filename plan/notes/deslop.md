@@ -9,6 +9,8 @@ The tools come from uv's `--with` option and a pinned Node image, so `uv.lock` a
 App code is each tracked Python, JavaScript, template and CSS file under `server/` outside `tests/`, `migrations/`, `vendor/` and `node_modules/` folders, `server/tools/`, the conftest files, the `.min.js` files and `racing/engine/scheduling/generator_tables.py`: 539 files at `ef0ef2ce`, 304 of them Python. Run from `server/`, one at a time; each coverage run is a full run, about 10 min on SQLite, 10 to 14 min on Postgres and 3 to 4 min for the browser suite on 16 cores:
 
 ```sh
+tools/dev.sh python3 -I ../plan/notes/deslop_rank.py --self-check
+rm -rf ../.slop-cov ui/static/timer/js/timer ui/static/timer/css/timer.css
 mkdir -p ../.slop-cov
 git ls-files '*.py' | grep -v -E '(^|/)(tests|migrations)/|^tools/|conftest\.py$|generator_tables\.py$' > ../.slop-cov/app-py.txt
 tools/dev.sh -e COVERAGE_FILE=$PWD/../.slop-cov/sqlite.cov uv run --with pytest-cov pytest -n auto --cov=. --cov-config=../plan/notes/deslop.coveragerc --cov-report=
@@ -18,11 +20,11 @@ tools/dev.sh -e COVERAGE_FILE=$PWD/../.slop-cov/all.cov uv run --with coverage c
 tools/dev.sh -e COVERAGE_FILE=$PWD/../.slop-cov/all.cov uv run --with coverage coverage report --rcfile=../plan/notes/deslop.coveragerc -m --sort=miss > ../.slop-cov/report.txt
 tools/dev.sh sh -c 'uv run --with vulture vulture --min-confidence 60 $(cat ../.slop-cov/app-py.txt)' > ../.slop-cov/vulture.txt
 tools/dev.sh sh -c 'uv run --with pylint pylint --disable=all --enable=duplicate-code,too-many-statements --min-similarity-lines=4 --ignore-imports=y --ignore-docstrings=y --ignore-comments=y --max-statements=40 --output-format=parseable $(cat ../.slop-cov/app-py.txt)' > ../.slop-cov/pylint.txt
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm -v "$PWD:/src:ro" -v "$PWD/../.slop-cov:/out" -w /src node:22.12.0-bookworm-slim npx --yes jscpd@4.0.5 --silent --min-lines 6 --min-tokens 50 --pattern '**/*.{html,js,css}' --ignore '**/vendor/**,**/*.min.js,**/tests/**,tools/**' --reporters json --output /out/jscpd .
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm -v "$PWD:/src:ro" -v "$PWD/../.slop-cov:/out" -w /src node:22.12.0-bookworm-slim npx --yes jscpd@4.0.5 --silent --min-lines 6 --min-tokens 50 --pattern '**/*.{html,js,css}' --ignore '**/vendor/**,**/*.min.js,**/tests/**,tools/**' --gitignore --reporters json --output /out/jscpd .
 tools/dev.sh python3 -I ../plan/notes/deslop_rank.py ../.slop-cov > ../plan/notes/deslop-ranking.tsv
 ```
 
-`coverage combine` counts a line as reached when any of the three runs reaches it, and `deslop.coveragerc` stores paths relative to `server/`, so data from another checkout combines too. vulture exits 3 and pylint 8 when they find something. `.slop-cov/` is in `.gitignore`; `tools/dev.sh` mounts the drafts folder read-only, so the outputs live in the checkout.
+The self-check runs the classifier and the wrapper finder on a small tree the script holds (a dead `@property`, a dead class, a function whose last statement spans lines, a one-caller wrapper imported by name, a `getattr`-built name, a name a template reads, a name only a test reads) and exits 1 on a wrong answer; D148 keeps tests out, so it stands in for them. The `rm -rf` starts from a checkout with no build output: `manage.py build_timer` writes `ui/static/timer/js/timer/` and `ui/static/timer/css/timer.css`, which `.gitignore` holds, and a run that finds them built leaves `ui/timer_build.py`'s build path unreached (11 unreached statements on a clean checkout, 16 with the build in place). `coverage combine` counts a line as reached when any of the three runs reaches it, and `deslop.coveragerc` stores paths relative to `server/`, so data from another checkout combines too. vulture exits 3 and pylint 8 when they find something. `.slop-cov/` is in `.gitignore`; `tools/dev.sh` mounts the drafts folder read-only, so the outputs live in the checkout.
 
 ## What each column holds
 
@@ -31,18 +33,18 @@ tools/dev.sh python3 -I ../plan/notes/deslop_rank.py ../.slop-cov > ../plan/note
 - **unreached**: the `Miss` column of `report.txt` (Python only).
 - **vulture**: the module's findings in `vulture.txt`, imports left out.
 - **dead names**: the findings nothing reads, below.
-- **duplicate blocks**: pylint's R0801 blocks that name the module (its `==module:[a:b]` lines; pylint files every R0801 under the last module it read), and for JavaScript, templates and CSS, jscpd's clones of 6 lines or more, each side of a clone counting once.
+- **duplicate blocks**: the distinct line ranges of the module that a duplicate finder matches elsewhere, overlapping ranges merged: pylint's R0801 ranges for Python (its `==module:[a:b]` lines; pylint files every R0801 under the last module it read, and lists a block once per pairing), and jscpd's clones of 6 lines or more for JavaScript, templates and CSS (a clone inside one file gives that file two ranges).
 - **long functions**: R0915, over 40 statements.
-- **one-caller wrappers**: an undecorated function or method whose body, past its docstring, is one `return` or call that passes on only its own parameters, and that one line outside tests names. A call to the same name on another object, as a session proxy does, keeps an interface and is left out. The column shows the callers outside tests and in them.
+- **one-caller wrappers**: an undecorated function or method whose body, past its docstring, is one `return` or call that passes on only its own parameters, and that one line outside tests names, its own lines and import lines left out, so a wrapper imported by name into its caller counts one caller. A call to the same name on another object, as a session proxy does, keeps an interface and is left out. The column shows the callers outside tests and in them.
 - **names only tests read**: findings that only files in `tests/` folders and conftests name, with those files.
 
-`deslop_rank.py` reads a name's readers with `git grep -I -nw NAME -- server website testing` from the repository root, less Markdown and mentions in backticks (a docstring's `` `name()` ``). website/ is grepped for the PR's evidence but does not count as a reader: the PHP often has the same name and never calls the port.
+`deslop_rank.py` reads a name's readers with `git grep -I -nw NAME -- server website testing` from the repository root, less Markdown, mentions inside a pair of backticks (a docstring's `` `name()` ``) and import lines; it stops when `git grep` exits with anything but 0 or 1. website/ is grepped for the PR's evidence but does not count as a reader: the PHP often has the same name and never calls the port.
 
 The list ranks by dead names, then duplicate blocks, long functions and one-caller wrappers together, then unreached statements.
 
 ## What counts as dead
 
-- A finding is dead when nothing but its own definition names it, and, for a function, method or class, no run reaches its body. These are readers too, so `deslop_rank.py` leaves the finding out: a decorator other than `@property` (`@action(...)` in `legacy_api/handlers/`, `@register.filter`), a `getattr` that builds the name from a literal start (`on_` in `preferences.py`, `_` in `racing/services/heats.py`), a class body's assignment (a model field, a dataclass field, an enum member, an interface alias), anything in `derbynet/settings.py`, and Django's and the libraries' hook names (`Meta`, `Command`, `add_arguments`, `handle`, `pre_save`, `process_exception`, `extendMarkdown`, `text_factory`, `ready`). A URL conf, a template and a settings string name it, so grep finds them.
+- A finding is dead when nothing but its own definition (its decorators' lines and its `def` or `class` line) names it, and, for a function or method, no run reaches any statement of its body, judged at each statement's first line as coverage lists them. A class body runs at import, so a class is judged by its methods' bodies, and a class with no method is never dead. These are readers too, so `deslop_rank.py` leaves the finding out: a decorator other than `@property` (`@action(...)` in `legacy_api/handlers/`, `@register.filter`), a `getattr` that builds the name from a literal start (`on_` in `preferences.py`, `_` in `racing/services/heats.py`), a class body's assignment (a model field, a dataclass field, an enum member, an interface alias), anything in `derbynet/settings.py`, and Django's and the libraries' hook names (`Meta`, `Command`, `add_arguments`, `handle`, `pre_save`, `process_exception`, `extendMarkdown`, `text_factory`, `ready`). A URL conf, a template and a settings string name it, so grep finds them.
 - vulture's `attribute` findings (`self.x = ...`) are listed but never dead: a library or a template reads most of them.
 - A name only tests read is not dead: a test that calls it wrote a behavior down (D148). It goes on the owner's list below, not out of the code.
 - An unreached line inside a function that has callers is untested, not dead: removing it changes what the function does on the input that reaches it. The coverage found 668 unreached statements in 21,500 at `51c19f40`, and each one #555 read was a guard or a branch of that kind, such as `heats_percent`'s zero-heats `return 0`.
@@ -108,13 +110,19 @@ No file outside `tests/` folders and conftests reads these, at `ef0ef2ce`. D148 
 - CI's legacy API run with `DERBYNET_ENABLE_TEST_ENDPOINTS=1` (`.github/workflows/server.yml`, "Test the legacy API with the test endpoints on") and the `-m full` schedule sweep are outside the union, so code only they reach counts as unreached.
 - jscpd reads no Django template syntax, so it compares templates as markup.
 
+## Left for later
+
+- `built_prefixes()` exempts every name with a `getattr`-built start anywhere in the module, such as every `_` name in `racing/services/heats.py`, not only the methods of the class that calls `getattr`.
+- Callers are counted by name, so another module's name that happens to match counts as one: `ui/checkin/views.py`'s `_toast()` has one caller, but `ui/dashboard/views.py` imports `toast_html as _toast` and calls that, so the finder sees two.
+- `forwards()` looks at the outermost call only, so `return f(g(x))` is not a wrapper. #556 checks its module for these by hand.
+
 ## The per-module procedure
 
 1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`.
 2. Check each dead name again with the `git grep` above, and read `legacy_api/registry.py`, the URL confs and the templates for it.
 3. Make only these changes: delete dead names, inline a one-use alias or a one-caller wrapper, merge a duplicate block, split a long function. Leave every comment that is not wrong, every test, conftest, migration, golden fixture, parity expectation and deviation, and `server/tools/` (D148). A merge keeps `legacy_api/tests/test_registry.py` (thin handlers) and `ui/tests/test_rules_in_services.py` (rules in services) true.
 4. Run what `plan/bin/affected-tests` prints for the head, the mutant lines first: a change that adds a condition needs its mutants killed by the tests that exist.
-5. Rerun the commands on the head, and fill the PR's table.
+5. Rerun the commands on the head, and fill the PR's table. The PR commits the regenerated `deslop-ranking.tsv` and the note's top rows, so the list on master names the head it was taken at.
 
 The PR shows:
 
