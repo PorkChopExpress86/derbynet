@@ -124,3 +124,24 @@ def post_message(page, message):
     """Post `message` to `page`, as replay.js posts to its kiosk frame, and
     return once the page has handled it."""
     page.evaluate(POST_MESSAGE, message)
+
+
+# How many moves `drag_by_steps` makes from the handle to the drop point.
+DRAG_STEPS = 15
+
+
+def drag_by_steps(page, handle, row, past: str):
+    """Drag `handle` with the mouse, as a person does, in `DRAG_STEPS`
+    moves, and drop it a quarter of `row`'s height from its top
+    (`past="top"`) or from its bottom (`past="bottom"`), past the row's
+    middle, so the dragged row lands before or after it. Playwright's
+    `drag_to` makes one move, on which WebKit's Sortable reorders nothing
+    (#553)."""
+    start = handle.bounding_box()  # one read: the press point
+    box = row.bounding_box()  # one read: the drop point
+    quarter = box["height"] / 4
+    y = box["y"] + quarter if past == "top" else box["y"] + box["height"] - quarter
+    page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(start["x"] + start["width"] / 2, y, steps=DRAG_STEPS)
+    page.mouse.up()

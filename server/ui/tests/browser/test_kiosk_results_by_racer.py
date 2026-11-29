@@ -16,6 +16,7 @@ from playwright.sync_api import Error, expect
 
 from ui.tests.browser.conftest import (
     assert_accessible,
+    failure,
     shoot,
     stop_timers,
 )
@@ -268,7 +269,7 @@ def test_the_page_gives_a_poll_up_between_14_and_16_s(page, event, day, page_err
         ) as failed:
             page.clock.run_for(PAST_GIVE_UP_MS - 14_000)
     assert at_14_s == []
-    assert failed.value.failure == "net::ERR_ABORTED"
+    assert failure(failed.value) == "net::ERR_ABORTED"
     assert len(seen) == 2
 
 

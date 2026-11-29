@@ -21,6 +21,7 @@ from ui.tests.browser.conftest import (
     no_sideways_scroll,
     shoot,
 )
+from ui.tests.browser.helpers import drag_by_steps
 from ui.tests.race import add_racers, race_setup, scheduled
 
 
@@ -320,6 +321,13 @@ def test_the_move_sheet_on_a_desktop(login, event):
     shoot(page, "groups-move-sheet", full_page=False)
 
 
+@pytest.mark.chromium_only(
+    "desktop",
+    reason=(
+        "Playwright's drag_to, which sends one mouse move: WebKit's Sortable reorders "
+        "on none, where a drag of 5 or 20 moves reorders alike in both engines"
+    ),
+)
 def test_reorder_groups_subgroups_and_partitions(login, event):
     """By drag handle on a desktop and by the row menu on a phone."""
     dens(event)
@@ -373,6 +381,59 @@ def test_reorder_groups_subgroups_and_partitions(login, event):
             row_menu(page, names[-1], "den")
             with saved(page):
                 menu_item(page, "Move up")
+    assert order(event, Subgroup)[0] == names[-1]
+
+
+def row_of(handle):
+    """The row a drag handle reorders."""
+    return handle.locator("xpath=ancestor::li[1]")
+
+
+def drag_to_top(page, scope, name, first):
+    """Drag `name`'s row past the middle of `first`'s, the list's top row,
+    in many mouse moves (`drag_by_steps`)."""
+    drag_by_steps(
+        page,
+        scope.get_by_role("button", name=f"Drag to reorder {name}"),
+        row_of(scope.get_by_role("button", name=f"Drag to reorder {first}")),
+        past="top",
+    )
+
+
+@pytest.mark.sizes(
+    "desktop", reason="the phone reorders by the row menu, not by a drag"
+)
+def test_reorder_groups_subgroups_and_partitions_by_a_stepped_drag(login, event):
+    """The desktop drags of `test_reorder_groups_subgroups_and_partitions`
+    in many mouse moves, each dropped past the top row's middle, which
+    reorder in WebKit too (#553): the dragged row lands at the top."""
+    dens(event)
+    page = open_groups(page_of(login))
+    page.wait_for_function("window.Sortable !== undefined")
+    with saved(page):
+        drag_to_top(page, page, "Parents", "Lions")
+    expect(page.locator("[data-groups-list] > li").first).to_have_attribute(
+        "data-label", "Parents"
+    )
+    assert order(event, Group)[0] == "Parents"
+
+    page.get_by_role("button", name="Dens", exact=True).click()
+    body = sheet(page).locator("[data-partitions-sheet]")
+    expect(body).to_be_visible()
+    first = order(event, Partition)[0]
+    last = order(event, Partition)[-1]
+    with saved(page):
+        drag_to_top(page, body, last, first)
+    assert order(event, Partition)[0] == last
+    body.get_by_role("button", name="Done").click()
+    expect(sheet(page)).to_be_hidden()
+
+    groups.form_groups_by_rule(event, "one-group")
+    open_groups(page)
+    page.wait_for_function("window.Sortable !== undefined")
+    names = order(event, Subgroup)
+    with saved(page):
+        drag_to_top(page, page, names[-1], names[0])
     assert order(event, Subgroup)[0] == names[-1]
 
 

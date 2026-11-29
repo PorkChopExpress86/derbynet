@@ -21,6 +21,7 @@ from ui.tests.browser.conftest import (
     assert_accessible,
     close_tab,
     dismiss_toasts,
+    failure,
     htmx_post,
     htmx_settled,
     shoot,
@@ -42,8 +43,8 @@ def drop_thumbnail_aborts(page, page_errors) -> list[str]:
     dropped = []
 
     def failed(request):
-        if request.failure == "net::ERR_ABORTED" and request.frame != page.main_frame:
-            dropped.append(f"request failed: {request.url} {request.failure}")
+        if failure(request) == "net::ERR_ABORTED" and request.frame != page.main_frame:
+            dropped.append(f"request failed: {request.url} {failure(request)}")
 
     page.on("requestfailed", failed)
     final = page_errors.final
@@ -433,6 +434,9 @@ def hold_the_tap(page):
     return let_go
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session's Fetch domain, which holds the tap's POST (hold_the_tap)"
+)
 def test_a_tap_while_a_poll_is_out_is_not_lost(login, event):
     """A scene tapped while a board poll is in flight reaches the server,
     even when that poll's reply changes the board. Queued behind the poll,
@@ -948,6 +952,12 @@ def test_a_press_that_spans_a_board_swap_still_taps(login, event, control):
     polls.end()
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "CDP's Input.dispatchTouchEvent, which holds a touch down where Playwright's "
+        "tap() sends it whole"
+    )
+)
 @pytest.mark.sizes("phone", reason="touch input is checked at the phone's size only")
 def test_a_touch_that_spans_a_board_swap_waits_for_its_click(login, event):
     """A touch on a scene button across the same reply. Chromium hit-tests
@@ -983,10 +993,18 @@ def test_a_touch_that_spans_a_board_swap_waits_for_its_click(login, event):
         "moved off",
         pytest.param(
             "pointercancel",
-            marks=pytest.mark.sizes(
-                "phone",
-                reason="touch input is checked at the phone's size only",
-            ),
+            marks=[
+                pytest.mark.sizes(
+                    "phone",
+                    reason="touch input is checked at the phone's size only",
+                ),
+                pytest.mark.chromium_only(
+                    reason=(
+                        "CDP's Input.dispatchTouchEvent, which holds a touch down "
+                        "where Playwright's tap() sends it whole"
+                    )
+                ),
+            ],
         ),
     ],
 )
@@ -1410,6 +1428,12 @@ def test_a_second_tap_that_aborts_a_taps_request_still_posts(
     polls.end()
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "CDP's Input.dispatchTouchEvent, which holds a touch down where Playwright's "
+        "tap() sends it whole"
+    )
+)
 @pytest.mark.sizes("phone", reason="touch input is checked at the phone's size only")
 def test_a_second_finger_keeps_the_hold(login, event):
     """A finger is down on Racing when a poll's reply (Lobby) comes, and a

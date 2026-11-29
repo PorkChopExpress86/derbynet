@@ -4,6 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from ui.tests.browser.conftest import assert_accessible, shoot
+from ui.tests.browser.helpers import drag_by_steps
 
 
 @pytest.fixture
@@ -82,6 +83,28 @@ def test_a_sheet_traps_the_page_and_returns_focus(gallery):
     expect(opener).to_be_focused()
 
 
+# Each animation frame comes 100 ms after it is asked for, behind any timer
+# set before it.
+LATE_FRAMES = """() => {
+  const frame = window.requestAnimationFrame;
+  window.requestAnimationFrame = (callback) => setTimeout(() => frame(callback), 100);
+}"""
+
+
+def test_a_sheet_focuses_its_close_button_when_its_frame_comes_late(gallery):
+    """Alpine's x-show shows the sheet on the next animation frame
+    (`_x_toggleAndCascadeWithTransitions` in alpinejs-3.14.8.min.js), and
+    WebKit ran the sheet's `$nextTick` focus before that frame, while the
+    sheet was still `display: none`, so the focus stayed on the page behind
+    and left it as the page went inert (#553). Frames that come late give
+    Chromium WebKit's order."""
+    gallery.evaluate(LATE_FRAMES)
+    gallery.locator('[data-demo="sheet"]').click()
+    sheet = gallery.get_by_role("dialog", name="Racer details")
+
+    expect(sheet.get_by_role("button", name="Close")).to_be_focused()
+
+
 def test_the_confirm_sheet_names_the_count(gallery):
     gallery.locator('[data-demo="confirm"]').click()
     sheet = gallery.get_by_role("dialog", name="Delete racers?")
@@ -133,6 +156,13 @@ def test_the_sortable_list_moves_by_the_row_menu(gallery):
     ).to_be_focused()
 
 
+@pytest.mark.chromium_only(
+    "desktop",
+    reason=(
+        "Playwright's drag_to, which sends one mouse move: WebKit's Sortable reorders "
+        "on none, where a drag of 5 or 20 moves reorders alike in both engines"
+    ),
+)
 @pytest.mark.sizes(
     "desktop", reason="Playwright's mouse drag stands in for touch on the desktop"
 )
@@ -142,6 +172,28 @@ def test_the_sortable_list_moves_by_drag(gallery):
 
     gallery.get_by_role("button", name="Drag to reorder Best Design").drag_to(
         gallery.get_by_role("button", name="Drag to reorder Fastest Car")
+    )
+
+    expect(rows.locator("li > span")).to_have_text(
+        ["Most Colorful", "Fastest Car", "Best Design"]
+    )
+
+
+@pytest.mark.sizes(
+    "desktop", reason="drag_to covers the phone, where it reorders in both engines"
+)
+def test_the_sortable_list_moves_by_a_stepped_drag(gallery):
+    """The drag of `test_the_sortable_list_moves_by_drag` in many mouse
+    moves, dropped past Fastest Car's middle, which reorders in WebKit too
+    (#553)."""
+    rows = gallery.get_by_role("list", name="Awards in presentation order")
+    gallery.wait_for_function("window.Sortable !== undefined")
+
+    drag_by_steps(
+        gallery,
+        gallery.get_by_role("button", name="Drag to reorder Best Design"),
+        rows.locator("li", has_text="Fastest Car"),
+        past="bottom",
     )
 
     expect(rows.locator("li > span")).to_have_text(
@@ -167,6 +219,9 @@ def test_polling_pauses_while_a_field_has_focus(gallery):
     assert paused == 0
 
 
+@pytest.mark.chromium_only(
+    "phone", reason="Playwright's Mouse.wheel, which it refuses in mobile WebKit"
+)
 def test_the_search_field_sticks_over_its_list(gallery):
     """Always on screen with no keypress, unlike find-racer.js, and it sticks
     under the app bar while its list scrolls."""

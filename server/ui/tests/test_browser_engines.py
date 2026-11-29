@@ -8,14 +8,14 @@ import pytest
 CDP = pytest.mark.chromium_only(reason="a CDP session")
 
 
-def case(browser, *marks):
+def case(browser, *marks, size="phone"):
     """A test collected under `browser` (None: one that takes no browser)."""
     own = [m.mark for m in marks]
-    params = {"size": "phone"}
+    params = {"size": size}
     if browser is not None:
         params["browser_name"] = browser
     return SimpleNamespace(
-        nodeid=f"test_a.py::t[phone-{browser}]",
+        nodeid=f"test_a.py::t[{size}-{browser}]",
         add_marker=lambda mark: own.append(mark.mark),
         callspec=SimpleNamespace(params=params),
         get_closest_marker=lambda n: next((m for m in own if m.name == n), None),
@@ -37,6 +37,15 @@ def test_a_marked_test_skips_off_chromium_with_its_reason():
     assert skips(case("webkit")) == []
 
 
+def test_a_mark_with_sizes_skips_off_chromium_at_those_sizes_only():
+    phone = pytest.mark.chromium_only("phone", reason="Mouse.wheel")
+    assert skips(case("webkit", phone, size="phone")) == ["webkit: Mouse.wheel"]
+    assert skips(case("webkit", phone, size="desktop")) == []
+    assert skips(case("chromium", phone, size="phone")) == []
+    both = pytest.mark.chromium_only("phone", "desktop", reason="x")
+    assert skips(case("webkit", both, size="desktop")) == ["webkit: x"]
+
+
 @pytest.mark.parametrize(
     ("item", "message"),
     [
@@ -46,8 +55,13 @@ def test_a_marked_test_skips_off_chromium_with_its_reason():
             case(None, CDP),
             r"t\[phone-None\]: chromium_only\(\) on a test with no browser",
         ),
+        (
+            case("webkit", pytest.mark.chromium_only("tablet", reason="x")),
+            r"chromium_only\(\) takes sizes from \('phone', 'desktop'\), "
+            r"not \('tablet',\)",
+        ),
     ],
-    ids=["no reason", "empty reason", "no browser"],
+    ids=["no reason", "empty reason", "no browser", "unknown size"],
 )
 def test_a_mark_the_harness_cannot_follow_stops_the_collection(item, message):
     from ui.tests.browser.conftest import skip_off_chromium

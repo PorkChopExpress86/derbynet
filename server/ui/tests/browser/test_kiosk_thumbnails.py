@@ -19,7 +19,7 @@ from kiosks.pages import PAGES
 from racing.services import polls
 from roster.models import Racer
 from ui.kiosks.state import PAGE_LABELS
-from ui.tests.browser.conftest import assert_accessible, htmx_post, shoot
+from ui.tests.browser.conftest import assert_accessible, failure, htmx_post, shoot
 from ui.tests.browser.test_kiosks import (
     ABORTED_POLL,
     card,
@@ -271,7 +271,7 @@ def test_a_board_swap_while_a_thumbnail_loads(
     page = login("RaceCoordinator")
     held = []
     failed = []
-    page.on("requestfailed", lambda r: failed.append((r.url, r.failure)))
+    page.on("requestfailed", lambda r: failed.append((r.url, failure(r))))
 
     def hold_the_first(route):
         if held:

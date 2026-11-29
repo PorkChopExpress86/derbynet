@@ -90,6 +90,13 @@ def connect(page, lanes=4):
 # ----- the browser timer -----------------------------------------------------------
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
 def test_the_browser_timer_loads_every_file(login, page_errors):
     """Acceptance: `/timer.php` in headless Chrome with no 404 for any
@@ -129,6 +136,13 @@ def test_the_browser_timer_loads_every_file(login, page_errors):
     shoot(page, "browser-timer")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
 def test_only_a_race_coordinator_gets_the_timer_settings_button(page, event):
     """D53: `timer.settings` needs CONTROL_RACE, so a Timer login sees no
@@ -156,6 +170,12 @@ FOCUS_SPY = """() => {
 }"""
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "CDP's Emulation.setFocusEmulationEnabled, which lets window.focus() run "
+        "against the browser's own focus"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the Timer button shows only at the lg width")
 def test_the_timer_button_brings_an_open_timer_to_the_front(login):
     """#50, D147: the dashboard's Timer button opens the browser timer, and
@@ -230,6 +250,12 @@ def test_a_browser_without_web_serial_gets_a_page_that_says_so(login, page_error
     shoot(page, "timer-no-serial")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "Chromium's --host-resolver-rules, which resolves PLAIN_HTTP_HOST to the live "
+        "server; WebKit's insecure-context path stays with #299's iPhone check"
+    )
+)
 def test_plain_http_away_from_localhost_links_to_https(login, live_server, page_errors):
     page = login("RaceCoordinator")
     skip_timer_files(page, page_errors)
@@ -353,7 +379,11 @@ def test_status_parity_details_settings_and_start_race(login, event):
     timer_message(page, "HEARTBEAT&remote-start=YES")
     expect(status).to_contain_text("CONNECTED", timeout=5000)
     expect(status).to_contain_text("Test Timer")
-    expect(status.locator('[data-detail="agent"]')).to_contain_text("Chrome")
+    # The agent the timer's messages came with: the browser's own (#553).
+    agent = {"chromium": "Chrome", "webkit": "Safari"}[
+        page.context.browser.browser_type.name
+    ]
+    expect(status.locator('[data-detail="agent"]')).to_contain_text(agent)
     expect(status.get_by_role("link", name="Fake Timer")).to_have_count(0)
     expect(page.locator("[data-contact-age]")).to_contain_text("Last contact")
     shoot(page, "timer-status")

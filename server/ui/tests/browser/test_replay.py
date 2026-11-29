@@ -90,6 +90,13 @@ def track_settings(page) -> dict:
 # ----- the setup screen ------------------------------------------------------------
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
+        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
+        " sizes they give"
+    )
+)
 def test_the_camera_resolution_and_frame_rate_survive_a_reload(login, event):
     """Acceptance (D9): chosen on the setup screen, asked for as exact
     constraints, remembered by this browser."""
@@ -120,6 +127,13 @@ def test_the_camera_resolution_and_frame_rate_survive_a_reload(login, event):
     }
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
+        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
+        " sizes they give"
+    )
+)
 def test_a_quick_change_of_camera_and_size_opens_the_last_choice(login, event):
     """A camera still opening at its old size made the next request, for a
     new size, fail as overconstrained (3 runs in 5 before the requests were
@@ -135,6 +149,13 @@ def test_a_quick_change_of_camera_and_size_opens_the_last_choice(login, event):
     assert track_settings(page)["label"] == "fake_device_1"
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
+        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
+        " sizes they give"
+    )
+)
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     page = login("RaceCoordinator")
     page.evaluate(
@@ -171,6 +192,13 @@ def saved_choice(page) -> dict:
     return page.evaluate("JSON.parse(localStorage.getItem('derbynet.replay.camera'))")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
+        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
+        " sizes they give"
+    )
+)
 def test_an_unplugged_camera_stays_remembered(login, event):
     """The page opens another camera meanwhile, and keeps the choice for
     when the camera is back, until the operator chooses again."""
@@ -221,6 +249,12 @@ def test_a_browser_without_media_recorder_is_told(login, event):
     expect(warning).to_contain_text("Mozilla")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "Chromium's --host-resolver-rules, which resolves PLAIN_HTTP_HOST to the live "
+        "server; WebKit's insecure-context path stays with #299's iPhone check"
+    )
+)
 @pytest.mark.parametrize("path", ["/replay/", "/replay/camera/"])
 def test_plain_http_away_from_localhost_links_to_https(
     login, live_server, page_errors, path
@@ -266,6 +300,13 @@ def timer(page, message, **fields):
     return post(page, action="timer-message", message=message, **fields)
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
+        "Playwright's WebKit mock camera gives the replay's offscreen video none "
+        "(readyState 0)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos):
     """Acceptance (D18): with a post-roll of 2 s, a skipback of 4 s and a
@@ -489,6 +530,13 @@ def assert_no_animation_paused_or_restarted(seen, entry, again):
     assert sorted(restarted) == again, restarted
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
+        "Playwright's WebKit mock camera gives the replay's offscreen video none "
+        "(readyState 0)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
@@ -527,6 +575,13 @@ def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, eve
     assert heat_2 - max(again) >= PLACE_WAIT_MS + REPLAY_LINGER_MS, (again, heat_2)
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
+        "Playwright's WebKit mock camera gives the replay's offscreen video none "
+        "(readyState 0)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_now_racing_columns_take_the_next_lineup_at_the_first_poll_after_a_replay(
     login, event
@@ -703,6 +758,13 @@ def test_cancel_stops_the_race_starts_timeout(login, event):
     assert page.evaluate("g_last_clip") is None
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
+        "Playwright's WebKit mock camera gives the replay's offscreen video none "
+        "(readyState 0)"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_delay_right_click_and_resize(login, event, page_errors):
     """The operator's delay holds the playback after the finish; a
@@ -761,6 +823,13 @@ def test_the_fullscreen_switch_does_not_bring_the_setup_back(login, event):
 # ----- the remote camera -----------------------------------------------------------
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
+        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
+        " sizes they give"
+    )
+)
 def test_the_camera_page(login, event):
     page = login("RaceCoordinator")
     page.goto("/replay/camera/")
@@ -777,6 +846,13 @@ def test_the_camera_page(login, event):
     expect(page.locator("#device-picker option:checked")).to_have_text("fake_device_1")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device (--use-fake-device-for-media-stream): Chromium's "
+        "fake camera gives the 20 fps the camera page asks for, and WebKit's mock "
+        "camera keeps 30"
+    )
+)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, event):
     """With `replay_ice_servers` empty, host candidates connect the camera
@@ -811,6 +887,13 @@ def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, 
     close_tab(page, camera)
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "getUserMedia's fake device's frames (--use-fake-device-for-media-stream): "
+        "Playwright's WebKit mock camera gives the replay's offscreen video none "
+        "(readyState 0)"
+    )
+)
 @pytest.mark.parametrize(
     "stored",
     [

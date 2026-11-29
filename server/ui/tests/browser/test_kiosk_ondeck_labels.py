@@ -288,7 +288,11 @@ def test_each_heat_label_shows_whole(page, event):
         shoot(page, f"kiosk-ondeck-labels-{size}")
 
 
-COLUMNS = """() => [...document.querySelectorAll('.k-deck colgroup col')]
+# The widths of the first heat row's cells, master heat and label first.
+# A `<col>` has no box of its own in WebKit, whose getBoundingClientRect()
+# gives it 0 (#553), so the cells under it are measured.
+COLUMNS = """() => [...[...document.querySelectorAll('.k-deck tbody tr')]
+  .find(tr => !tr.querySelector('.k-divider')).children]
   .map(c => c.getBoundingClientRect().width)"""
 
 
@@ -307,6 +311,38 @@ def column_widths(page, master: float, label: float) -> list[float]:
         pass
     # One read: the wait above has either seen both widths or given up.
     return page.evaluate(COLUMNS)
+
+
+def test_the_label_column_keeps_its_width_under_a_divider(page, event):
+    """Outside the master schedule the chart's first row is the round's
+    divider, one cell across every column. The label's column stays 9vw
+    (15vw on a phone, kiosk.css), and the lanes share the rest alike. With
+    a `<col>` for the label alone, WebKit gave it 219 of 390 px on the
+    phone and 750 of 1280 on the desktop (#553)."""
+    rounds = race_setup(event, groups=(("Lions", 6),), lanes=LANES)
+    scheduled(rounds["Lions"])
+    connected(event)
+    open_kiosk(page, event, "kiosks/ondeck.kiosk")
+    expect(page.locator(".k-deck tbody th.k-divider")).to_have_count(1)
+    expect(page.locator(".k-deck tbody th:not(.k-divider)")).to_have_count(6)
+    # one read: the window's width, which the test never changes.
+    width = page.evaluate("innerWidth")
+    # one read: the table fills its box, 100% wide, whatever its columns.
+    table = page.evaluate("document.querySelector('.k-deck table').clientWidth")
+    label = (0.15 if page.size == "phone" else 0.09) * width
+    lane = (table - label) / LANES
+    try:
+        page.wait_for_function(
+            f"""() => {{ const w = ({COLUMNS})();
+              return Math.abs(w[0] - {label}) <= 0.5
+                && w.slice(1).every(x => Math.abs(x - {lane}) <= 0.5); }}""",
+            timeout=5000,
+        )
+    except Error:
+        pass
+    # one read: the wait above has either seen the widths or given up.
+    widths = page.evaluate(COLUMNS)
+    assert widths == pytest.approx([label] + [lane] * LANES, abs=0.5), widths
 
 
 def test_each_master_schedule_label_shows_whole(page, event):
