@@ -317,6 +317,41 @@ def test_delete_removes_the_photo_from_the_pool_and_the_racer(login, event, fold
     assert not (folders / "racers" / "b.jpg").exists()
 
 
+def test_deleting_from_the_crop_sheet_as_it_opens_aborts_no_request(
+    login, event, folders
+):
+    """A photo deleted from the crop sheet while Cropper.js still reads it
+    leaves no request to abort. With Cropper.js's default checkOrientation
+    it read the work render again by XMLHttpRequest for its EXIF
+    orientation, and the delete's swap destroyed the cropper and aborted
+    that read: WebKit failed
+    `test_delete_removes_the_photo_from_the_pool_and_the_racer` with it 2
+    runs in 5 (#553). Here every such read is held until the delete."""
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    jpeg(folders / "racers" / "a.jpg")
+    Racer.objects.filter(pk=racer.pk).update(headshot="a.jpg")
+    page = login("RaceCrew")
+    held = []
+    page.route(
+        "**/photo.php/head/file/work/**",
+        lambda route: (
+            held.append(route)
+            if route.request.resource_type == "xhr"
+            else route.fallback()
+        ),
+    )
+    open_photos(page)
+    card(page, racer).get_by_role(
+        "button", name="Crop the photo of Scouts1 Racer"
+    ).click()
+    expect(sheet(page).locator("[data-crop-image]")).to_have_js_property(
+        "complete", True
+    )
+    sheet(page).get_by_role("button", name="Delete photo…").click()
+    sheet(page).get_by_role("button", name="Delete 1 photo").click()
+    expect(toast(page, "a.jpg deleted.")).to_be_visible()
+
+
 # ----- deep link, sort, search, states ------------------------------------------
 
 
