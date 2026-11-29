@@ -11,6 +11,12 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 case "$*" in ""|--intermission) ;; *) echo "usage: seed [--intermission]" >&2; exit 2;; esac
+# On the host, the django run's seed runs in the dev image on its network,
+# which has the curl and jq a host may lack.
+if [ "$KIND" = django ] && [ -z "${DERBYNET_DEV_TOOLS:-}" ]; then
+  in_image "$0" "$@"
+  exit
+fi
 fail() { echo "seed failed: $*" >&2; exit 1; }
 # `call WHAT CURL-ARGS...` sets REPLY to the answer, or fails naming WHAT.
 call() {

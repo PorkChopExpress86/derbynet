@@ -21,8 +21,12 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
 # An image exists only when STUB_IMAGE_EXISTS is set, a build fails when
-# STUB_BUILD_FAILS is, a network when STUB_NETWORK_FAILS is, and the
-# Postgres `run -d` when STUB_PG_FAILS_TO_START is; the foreground `run`
+# STUB_BUILD_FAILS is, a network when STUB_NETWORK_FAILS is, a volume
+# create when STUB_VOLUME_FAILS is, and the
+# Postgres `run -d` when STUB_PG_FAILS_TO_START is; a `--detach` run
+# (`run -d --init --cidfile FILE`) writes cid123 to FILE, then fails when
+# STUB_DETACH_FAILS is, and fails making nothing, as on a name already
+# taken, when STUB_DETACH_CONFLICT is; the foreground `run`
 # saves its environment in run-env and waits up to STUB_RUN_SLEEP seconds
 # and exits STUB_STATUS, or 137 as soon as an `rm` has run, as `docker rm
 # -f` ends a real run; `exec` (pg_isready) fails its first STUB_PG_FAILS
@@ -34,7 +38,13 @@ case "$1" in
   image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
   build) [ -z "$STUB_BUILD_FAILS" ]; exit ;;
   network) [ "$2" != create ] || [ -z "$STUB_NETWORK_FAILS" ]; exit ;;
+  volume) [ -z "$STUB_VOLUME_FAILS" ]; exit ;;
   run)
+    if [ "$2 $3" = "-d --init" ]; then
+      [ -n "$STUB_DETACH_CONFLICT" ] && exit 125
+      echo cid123 > "$5"
+      [ -z "$STUB_DETACH_FAILS" ]; exit
+    fi
     if [ "$2" = -d ]; then [ -z "$STUB_PG_FAILS_TO_START" ]; exit; fi
     env > "$(dirname "$0")/run-env"
     for _ in $(seq $((${STUB_RUN_SLEEP:-0} * 10))); do
@@ -837,3 +847,239 @@ def test_it_says_when_a_timeout_is_a_grandparent_of_it(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "DEV_HOST_TIMEOUT=1" in options(the_run(calls_of(tmp_path)), "-e")
+
+
+def detached(calls):
+    """The `--detach` run."""
+    (run,) = [c for c in calls if c[:3] == ["run", "-d", "--init"]]
+    return run
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_network_joins_the_caller_s_network_and_leaves_it(tmp_path, status):
+    """The verify skill's seed and driver reach its server by name (#552)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--network",
+        "v-net",
+        "--pg",
+        "true",
+        cwd=clone,
+        env={"STUB_STATUS": str(status)},
+    )
+
+    assert result.returncode == status, result.stderr
+    (pg,) = [c for c in calls if c[:2] == ["run", "-d"]]
+    assert options(the_run(calls), "--network") == ["v-net"]
+    assert options(pg, "--network") == ["v-net"]
+    assert not any(c[0] == "network" for c in calls if isinstance(c, list))
+    name = options(the_run(calls), "--name")[0]
+    assert ["rm", "-f", "-v", name, options(pg, "--name")[0]] in calls
+
+
+def test_network_survives_a_signal(tmp_path):
+    clone, _ = checkout(tmp_path)
+    proc = subprocess.Popen(
+        [
+            "bash",
+            str(clone / "server" / "tools" / "dev.sh"),
+            "--network",
+            "v-net",
+            "sleep",
+            "30",
+        ],
+        cwd=clone,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment(tmp_path, {"STUB_RUN_SLEEP": "30"}),
+    )
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.send_signal(signal.SIGTERM)
+
+    assert proc.wait(timeout=30) == 143
+    calls = calls_of(tmp_path)
+    assert any(c[0] == "rm" for c in calls if isinstance(c, list))
+    assert not any(c[0] == "network" for c in calls if isinstance(c, list))
+
+
+def test_detach_starts_a_named_container_that_outlives_the_wrapper(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--network",
+        "v-net",
+        "--detach",
+        "v-server",
+        "-p",
+        "127.0.0.1::8000",
+        "serve",
+        "now",
+        cwd=clone,
+    )
+
+    assert result.returncode == 0, result.stderr
+    run = detached(calls)
+    assert "--rm" not in run
+    assert options(run, "--name") == ["v-server"]
+    assert options(run, "--network") == ["v-net"]
+    assert options(run, "-p") == ["127.0.0.1::8000"]
+    assert run[-2:] == ["serve", "now"]
+    assert sorted(options(run, "-v")) == sorted(
+        [f"{clone}:{clone}", "r1-dev-venv:/venv", "r1-dev-cache:/home/dev/.cache"]
+    )
+    assert f"DEV_UID={os.getuid()}" in options(run, "-e")
+    assert not any(
+        "v-server" in c for c in calls if isinstance(c, list) and c[0] == "rm"
+    )
+    assert [c for c in calls if c[:2] == ["run", "--rm"]] == []
+
+
+def test_a_detached_container_docker_cannot_start_is_removed_by_its_id(tmp_path):
+    """As when its -p names a port already taken: docker made it, then
+    failed to start it."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--network",
+        "v-net",
+        "--detach",
+        "v-server",
+        "-p",
+        "127.0.0.1:8090:8000",
+        "serve",
+        cwd=clone,
+        env={"STUB_DETACH_FAILS": "1"},
+    )
+
+    assert result.returncode == 2
+    assert "docker could not start v-server" in result.stderr
+    (rm,) = [c for c in calls if isinstance(c, list) and c[0] == "rm"]
+    assert "cid123" in rm and "v-server" not in rm
+    cidfile = options(detached(calls), "--cidfile")[0]
+    assert not os.path.exists(cidfile)
+
+
+def test_a_container_already_named_name_is_left_alone(tmp_path):
+    """docker refuses a second container of the same name and makes none,
+    so there is nothing of this call's to remove (PR #562 review, M1)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--network",
+        "v-net",
+        "--detach",
+        "v-server",
+        "serve",
+        cwd=clone,
+        env={"STUB_DETACH_CONFLICT": "1"},
+    )
+
+    assert result.returncode == 2
+    assert not any(
+        "v-server" in c or "cid123" in c
+        for c in calls
+        if isinstance(c, list) and c[0] == "rm"
+    )
+
+
+def test_label_marks_every_object_the_run_makes(tmp_path):
+    """So a caller removes its own objects by label (PR #562 review, H1)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path,
+        "--label",
+        "k=v1",
+        "--pg",
+        "true",
+        cwd=clone,
+    )
+
+    assert result.returncode == 0, result.stderr
+    (pg,) = [c for c in calls if c[:2] == ["run", "-d"]]
+    assert options(the_run(calls), "--label") == ["k=v1"]
+    assert options(pg, "--label") == ["k=v1"]
+    (create,) = [c for c in calls if c[:2] == ["network", "create"]]
+    assert options(create, "--label") == ["k=v1"]
+    volumes = [c for c in calls if c[:2] == ["volume", "create"]]
+    assert volumes == [
+        ["volume", "create", "--label", "k=v1", name]
+        for name in ("r1-dev-venv", "r1-dev-cache")
+    ]
+
+    detached_result, calls = dev(
+        tmp_path,
+        "--network",
+        "n",
+        "--label",
+        "k=v2",
+        "--detach",
+        "s",
+        "x",
+        cwd=clone,
+    )
+    assert detached_result.returncode == 0, detached_result.stderr
+    assert options(detached(calls), "--label") == ["k=v2"]
+
+
+def test_no_label_creates_no_volume(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "true", cwd=clone)
+
+    assert [c for c in calls if c[:2] == ["volume", "create"]] == []
+    assert "--label" not in the_run(calls)
+
+
+@pytest.mark.parametrize("value", ["", "=v", "nokey"])
+def test_a_label_with_no_key_or_value_is_refused(tmp_path, value):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--label", value, "true", cwd=clone)
+
+    assert result.returncode == 2
+    assert "--label takes KEY=VALUE" in result.stderr
+    assert calls == []
+
+
+def test_p_publishes_a_port_of_the_foreground_run_too(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "-p", "127.0.0.1::8000", "true", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    assert options(the_run(calls), "-p") == ["127.0.0.1::8000"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--detach", "v-server"], ["--network", "v-net", "--pg", "--detach", "v-server"]],
+    ids=["no-network", "pg"],
+)
+def test_detach_needs_network_and_takes_no_pg(tmp_path, args):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, *args, "true", cwd=clone)
+
+    assert result.returncode == 2
+    assert "--detach needs --network and takes no --pg" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("option", ["--network", "--detach", "-p"])
+@pytest.mark.parametrize("rest", [[], ["--pg", "true"]], ids=["missing", "option"])
+def test_an_option_with_no_value_is_refused(tmp_path, option, rest):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, option, *rest, cwd=clone)
+
+    assert result.returncode == 2
+    assert f"{option} takes a value" in result.stderr
+    assert calls == []
+
+
+def test_a_volume_it_cannot_create_stops_before_the_run(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "--label", "k=v", "true", cwd=clone, env={"STUB_VOLUME_FAILS": "1"}
+    )
+
+    assert result.returncode == 2
+    assert "cannot create the volume r1-dev-venv" in result.stderr
+    assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))

@@ -1,60 +1,74 @@
 # Sourced by the verify helpers.  One verification instance per RUN.
 # VERIFY_SERVER picks the server: php (default, a Docker image built from this
-# checkout) or django (server/ run with this checkout's venv, no Docker).
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+# checkout) or django (server/ in a container of the dev image, #552).
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)"
+BIN="$REPO/.claude/skills/verify/bin"
 RUN="${VERIFY_RUN:-v1}"
 PORT="${VERIFY_PORT:-8090}"
 KIND="${VERIFY_SERVER:-php}"
 case "$KIND" in php|django) ;; *) echo "VERIFY_SERVER must be php or django" >&2; exit 2;; esac
+# The run's name names its containers, and Django refuses a Host header with
+# a `_` in it, as the server's name on the run's network is.
+[[ $RUN =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+  || { echo "VERIFY_RUN takes lower-case letters, digits and -, not '$RUN'" >&2; exit 2; }
+if [ "$PORT" = 0 ] && [ "$KIND" = php ]; then
+  echo "VERIFY_PORT=0 applies to VERIFY_SERVER=django" >&2; exit 2
+fi
 export DERBYNET_TEST_PREFIX="verify-$RUN"
 export DERBYNET_TEST_PORT="$PORT"
-BASE="http://127.0.0.1:$PORT"
 SERVER="$DERBYNET_TEST_PREFIX-server"
+# The django server's network; its seed and driver join it (dev.sh --network).
+NETWORK="$DERBYNET_TEST_PREFIX-net"
+# Every container, network and volume of a django run carries it, and
+# cleanup removes by it: a name prefix also matches run `v1-2`'s objects
+# when this run is `v1` (PR #562 review, H1).
+LABEL="derbynet.verify.run=$RUN"
 EVIDENCE="$REPO/.claude/verify-evidence/$RUN"
 JAR="$EVIDENCE/cookies.txt"
 # The django server's database, settings and pid; cleanup removes them.
 DJANGO_STATE="$REPO/server/var/verify-$RUN"
 PIDFILE="$DJANGO_STATE/runserver.pid"
-# The https origin bin/phone serves this run at; start_django trusts it.
+# bin/restart writes it before it stops runserver, and bin/serve starts
+# runserver again only then.
+RESTART_FILE="$DJANGO_STATE/restart"
+# The https origin bin/phone serves this run at; bin/serve trusts it.
 ORIGIN_FILE="$DJANGO_STATE/phone-origin"
 # Written once bin/phone has started tailscale serve; cleanup stops it then.
 SERVE_FILE="$DJANGO_STATE/phone-serve"
 # tailscale serve needs root: VERIFY_SUDO names the command that grants it.
 SUDO="${VERIFY_SUDO:-sudo}"
+# How long launch and restart wait for the django server to answer: a first
+# launch syncs the run's venv from an empty cache.
+WAIT="${VERIFY_WAIT:-300}"
 mkdir -p "$EVIDENCE"
 
-# Waits up to 10 s for this run's port to be free, as after a kill of its
-# server: launch refuses a port taken, and #537's launch after a cleanup
-# found it taken twice (#537 retro).
-port_free() {
-  for _ in $(seq 20); do
-    grep -q ":$PORT\b" <<<"$(ss -ltn)" || return 0
-    sleep 0.5
-  done
-  echo "port $PORT is still taken 10 s after its server was stopped" >&2
-  return 1
+# Sets PORT and BASE on the host.  VERIFY_PORT=0 lets Docker pick the port,
+# which `docker port` then names; before launch has started the server there
+# is none to name.
+find_port() {
+  if [ "${VERIFY_PORT:-8090}" = 0 ]; then
+    PORT=$(docker port "$SERVER" 8000/tcp 2>/dev/null | sed -n 's/^127\.0\.0\.1://p') || true
+  fi
+  BASE="http://127.0.0.1:$PORT"
 }
 
-# Starts runserver on this run's database, migrated, and waits for doctor.
-# DEBUG is off, as on race day, so templates are cached and --noreload keeps
-# the code it started with: bin/restart picks up an edit.  runserver serves no
-# static files without --insecure.  The python process itself is the pid, so
-# cleanup stops the server and not a wrapper.
-start_django() {
-  export DERBYNET_DATA_DIR="$DJANGO_STATE/data" DERBYNET_CONFIG_DIR="$DJANGO_STATE/config"
-  # Django refuses a form a phone posts from an origin it does not trust.
-  if [ -f "$ORIGIN_FILE" ]; then
-    export DERBYNET_CSRF_TRUSTED_ORIGINS="$(cat "$ORIGIN_FILE")"
-  fi
-  cd "$REPO/server"
-  .venv/bin/python manage.py migrate -v 0 >> "$EVIDENCE/launch.log" 2>&1 \
-    || { tail -20 "$EVIDENCE/launch.log" >&2; exit 1; }
-  nohup .venv/bin/python manage.py runserver "127.0.0.1:$PORT" --noreload --insecure \
-    >> "$EVIDENCE/server.log" 2>&1 &
-  echo $! > "$PIDFILE"
-  for _ in $(seq 30); do
-    curl -s -o /dev/null "$BASE/login.php" && break
-    sleep 1
-  done
-  "$REPO/.claude/skills/verify/bin/doctor"
+if [ "$KIND" = django ] && [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
+  # In the dev image, on the run's network, the server is reached by name.
+  BASE="http://$SERVER:8000"
+else
+  find_port
+fi
+
+# `in_image [DEV.SH OPTION]... COMMAND...` runs COMMAND in the dev image on
+# the run's network, with this run's variables.
+in_image() {
+  (cd "$REPO" && "$REPO/server/tools/dev.sh" --network "$NETWORK" --label "$LABEL" \
+    -e "VERIFY_RUN=$RUN" -e "VERIFY_SERVER=$KIND" "$@")
+}
+
+# `answers PATH` prints the code and redirect the django server answers PATH
+# with, asked inside its container.
+answers() {
+  docker exec "$SERVER" curl -s -o /dev/null -w '%{http_code} %{redirect_url}' \
+    "http://127.0.0.1:8000/$1"
 }

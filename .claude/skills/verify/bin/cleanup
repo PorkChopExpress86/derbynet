@@ -1,32 +1,44 @@
 #!/bin/bash
-# Removes this run's container, volume, and images, or its django server and
-# database.  Keeps the evidence in
-# .claude/verify-evidence/$VERIFY_RUN.
+# Removes this run's containers, network, volumes and images, and its
+# django database.  Keeps the evidence in .claude/verify-evidence/$VERIFY_RUN.
 set -uo pipefail
 source "$(dirname "$0")/env.sh"
 if [ "$KIND" = django ]; then
-  # What the next cleanup needs to try again; launch refuses while it is left.
-  keep=()
-  if pid=$(cat "$PIDFILE" 2>/dev/null) && kill "$pid" 2>/dev/null && ! port_free; then
-    keep+=(! -name runserver.pid)
-    echo "FAIL pid $pid may still hold the port; kill -9 $pid, then run bin/cleanup again" >&2
-  fi
+  failed=0
   rm -f "$JAR"
   if [ -f "$SERVE_FILE" ]; then
     off=("$SUDO" "$(command -v tailscale)" serve --https=443 off)
     if "${off[@]}"; then
       echo "stopped tailscale serve for $(cat "$SERVE_FILE")"
+      rm -f "$SERVE_FILE"
     else
-      keep+=(! -name phone-serve)
+      failed=1
       echo "FAIL tailscale serve is still on; run bin/cleanup again, or: ${off[*]}" >&2
     fi
   fi
-  if [ ${#keep[@]} -gt 0 ]; then
-    find "$DJANGO_STATE" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +
+  # The server, and a seed's or driver's dev.sh run that a SIGKILL left:
+  # every object of the run carries its label.
+  mine=(--filter "label=$LABEL")
+  containers=$(docker ps -aq "${mine[@]}")
+  [ -z "$containers" ] || docker rm -f -v $containers >/dev/null
+  docker network rm "$NETWORK" >/dev/null 2>&1
+  volumes=$(docker volume ls -q "${mine[@]}")
+  [ -z "$volumes" ] || docker volume rm $volumes >/dev/null
+  # By tag, which leaves the layers it shares with another prefix's image.
+  images=$(docker images --format '{{.Repository}}:{{.Tag}}' "$DERBYNET_TEST_PREFIX-dev")
+  [ -z "$images" ] || docker rmi $images >/dev/null
+  left=$(docker ps -aq "${mine[@]}"; docker volume ls -q "${mine[@]}"; docker network ls -q "${mine[@]}")
+  if [ -n "$left" ]; then
+    failed=1
+    echo "FAIL left by $DERBYNET_TEST_PREFIX: $(echo $left); run bin/cleanup again" >&2
+  fi
+  # The next cleanup needs the serve record; launch refuses while it is left.
+  if [ $failed = 1 ]; then
+    find "$DJANGO_STATE" -mindepth 1 -maxdepth 1 ! -name phone-serve -exec rm -rf {} + 2>/dev/null
     exit 1
   fi
   rm -rf "$DJANGO_STATE"
-  echo "cleaned $DJANGO_STATE; evidence kept in $EVIDENCE"
+  echo "cleaned $DERBYNET_TEST_PREFIX and $DJANGO_STATE; evidence kept in $EVIDENCE"
   exit 0
 fi
 "$REPO/testing/docker/run-suite.sh" clean >/dev/null 2>&1

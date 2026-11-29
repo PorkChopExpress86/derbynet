@@ -29,4 +29,4 @@ Preconditions:
 ## Gotchas
 
 - `seed --intermission` makes the final's step wait through the Django playlist page's `Wait for operator` switch (`/playlist/step/<id>/waits/`), since the legacy API never makes a step wait (D12). It skips that post on PHP.
-- The seed's timer messages come from curl, so the timer shows `NOT CONNECTED` a few seconds later. The timer test still runs; post `action=timer-message&message=HEARTBEAT` with the seed's `timer-cookies.txt` jar to connect it again.
+- The seed's timer messages come from curl, so the timer shows `NOT CONNECTED` a few seconds later. The timer test still runs; post `action=timer-message&message=HEARTBEAT` with the seed's `timer-cookies.txt` jar to connect it again, from the dev image on the run's network as in [race-round.md](race-round.md#the-timer-under-verify_serverdjango).

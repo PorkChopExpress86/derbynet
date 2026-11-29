@@ -1,13 +1,26 @@
 #!/bin/bash
-# Restarts this run's django server on the same database and port, so it
-# serves the Python and templates as they are now.  The seed and every change
-# made through the browser stay.  PHP needs no restart: its image is rebuilt
-# only by launch, and website/ is frozen.
+# Restarts this run's django server on the same database, in the same
+# container and on the same port, so it serves the Python and templates as
+# they are now.  The seed and every change made through the browser stay.
+# bin/serve starts runserver again once it sees RESTART_FILE.  PHP needs no
+# restart: its image is rebuilt only by launch, and website/ is frozen.
 set -euo pipefail
-source "$(dirname "$0")/env.sh"
+BIN="$(cd "$(dirname "$0")" && pwd)"
+source "$BIN/env.sh"
 [ "$KIND" = django ] || { echo "restart applies to VERIFY_SERVER=django" >&2; exit 2; }
 pid=$(cat "$PIDFILE" 2>/dev/null) || { echo "no $PIDFILE; run bin/launch" >&2; exit 1; }
-kill "$pid" 2>/dev/null || true
-port_free
-start_django
+touch "$RESTART_FILE"
+docker exec "$SERVER" kill "$pid" || {
+  rm -f "$RESTART_FILE"
+  echo "cannot stop runserver $pid in $SERVER; see $EVIDENCE/server.log" >&2
+  exit 1
+}
+# A new runserver that does not import ends bin/serve and the container.
+for _ in $(seq "$WAIT"); do
+  [ "$(cat "$PIDFILE")" != "$pid" ] && answers login.php > /dev/null && break
+  [ "$(docker inspect -f '{{.State.Running}}' "$SERVER" 2>/dev/null)" = true ] || break
+  sleep 1
+done
+"$BIN/doctor" || { tail -20 "$EVIDENCE/server.log" >&2; exit 1; }
+[ "$(cat "$PIDFILE")" != "$pid" ] || { echo "runserver $pid did not restart in $WAIT s" >&2; exit 1; }
 echo ready "$BASE"

@@ -1,0 +1,34 @@
+#!/bin/bash
+# Runs in the django server's container, which bin/launch starts through
+# server/tools/dev.sh --detach: syncs the run's venv, then migrates and runs
+# runserver on port 8000 of every address of the container, so the run's
+# network reaches it by name and the host by its published port.  DEBUG is
+# off, as on race day, so --insecure serves the static files, and
+# --noreload keeps the code it started with.  Its log is the evidence
+# folder's server.log.
+#
+# bin/restart writes RESTART_FILE, then stops runserver, and the loop starts
+# it again on the same database in the same container, whose published port
+# stays (a `docker restart` gives a Docker-picked port a new number).  A
+# runserver that stops with no such request, a crash or an edit that does
+# not import, ends this script and the container, so each pass of the loop
+# is one request of bin/restart's.
+set -uo pipefail
+source "$(dirname "$0")/env.sh"
+exec >> "$EVIDENCE/server.log" 2>&1
+export DERBYNET_DATA_DIR="$DJANGO_STATE/data" DERBYNET_CONFIG_DIR="$DJANGO_STATE/config"
+cd "$REPO/server"
+uv sync --locked -q || exit 1
+while :; do
+  rm -f "$RESTART_FILE"
+  # Django refuses a form a phone posts from an origin it does not trust.
+  if [ -f "$ORIGIN_FILE" ]; then
+    export DERBYNET_CSRF_TRUSTED_ORIGINS="$(cat "$ORIGIN_FILE")"
+  fi
+  python manage.py migrate -v 0 || exit 1
+  python manage.py runserver 0.0.0.0:8000 --noreload --insecure &
+  echo $! > "$PIDFILE"
+  status=0
+  wait $! || status=$?
+  [ -f "$RESTART_FILE" ] || { echo "serve: runserver exited $status"; exit "$status"; }
+done
