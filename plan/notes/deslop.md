@@ -4,7 +4,7 @@ D148 cleans the Django app code under `server/` one module per PR, with no chang
 
 ## The commands
 
-The commands are here, not in a script under `server/tools/`: `plan/bin/affected-tests` prints an `operand_mutants.py` line and a `mutate.py --listed` line for a new tool that holds a condition, and its mutants need a test, which D148 leaves out. Each tool runs through `uv run --with`, so `uv.lock` and `pyproject.toml` stay as they are and no suite's inputs change.
+The commands are here, not in a script under `server/tools/`: `plan/bin/affected-tests` prints an `operand_mutants.py` line and a `mutate.py --listed` line for a new tool that holds a condition, and its mutants need a test, which D148 leaves out. Each tool comes from uv's `--with` option, so `uv.lock` and `pyproject.toml` stay as they are and no suite's inputs change.
 
 App code is each tracked Python module under `server/` outside `tests/` and `migrations/` folders, `server/tools/`, the conftest files and `racing/engine/scheduling/generator_tables.py`. Run from `server/`, one at a time; each coverage run is a full run, about 10 min on SQLite, 10 min on Postgres and 3 min for the browser suite on 16 cores:
 
