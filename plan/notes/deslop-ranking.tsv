@@ -1,28 +1,28 @@
 rank	module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 1	racing/services/purge.py	128	91	3	1	1	MODES	0		0		
 2	ui/history/state.py	123	37	0	4	1	NOT_ENOUGH	0		0		
-3	ui/checkin/views.py	948	459	24	1	0		2		0		
-4	racing/services/playlist.py	947	452	8	2	0		2		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
-5	ui/photos/views.py	464	216	3	0	0		2		0		
-6	racing/models.py	400	173	0	47	0		2		0		
-7	racing/services/rounds.py	453	183	0	0	0		2		0		
-8	ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-9	ui/static/ui/camera-signaling.js	170	0	0	0	0		2		0		
-10	roster/services/preferences.py	564	327	50	12	0		0	dump (59)	0		
-11	awards/editing.py	573	330	15	0	0		0	import_award (42)	0		
-12	transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
-13	legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
-14	legacy_api/handlers/race_control.py	465	203	11	10	0		1		0		
-15	transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0		
-16	racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
-17	awards/presentation.py	273	114	5	4	0		1		0		
-18	racing/services/schedule.py	234	95	5	0	0		1		0		
-19	core/models.py	286	135	4	22	0		1		0		
-20	racing/services/heats.py	518	255	4	13	0		0		1	set_racing (1 caller, 14 in tests)	cancel_running_round (server/racing/services/tests/test_heats.py)
-21	ui/dashboard/presenter.py	474	232	4	9	0		0	present (54)	0		
-22	awards/models.py	146	35	2	4	0		1		0		
-23	ui/playlist/state.py	317	128	2	8	0		1		0		
-24	racing/services/reschedule.py	567	197	1	0	0		1		0		
+3	ui/photos/views.py	464	216	3	0	0		2		0		
+4	racing/models.py	400	173	0	47	0		2		0		
+5	ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
+6	ui/static/ui/camera-signaling.js	170	0	0	0	0		2		0		
+7	roster/services/preferences.py	564	327	50	12	0		0	dump (59)	0		
+8	ui/checkin/views.py	948	459	24	1	0		1		0		
+9	awards/editing.py	573	330	15	0	0		0	import_award (42)	0		
+10	transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
+11	legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
+12	legacy_api/handlers/race_control.py	465	203	11	10	0		1		0		
+13	racing/services/playlist.py	947	452	8	2	0		1		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
+14	transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0		
+15	racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
+16	awards/presentation.py	273	114	5	4	0		1		0		
+17	racing/services/schedule.py	234	95	5	0	0		1		0		
+18	core/models.py	286	135	4	22	0		1		0		
+19	racing/services/heats.py	518	255	4	13	0		0		1	set_racing (1 caller, 12 in tests)	cancel_running_round (server/racing/services/tests/test_heats.py)
+20	ui/dashboard/presenter.py	474	232	4	9	0		0	present (54)	0		
+21	awards/models.py	146	35	2	4	0		1		0		
+22	ui/playlist/state.py	317	128	2	8	0		1		0		
+23	racing/services/reschedule.py	567	197	1	0	0		1		0		
+24	racing/services/rounds.py	453	183	0	0	0		1		0		
 25	racing/services/standings.py	296	84	0	0	0		1		0		
 26	roster/services/structure.py	188	58	0	0	0		1		0		
 27	ui/templates/ui/awards/list.html	31	0	0	0	0		1		0		
@@ -32,11 +32,11 @@ rank	module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	
 31	transfer/legacy/tables.py	774	326	27	0	0		0		0		
 32	racing/services/polls.py	961	422	19	0	0		0		0		
 33	ui/dashboard/views.py	859	471	17	0	0		0		0		
-34	ui/timer_build.py	257	110	16	1	0		0		0		JAVA_SRC (server/ui/tests/test_timer_pages.py)
-35	ui/css_build.py	172	101	15	0	0		0		0		
-36	racing/services/timer.py	977	485	12	1	0		0		0		
-37	transfer/legacy/source.py	210	106	11	1	0		0		0		
-38	transfer/legacy/values.py	122	69	11	0	0		0		0		
+34	ui/css_build.py	172	101	15	0	0		0		0		
+35	racing/services/timer.py	977	485	12	1	0		0		0		
+36	transfer/legacy/source.py	210	106	11	1	0		0		0		
+37	transfer/legacy/values.py	122	69	11	0	0		0		0		
+38	ui/timer_build.py	257	110	11	1	0		0		0		JAVA_SRC (server/ui/tests/test_timer_pages.py)
 39	core/setup_event.py	169	96	10	0	0		0		0		
 40	ui/docs/build.py	243	126	10	2	0		0		0		
 41	transfer/legacy/folders.py	443	214	9	0	0		0		0		
@@ -148,11 +148,11 @@ rank	module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	
 147	core/services.py	242	96	0	0	0		0		0		
 148	core/static/core/health.css	3	0	0	0	0		0		0		
 149	core/templates/core/health.html	12	0	0	0	0		0		0		
-150	core/views.py	5	3	0	0	0		0		0		
+150	core/views.py	20	10	0	0	0		0		0		
 151	derbynet/__init__.py	0	0	0	0	0		0		0		
 152	derbynet/nginx_size.py	13	6	0	0	0		0		0		
 153	derbynet/proxied_wsgi.py	21	7	0	0	0		0		0		
-154	derbynet/urls.py	34	8	0	0	0		0		0		
+154	derbynet/urls.py	35	8	0	0	0		0		0		
 155	derbynet/wsgi.py	7	4	0	0	0		0		0		
 156	docker/ci/phone_check.py	88	0	0	0	0		0		0		
 157	kiosks/__init__.py	0	0	0	0	0		0		0		
