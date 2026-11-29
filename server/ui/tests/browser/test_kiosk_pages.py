@@ -167,11 +167,21 @@ def test_standings_change_key_at_the_nudge(page, event, day):
     shoot(page, "kiosk-standings")
 
 
-def test_the_award_kiosk_shows_the_current_award_at_the_nudge(page, event, day):
+def test_the_award_kiosk_shows_the_current_award_at_the_nudge(
+    page, page_errors, event, day
+):
     from awards.editing import set_winner
     from awards.models import Award
     from core.models import RaceState
 
+    if page.context.browser.browser_type.name == "webkit":
+        # WebKit's media loader cancels its own range requests as it reads
+        # the confetti video (`bytes=977473-`), where Chromium reports none
+        # (#553). Any other cancel is still a page error
+        # (`test_a_range_request_the_page_aborts_is_a_page_error`).
+        page_errors.allow(
+            r"^request failed: \S+/static/ui/kiosk/confetti\.webm net::ERR_ABORTED$"
+        )
     open_kiosk(page, event, "kiosks/award-presentations.kiosk")
     award = Award.objects.create(
         event=event, name="Best Paint", award_type_id=1, group=day["Lions"].group

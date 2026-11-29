@@ -1644,6 +1644,29 @@ def test_webkit_names_a_page_abort_cancelled(page, page_errors, event):
     page_errors.errors.clear()
 
 
+def test_a_range_request_the_page_aborts_is_a_page_error(page, page_errors, event):
+    """A request with a Range header that the page aborts is a page error in
+    both engines: only the award kiosk allows WebKit's cancels of its
+    confetti video's range requests
+    (`test_kiosk_pages.py::test_the_award_kiosk_shows_the_current_award_at_the_nudge`,
+    #553)."""
+    page.route("**/held-request", lambda route: None)
+    page.goto("/login/")
+    with page.expect_event("requestfailed"):
+        page.evaluate(
+            """() => { const stop = new AbortController();
+              fetch('/held-request', {signal: stop.signal,
+                headers: {Range: 'bytes=0-'}}).catch(() => {});
+              setTimeout(() => stop.abort(), 100); }"""
+        )
+    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
+    # The page's next request, no navigation, tells WebKit's failure apart.
+    page.evaluate("() => { fetch('/login/').catch(() => {}); }")
+    wait_until(page, lambda: page_errors.errors, "the page error")
+    assert page_errors.errors == [f"request failed: {url} net::ERR_ABORTED"]
+    page_errors.errors.clear()
+
+
 def test_webkit_fails_what_a_navigation_leaves(page, page_errors, event):
     """A fetch and an htmx request out when their document is left:
     Chromium reports no end for them, and WebKit fails each with "Load

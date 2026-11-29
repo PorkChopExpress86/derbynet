@@ -1058,12 +1058,6 @@ def page(browser, live_server, size, page_errors):
             and getattr(page, "barrier_sent", False)
         ):
             return
-        if request.failure == WEBKIT_CANCELLED and "range" in request.headers:
-            # WebKit's media loader cancels its own range requests as it
-            # reads a video, where Chromium reports none: the award kiosk's
-            # confetti, `bytes=977473-` (test_kiosk_pages.py::
-            # test_the_award_kiosk_shows_the_current_award_at_the_nudge, #553).
-            return
         if request.failure == WEBKIT_CANCELLED:
             error = f"request failed: {request.url} {failure(request)}"
             in_flight.cancelled(request, lambda: page_errors.add(error))
