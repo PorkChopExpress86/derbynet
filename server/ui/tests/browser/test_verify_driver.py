@@ -137,7 +137,8 @@ def test_kiosk_runs_once_in_a_window_that_fills_the_screen(
         "    shot('kiosk')\n"
         "    print('seen', page.evaluate('JSON.stringify([innerWidth, innerHeight,"
         ' screen.width, screen.height, matchMedia("(display-mode: fullscreen)")'
-        ".matches])'))\n",
+        ".matches])'))\n"
+        "    print('last words', end='')\n",
         "--kiosk",
     )
 
@@ -148,6 +149,9 @@ def test_kiosk_runs_once_in_a_window_that_fills_the_screen(
         json.loads(line.split(" ", 1)[1]) for line in log if line.startswith("seen ")
     ]
     assert seen == [[1920, 1080, 1920, 1080, True]]
+    # A last print with no newline is logged too, and nothing else is.
+    assert log[-2] == "last words"
+    assert "" not in log
     assert [line for line in log if line.endswith(": 1920x1080")] == [
         "kiosk: 1920x1080"
     ]
