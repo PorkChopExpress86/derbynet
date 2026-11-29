@@ -81,11 +81,7 @@ def main(argv=None):
         try:
             module = load(args.script)
             with sync_playwright() as playwright:
-                # The run's server is http:// on a name, which Chromium
-                # treats as insecure, and the camera pages need a secure one.
-                browser = playwright.chromium.launch(
-                    args=[f"--unsafely-treat-insecure-origin-as-secure={args.base}"]
-                )
+                browser = playwright.chromium.launch()
                 for size, options in SIZES.items():
                     context = browser.new_context(**options, base_url=args.base)
                     context.set_default_timeout(TIMEOUT)

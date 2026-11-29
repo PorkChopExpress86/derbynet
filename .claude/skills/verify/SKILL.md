@@ -75,7 +75,7 @@ def drive(page, shot):
 VERIFY_RUN=v1 VERIFY_SERVER=django .claude/skills/verify/bin/drive .claude/verify-evidence/v1/pages.py
 ```
 
-It runs the script in the dev image on the run's network, against `http://verify-v1-server:8000/`, twice: on a touch phone at 390x844 and on a desktop at 1280x800, the browser tests' sizes. Each pass gets a fresh context whose `base_url` is the server. `shot(name)` saves `<name>-phone.png` or `<name>-desktop.png` in the evidence folder, and `drive.log` there starts with the head commit and lists each shot. A console error or a page error fails the run, which prints what it caught after a crash too, and exits 1. Chromium treats the server's origin as secure, so the camera pages work. The steps below are the same for the MCP tools, which reach the server at `http://127.0.0.1:$VERIFY_PORT/`.
+It runs the script in the dev image on the run's network, against `http://verify-v1-server:8000/`, twice: on a touch phone at 390x844 and on a desktop at 1280x800, the browser tests' sizes. Each pass gets a fresh context whose `base_url` is the server. `shot(name)` saves `<name>-phone.png` or `<name>-desktop.png` in the evidence folder, and `drive.log` there starts with the head commit and lists each shot. A console error or a page error fails the run, which prints what it caught after a crash too, and exits 1. The steps below are the same for the MCP tools, which reach the server at `http://127.0.0.1:$VERIFY_PORT/`.
 
 1. Log in through the UI. On PHP: open `/login.php`, click the role button (`RaceCoordinator`), type the password in the textbox, press Enter; the page moves to `/index.php`. On Django, do what `log_in()` in `server/ui/tests/browser/conftest.py` does: open `/login/?all` (it lists every role, not only the interactive ones), click `button[data-role="RaceCoordinator"]`, fill the field labelled `Password`, press Enter, and wait for the URL to end in `/`.
 2. Open the feature's page and use `browser_snapshot` refs for clicks. Stable handles are listed per feature in `features/`.
@@ -101,7 +101,7 @@ Exercise the real user path; the API is for seeding and for the second view only
 VERIFY_RUN=v1 VERIFY_PORT=8090 .claude/skills/verify/bin/cleanup
 ```
 
-Removes the run's containers, network, volumes and images, and its Django database, and keeps `.claude/verify-evidence/v1/`. For Django it then checks that `docker ps -a`, `docker volume ls` and `docker network ls` list nothing named `verify-v1-`, and fails naming what is left. Close an MCP browser with `browser_close`.
+Removes the run's containers, network, volumes and images, and its Django database, and keeps `.claude/verify-evidence/v1/`. On Django every container, network and volume of the run carries the label `derbynet.verify.run=v1`, and cleanup removes by that label, so run `v1-2`'s objects, whose names also start `verify-v1-`, stay. It then checks that `docker ps -a`, `docker volume ls` and `docker network ls` list nothing with the label, and fails naming what is left. Close an MCP browser with `browser_close`.
 
 ## Changing the helpers
 

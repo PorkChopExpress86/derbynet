@@ -19,6 +19,10 @@ export DERBYNET_TEST_PORT="$PORT"
 SERVER="$DERBYNET_TEST_PREFIX-server"
 # The django server's network; its seed and driver join it (dev.sh --network).
 NETWORK="$DERBYNET_TEST_PREFIX-net"
+# Every container, network and volume of a django run carries it, and
+# cleanup removes by it: a name prefix also matches run `v1-2`'s objects
+# when this run is `v1` (PR #562 review, H1).
+LABEL="derbynet.verify.run=$RUN"
 EVIDENCE="$REPO/.claude/verify-evidence/$RUN"
 JAR="$EVIDENCE/cookies.txt"
 # The django server's database, settings and pid; cleanup removes them.
@@ -38,22 +42,27 @@ SUDO="${VERIFY_SUDO:-sudo}"
 WAIT="${VERIFY_WAIT:-300}"
 mkdir -p "$EVIDENCE"
 
+# Sets PORT and BASE on the host.  VERIFY_PORT=0 lets Docker pick the port,
+# which `docker port` then names; before launch has started the server there
+# is none to name.
+find_port() {
+  if [ "${VERIFY_PORT:-8090}" = 0 ]; then
+    PORT=$(docker port "$SERVER" 8000/tcp 2>/dev/null | sed -n 's/^127\.0\.0\.1://p') || true
+  fi
+  BASE="http://127.0.0.1:$PORT"
+}
+
 if [ "$KIND" = django ] && [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
   # In the dev image, on the run's network, the server is reached by name.
   BASE="http://$SERVER:8000"
 else
-  # VERIFY_PORT=0 lets Docker pick the port, which `docker port` then names.
-  # Before launch has started the server there is none to name.
-  if [ "$PORT" = 0 ]; then
-    PORT=$(docker port "$SERVER" 8000/tcp 2>/dev/null | sed -n 's/^127\.0\.0\.1://p') || true
-  fi
-  BASE="http://127.0.0.1:$PORT"
+  find_port
 fi
 
 # `in_image [DEV.SH OPTION]... COMMAND...` runs COMMAND in the dev image on
 # the run's network, with this run's variables.
 in_image() {
-  (cd "$REPO" && "$REPO/server/tools/dev.sh" --network "$NETWORK" \
+  (cd "$REPO" && "$REPO/server/tools/dev.sh" --network "$NETWORK" --label "$LABEL" \
     -e "VERIFY_RUN=$RUN" -e "VERIFY_SERVER=$KIND" "$@")
 }
 

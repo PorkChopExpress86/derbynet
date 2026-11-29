@@ -10,10 +10,15 @@ source "$BIN/env.sh"
 [ "$KIND" = django ] || { echo "restart applies to VERIFY_SERVER=django" >&2; exit 2; }
 pid=$(cat "$PIDFILE" 2>/dev/null) || { echo "no $PIDFILE; run bin/launch" >&2; exit 1; }
 touch "$RESTART_FILE"
-docker exec "$SERVER" kill "$pid" \
-  || { echo "cannot stop runserver $pid in $SERVER; see $EVIDENCE/server.log" >&2; exit 1; }
+docker exec "$SERVER" kill "$pid" || {
+  rm -f "$RESTART_FILE"
+  echo "cannot stop runserver $pid in $SERVER; see $EVIDENCE/server.log" >&2
+  exit 1
+}
+# A new runserver that does not import ends bin/serve and the container.
 for _ in $(seq "$WAIT"); do
   [ "$(cat "$PIDFILE")" != "$pid" ] && answers login.php > /dev/null && break
+  [ "$(docker inspect -f '{{.State.Running}}' "$SERVER" 2>/dev/null)" = true ] || break
   sleep 1
 done
 "$BIN/doctor" || { tail -20 "$EVIDENCE/server.log" >&2; exit 1; }

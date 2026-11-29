@@ -18,9 +18,11 @@ SKILL = ROOT / ".claude" / "skills" / "verify" / "bin"
 
 # Records each call's arguments, one a line, then a `--` line, and answers
 # from STUB_ variables: `ps -a --format` lists STUB_NAMES; `ps --filter
-# publish=` STUB_PUBLISHER; `ps -aq` and `volume ls -q` list STUB_CONTAINERS
-# and STUB_VOLUMES until an `rm` and a `volume rm`, or always with
-# STUB_STUCK; `inspect` fails with STUB_NO_CONTAINER and prints STUB_STATE
+# publish=` STUB_PUBLISHER; `ps -aq`, `volume ls -q` and `network ls -q`
+# list the names in the file `objects` (lines of KIND NAME LABEL) whose
+# label the `--filter label=` names, and `rm`, `volume rm` and `network rm`
+# delete a name's line, unless STUB_STUCK is set; `inspect` fails with
+# STUB_NO_CONTAINER and prints STUB_STATE
 # or STUB_RUNNING; `port` prints STUB_PORT; `exec ... curl` prints
 # STUB_CODE, or fails with STUB_CURL_FAILS or on its first
 # STUB_CURL_FAILS_FIRST calls; `network create` fails with
@@ -30,27 +32,41 @@ SKILL = ROOT / ".claude" / "skills" / "verify" / "bin"
 DOCKER = r"""#! /bin/bash
 here=$(dirname "$0")
 { printf '%s\n' "$@"; echo --; } >> "$here/calls"
+touch "$here/objects"
+# `listed KIND FILTER`: the names of KIND whose label FILTER names.
+listed() {
+  awk -v k="$1" -v f="$2" '$1 == k && "label=" $3 == f { print $2 }' "$here/objects"
+}
+# `gone KIND NAME...`: deletes each NAME's line of KIND.
+gone() {
+  [ -z "${STUB_STUCK:-}" ] || return 0
+  local kind=$1; shift
+  for name in "$@"; do
+    awk -v k="$kind" -v n="$name" '!($1 == k && $2 == n)' "$here/objects" > "$here/o"
+    mv "$here/o" "$here/objects"
+  done
+}
 case "$1" in
   ps)
     case "$*" in
       *publish=*) echo "${STUB_PUBLISHER:-}" | sed '/^$/d' ;;
-      *-aq*)
-        [ -e "$here/rm" ] && [ -z "${STUB_STUCK:-}" ] ||
-          printf '%s\n' ${STUB_CONTAINERS:-} ;;
+      *-aq*) listed container "$4" ;;
       *) printf '%s\n' ${STUB_NAMES:-} ;;
     esac ;;
   volume)
-    [ "$2" = rm ] && { touch "$here/volume-rm"; exit 0; }
-    [ -e "$here/volume-rm" ] && [ -z "${STUB_STUCK:-}" ] ||
-      printf '%s\n' ${STUB_VOLUMES:-} ;;
+    case "$2" in
+      ls) listed volume "$5" ;;
+      rm) shift 2; gone volume "$@" ;;
+    esac ;;
   network)
-    if [ "$2" = create ] && [ -n "${STUB_NETWORK_FAILS:-}" ]; then
-      echo "no network"; exit 1
-    fi
-    [ "$2" = ls ] && [ -n "${STUB_STUCK:-}" ] && echo stuck-net
-    exit 0 ;;
+    case "$2" in
+      create)
+        if [ -n "${STUB_NETWORK_FAILS:-}" ]; then echo "no network"; exit 1; fi ;;
+      ls) listed network "$5" ;;
+      rm) gone network "$3" ;;
+    esac ;;
   images) printf '%s\n' ${STUB_IMAGES:-} ;;
-  rm) touch "$here/rm" ;;
+  rm) shift 3; gone container "$@" ;;
   inspect)
     [ -z "${STUB_NO_CONTAINER:-}" ] || exit 1
     case "$*" in
@@ -220,12 +236,14 @@ def test_launch_starts_the_server_detached_on_the_run_s_network(repo):
     assert result.returncode == 0, result.stderr
     # It stops waiting once the server answers.
     assert time.monotonic() - began < 10
-    assert ["network", "create", "verify-v1-net"] in calls
+    assert ["network", "create", "--label", V1, "verify-v1-net"] in calls
     serve = str(repo / ".claude" / "skills" / "verify" / "bin" / "serve")
     assert dev_calls(calls) == [
         [
             "--network",
             "verify-v1-net",
+            "--label",
+            "derbynet.verify.run=v1",
             "-e",
             "VERIFY_RUN=v1",
             "-e",
@@ -407,6 +425,8 @@ def test_restart_says_when_it_cannot_stop_runserver(repo):
 
     assert result.returncode == 1
     assert "cannot stop runserver 41 in verify-v1-server" in result.stderr
+    # serve would take a request left behind for the next crash's restart.
+    assert not (state(repo) / "restart").exists()
 
 
 def test_restart_fails_when_no_new_runserver_comes(repo):
@@ -427,33 +447,52 @@ def test_restart_applies_to_django_only(repo):
 # --- cleanup
 
 
+V1 = "derbynet.verify.run=v1"
+# Run v1-2's objects share v1's name prefix, `verify-v1-`.
+OBJECTS = f"""container verify-v1-server {V1}
+container verify-v1-dev-123 {V1}
+volume verify-v1-dev-venv {V1}
+volume verify-v1-dev-cache {V1}
+network verify-v1-net {V1}
+container verify-v1-2-server derbynet.verify.run=v1-2
+volume verify-v1-2-dev-venv derbynet.verify.run=v1-2
+network verify-v1-2-net derbynet.verify.run=v1-2
+"""
+
+
+def objects(repo, text=OBJECTS):
+    (repo.parent / "bin" / "objects").write_text(text)
+
+
 def test_cleanup_removes_every_object_of_the_run_and_its_database(repo):
     pid(repo, 41)
-    result, calls = helper(
-        repo,
-        "cleanup",
-        env={
-            "STUB_CONTAINERS": "c1 c2",
-            "STUB_VOLUMES": "verify-v1-dev-venv",
-            "STUB_IMAGES": "verify-v1-dev:abc",
-        },
-    )
+    objects(repo)
+    result, calls = helper(repo, "cleanup", env={"STUB_IMAGES": "verify-v1-dev:abc"})
 
     assert result.returncode == 0, result.stderr
-    assert ["ps", "-aq", "--filter", "name=^verify-v1-"] in calls
-    assert ["rm", "-f", "-v", "c1", "c2"] in calls
+    assert ["rm", "-f", "-v", "verify-v1-server", "verify-v1-dev-123"] in calls
     assert ["network", "rm", "verify-v1-net"] in calls
-    assert ["volume", "rm", "verify-v1-dev-venv"] in calls
+    assert ["volume", "rm", "verify-v1-dev-venv", "verify-v1-dev-cache"] in calls
     assert ["rmi", "verify-v1-dev:abc"] in calls
     assert not state(repo).exists()
     assert "cleaned verify-v1" in result.stdout
 
 
+def test_cleanup_leaves_another_run_whose_names_share_the_prefix(repo):
+    """Run v1-2's objects are named verify-v1-2-*, which a `^verify-v1-`
+    filter matched (PR #562 review, H1)."""
+    objects(repo)
+    result, _ = helper(repo, "cleanup")
+
+    assert result.returncode == 0, result.stderr
+    left = (repo.parent / "bin" / "objects").read_text().splitlines()
+    assert left == [line for line in OBJECTS.splitlines() if "v1-2" in line]
+
+
 def test_cleanup_fails_naming_what_is_left(repo):
     pid(repo, 41)
-    result, _ = helper(
-        repo, "cleanup", env={"STUB_CONTAINERS": "c1", "STUB_STUCK": "1"}
-    )
+    objects(repo, f"container c1 {V1}\nnetwork stuck-net {V1}\n")
+    result, _ = helper(repo, "cleanup", env={"STUB_STUCK": "1"})
 
     assert result.returncode == 1
     assert (
@@ -502,6 +541,8 @@ def test_seed_on_the_host_runs_in_the_image_on_the_run_s_network(repo):
         [
             "--network",
             "verify-v1-net",
+            "--label",
+            "derbynet.verify.run=v1",
             "-e",
             "VERIFY_RUN=v1",
             "-e",
@@ -566,6 +607,8 @@ def test_drive_on_the_host_runs_in_the_image_naming_the_head(repo, dirty):
         [
             "--network",
             "verify-v1-net",
+            "--label",
+            "derbynet.verify.run=v1",
             "-e",
             "VERIFY_RUN=v1",
             "-e",
@@ -824,3 +867,18 @@ def test_serve_trusts_no_origin_without_a_phone(repo):
     assert result.returncode == 0
     env = (repo.parent / "bin" / "runserver-env.1").read_text()
     assert "DERBYNET_CSRF_TRUSTED_ORIGINS" not in env
+
+
+def test_restart_stops_waiting_once_the_container_stops(repo):
+    """A new runserver that does not import ends serve and the container
+    (PR #562 review, M2)."""
+    pid(repo, 41)
+    began = time.monotonic()
+    result, _ = helper(
+        repo,
+        "restart",
+        env={"VERIFY_WAIT": "30", "STUB_RUNNING": "false", "STUB_CURL_FAILS": "1"},
+    )
+
+    assert result.returncode == 1
+    assert time.monotonic() - began < 15

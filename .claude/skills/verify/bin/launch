@@ -35,7 +35,7 @@ else
   fi
 fi
 mkdir -p "$DJANGO_STATE/data" "$DJANGO_STATE/config"
-docker network create "$NETWORK" > "$EVIDENCE/launch.log" 2>&1 \
+docker network create --label "$LABEL" "$NETWORK" > "$EVIDENCE/launch.log" 2>&1 \
   || { cat "$EVIDENCE/launch.log" >&2; exit 1; }
 # A port another program listens on fails here, in docker's words.
 in_image --detach "$SERVER" -p "$publish" "$BIN/serve" >> "$EVIDENCE/launch.log" 2>&1 || {
@@ -43,7 +43,7 @@ in_image --detach "$SERVER" -p "$publish" "$BIN/serve" >> "$EVIDENCE/launch.log"
   echo "the server did not start on $publish; run bin/cleanup, then set VERIFY_PORT, or VERIFY_PORT=0 to let Docker pick" >&2
   exit 1
 }
-source "$BIN/env.sh"
+find_port
 for _ in $(seq "$WAIT"); do
   answers login.php > /dev/null && break
   [ "$(docker inspect -f '{{.State.Running}}' "$SERVER" 2>/dev/null)" = true ] || break

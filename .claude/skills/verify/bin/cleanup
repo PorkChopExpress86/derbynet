@@ -16,8 +16,9 @@ if [ "$KIND" = django ]; then
       echo "FAIL tailscale serve is still on; run bin/cleanup again, or: ${off[*]}" >&2
     fi
   fi
-  # The server, and a seed's or driver's dev.sh run that a SIGKILL left.
-  mine=(--filter "name=^$DERBYNET_TEST_PREFIX-")
+  # The server, and a seed's or driver's dev.sh run that a SIGKILL left:
+  # every object of the run carries its label.
+  mine=(--filter "label=$LABEL")
   containers=$(docker ps -aq "${mine[@]}")
   [ -z "$containers" ] || docker rm -f -v $containers >/dev/null
   docker network rm "$NETWORK" >/dev/null 2>&1
