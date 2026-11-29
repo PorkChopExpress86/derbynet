@@ -708,7 +708,23 @@ def close_tab(page, tab):
     while waited < InFlight.TIMEOUT_MS and page.in_flight.of(tab):
         tab.wait_for_timeout(50)
         waited += 50
+    if not _chromium(tab):
+        # WebKit's block is a route, which fails a request only once Python
+        # answers it, and a request still waiting for that when the tab
+        # closes reaches the server: the navigation a reply's handler made
+        # as the last request ended, 4 runs in 20
+        # (`test_close_tab_closes_a_tab_whose_reply_navigates`, #553). So the
+        # tab must also send nothing for WEBKIT_QUIET_MS.
+        quiet = 0
+        while waited < InFlight.TIMEOUT_MS and quiet < WEBKIT_QUIET_MS:
+            tab.wait_for_timeout(50)
+            waited += 50
+            quiet = 0 if page.in_flight.of(tab) else quiet + 50
     tab.close()
+
+
+# How long `close_tab` waits under WebKit for a tab to send nothing more.
+WEBKIT_QUIET_MS = 250
 
 
 # A fetch the settle sends after it stops the timers.
