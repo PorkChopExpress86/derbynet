@@ -1,7 +1,8 @@
 """The verify skill's Playwright driver, `.claude/skills/verify/bin/drive.py`
 (#552), run as bin/drive runs it in the dev image: a script logs in to a live
 server and shoots a page at the browser tests' two sizes, and a console or
-page error fails the run and is printed, after a crash too."""
+page error fails the run and is printed, after a crash too. With --kiosk
+(#554) it runs once, in a window that fills a 1920x1080 screen."""
 
 import json
 import struct
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[4]
 DRIVER = ROOT / ".claude" / "skills" / "verify" / "bin" / "drive.py"
 
 
-def drive(tmp_path, base, body):
+def drive(tmp_path, base, body, *options):
     script = tmp_path / "script.py"
     script.write_text(body)
     evidence = tmp_path / "evidence"
@@ -29,6 +30,7 @@ def drive(tmp_path, base, body):
             str(evidence),
             "--head",
             "abc123",
+            *options,
             str(script),
         ],
         capture_output=True,
@@ -115,3 +117,33 @@ def test_a_script_that_raises_fails_and_still_prints_what_was_caught(tmp_path):
     assert "ERROR desktop console: boom" in result.stdout
     assert "RuntimeError: the script broke" in result.stdout
     assert result.stdout.splitlines()[-1] == "drive: FAIL, 4 errors"
+
+
+def test_kiosk_runs_once_in_a_window_that_fills_the_screen(
+    tmp_path, live_server, event
+):
+    result, evidence = drive(
+        tmp_path,
+        live_server.url,
+        "def drive(page, shot):\n"
+        "    page.goto('/kiosk.php?address=driver-test')\n"
+        "    shot('kiosk')\n"
+        "    print('seen', page.evaluate('JSON.stringify([innerWidth, innerHeight,"
+        ' screen.width, screen.height, matchMedia("(display-mode: fullscreen)")'
+        ".matches])'))\n",
+        "--kiosk",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = (evidence / "drive.log").read_text().splitlines()
+    # What the script prints is in the log.
+    seen = [
+        json.loads(line.split(" ", 1)[1]) for line in log if line.startswith("seen ")
+    ]
+    assert seen == [[1920, 1080, 1920, 1080, True]]
+    assert [line for line in log if line.endswith(": 1920x1080")] == [
+        "kiosk: 1920x1080"
+    ]
+    assert png_size(evidence / "kiosk-kiosk.png") == (1920, 1080)
+    assert sorted(p.name for p in evidence.glob("*.png")) == ["kiosk-kiosk.png"]
+    assert log[-1] == "drive: ok, 0 errors"

@@ -150,7 +150,9 @@ FOCUS_SPY = """() => {
   const focus = window.focus.bind(window);
   window.focus = () => { window.focusCalls += 1; focus(); };
   window.focusMessages = [];
-  new BroadcastChannel('timer-focus').onmessage = (e) => window.focusMessages.push(e.data);
+  new BroadcastChannel('timer-focus').onmessage = (e) => {
+    window.focusMessages.push(e.data);
+  };
 }"""
 
 
