@@ -146,12 +146,35 @@ def split_by_size(items) -> tuple[list, list]:
     return kept, dropped
 
 
+def skip_off_chromium(items):
+    """A test marked `@pytest.mark.chromium_only(reason=...)` skips under
+    any other `--browser`, such as `--browser webkit` (#553), with its
+    reason, which names the Chromium API or flag the test needs. Raises
+    `pytest.UsageError` for a mark with no reason or a test that takes no
+    browser."""
+    for item in items:
+        mark = item.get_closest_marker("chromium_only")
+        if mark is None:
+            continue
+        if not mark.kwargs.get("reason"):
+            raise pytest.UsageError(f"{item.nodeid}: chromium_only() needs a reason=")
+        callspec = getattr(item, "callspec", None)
+        if callspec is None or "browser_name" not in callspec.params:
+            raise pytest.UsageError(
+                f"{item.nodeid}: chromium_only() on a test with no browser"
+            )
+        name = callspec.params["browser_name"]
+        if name != "chromium":
+            item.add_marker(pytest.mark.skip(reason=f"{name}: {mark.kwargs['reason']}"))
+
+
 def pytest_collection_modifyitems(items):
     here = Path(__file__).parent
     browser = [item for item in items if here in Path(item.fspath).parents]
     for item in browser:
         item.add_marker(pytest.mark.browser)
     check_harness(items, here)
+    skip_off_chromium(browser)
     dropped = split_by_size(browser)[1]
     if dropped:
         dropped[0].config.hook.pytest_deselected(items=dropped)
@@ -199,11 +222,13 @@ def font_config(family: str, folder: Path) -> dict[str, str]:
 
 
 @pytest.fixture(scope="session")
-def browser_type_launch_args(browser_type_launch_args, tmp_path_factory):
+def browser_type_launch_args(browser_type_launch_args, browser_name, tmp_path_factory):
     """Chromium resolves `PLAIN_HTTP_HOST` to the live server, and offers
     two fake cameras that need no permission prompt, so the replay setup can
-    choose between them (#53). `DERBYNET_BROWSER_FONT="DejaVu Sans"` draws
-    `system-ui` as Ubuntu 24.04 does (`font_config`, #273 retro)."""
+    choose between them (#53). WebKit takes none of these flags, and a test
+    that needs one is marked `chromium_only` (#553).
+    `DERBYNET_BROWSER_FONT="DejaVu Sans"` draws `system-ui` as Ubuntu 24.04
+    does (`font_config`, #273 retro)."""
     family = os.environ.get("DERBYNET_BROWSER_FONT")
     if family:
         folder = tmp_path_factory.mktemp("fonts")
@@ -211,6 +236,8 @@ def browser_type_launch_args(browser_type_launch_args, tmp_path_factory):
             **browser_type_launch_args,
             "env": font_config(family, folder),
         }
+    if browser_name != "chromium":
+        return browser_type_launch_args
     return {
         **browser_type_launch_args,
         "args": [
@@ -634,6 +661,11 @@ SETTLE_BARRIER = "/settle-barrier"
 BARRIER_TIMEOUT_MS = 10_000
 
 
+def _chromium(page) -> bool:
+    """Whether `page` runs in Chromium, which alone gives a CDP session."""
+    return page.context.browser.browser_type.name == "chromium"
+
+
 def _intercepted(page) -> bool:
     """Whether Playwright already intercepts `page`'s requests: a route on
     the page or on its context turns it on (Playwright 1.64's
@@ -661,10 +693,11 @@ def _barrier(page):
     gap 1: `test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`).
     So its end follows
     the earlier fetch's start (the same test). STOP_SENDING sends it, and
-    then stops the main frame's fetch and XMLHttpRequest in the same task."""
+    then stops the main frame's fetch and XMLHttpRequest in the same task.
+    WebKit has no CDP session, so there a route answers it too (#553)."""
     if not page.url.startswith("http"):
         return
-    if _intercepted(page):
+    if _intercepted(page) or not _chromium(page):
         page.route(f"**{SETTLE_BARRIER}", lambda route: route.fulfill(status=204))
         end = "requestfinished"
     else:
@@ -706,9 +739,16 @@ def block_sending(page):
     closed, and the server got one more of its fetches (#531). So
     STOP_SENDING also runs in every frame on the page, after the init
     script is added and before the block starts
-    (`test_close_tab_stops_a_document_that_commits_as_it_blocks`)."""
+    (`test_close_tab_stops_a_document_that_commits_as_it_blocks`).
+
+    WebKit has no CDP session, so there a route on the page aborts every
+    later request instead, navigations included (#553)."""
     page.add_init_script(f"({STOP_SENDING})(null)")
     stop_sending(page)
+    if not _chromium(page):
+        page.route("**/*", lambda route: route.abort("blockedbyclient"))
+        page.blocker = True
+        return
     blocker = page.context.new_cdp_session(page)
     # Before the first send: Playwright hands the page's events over while
     # a send waits, so a failure the block causes then must find the page
