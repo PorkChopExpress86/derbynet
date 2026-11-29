@@ -131,7 +131,7 @@ def state(repo):
     return repo / "server" / "var" / "verify-v1"
 
 
-def helper(repo, name, *args, env=None, cwd=None):
+def helper(repo, name, *args, env=None):
     """Runs bin/NAME for run v1 of the django server: its result and calls."""
     bin_dir = repo.parent / "bin"
     full = {
@@ -147,7 +147,7 @@ def helper(repo, name, *args, env=None, cwd=None):
     }
     result = subprocess.run(
         ["bash", str(repo / ".claude" / "skills" / "verify" / "bin" / name), *args],
-        cwd=cwd or repo,
+        cwd=repo,
         capture_output=True,
         text=True,
         timeout=60,
@@ -171,11 +171,11 @@ def calls_of(repo):
 
 
 def dev_calls(calls):
-    return [c[1:] for c in calls if c and c[0] == "dev.sh"]
+    return [c[1:] for c in calls if c[0] == "dev.sh"]
 
 
 def docker_calls(calls, *start):
-    return [c for c in calls if isinstance(c, list) and c[: len(start)] == list(start)]
+    return [c for c in calls if c[: len(start)] == list(start)]
 
 
 # --- env.sh and launch
@@ -682,8 +682,7 @@ def serve(repo, env=None):
         (bin_dir / name).chmod(0o755)
     state(repo).mkdir(parents=True, exist_ok=True)
     result, _ = helper(repo, "serve", env={"DERBYNET_DEV_TOOLS": "1", **(env or {})})
-    path = bin_dir / "serve-calls"
-    return result, path.read_text().splitlines() if path.exists() else []
+    return result, (bin_dir / "serve-calls").read_text().splitlines()
 
 
 RUNSERVER = "python manage.py runserver 0.0.0.0:8000 --noreload --insecure"
