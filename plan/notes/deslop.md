@@ -6,7 +6,7 @@ D148 cleans the Django app code under `server/` one module per PR, with no chang
 
 The tools come from uv's `--with` option and a pinned Node image, so `uv.lock` and `pyproject.toml` stay as they are and no suite's inputs change. `deslop_rank.py`, beside this note, joins their outputs; it is not under `server/tools/`, which D148 leaves out.
 
-App code is each tracked Python, JavaScript, template and CSS file under `server/` outside `tests/`, `migrations/`, `vendor/` and `node_modules/` folders, `server/tools/`, the conftest files, the `.min.js` files and `racing/engine/scheduling/generator_tables.py`: 540 files at `HEAD_SHA`, 305 of them Python. Run from `server/`, one at a time; each coverage run is a full run, about 11 min on SQLite, 11 min on Postgres and 3 min for the browser suite on 16 cores:
+App code is each tracked Python, JavaScript, template and CSS file under `server/` outside `tests/`, `migrations/`, `vendor/` and `node_modules/` folders, `server/tools/`, the conftest files, the `.min.js` files and `racing/engine/scheduling/generator_tables.py`: 539 files at `ef0ef2ce`, 304 of them Python. Run from `server/`, one at a time; each coverage run is a full run, about 10 min on SQLite, 10 to 14 min on Postgres and 3 to 4 min for the browser suite on 16 cores:
 
 ```sh
 mkdir -p ../.slop-cov
@@ -48,19 +48,59 @@ The list ranks by dead names, then duplicate blocks, long functions and one-call
 - An unreached line inside a function that has callers is untested, not dead: removing it changes what the function does on the input that reaches it. The coverage found 668 unreached statements in 21,500 at `51c19f40`, and each one #555 read was a guard or a branch of that kind, such as `heats_percent`'s zero-heats `return 0`.
 - A local that only renames a value used once, and a one-caller wrapper, go inline.
 
-## The top of the ranking at HEAD_SHA
+## The top of the ranking at ef0ef2ce
 
 The whole list is `deslop-ranking.tsv`. Its top rows:
 
-TOP_TABLE
+| # | Module | Lines | Dead names | Duplicate blocks | Long functions | One-caller wrappers | Unreached | vulture |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `racing/services/purge.py` | 128 | `MODES` | 0 | 0 | 0 | 3 of 91 | 1 |
+| 2 | `ui/history/state.py` | 123 | `NOT_ENOUGH` | 0 | 0 | 0 | 0 of 37 | 4 |
+| 3 | `ui/checkin/views.py` | 948 | 0 | 2 | 0 | 0 | 24 of 459 | 1 |
+| 4 | `racing/services/playlist.py` | 947 | 0 | 2 | 0 | 0 | 8 of 452 | 2 |
+| 5 | `ui/photos/views.py` | 464 | 0 | 2 | 0 | 0 | 3 of 216 | 0 |
+| 6 | `racing/models.py` | 400 | 0 | 2 | 0 | 0 | 0 of 173 | 47 |
+| 7 | `racing/services/rounds.py` | 453 | 0 | 2 | 0 | 0 | 0 of 183 | 0 |
+| 8 | `ui/static/timer/js/mobile.js` | 188 | 0 | 2 | 0 | 0 | 0 of 0 | 0 |
+| 9 | `ui/static/ui/camera-signaling.js` | 170 | 0 | 2 | 0 | 0 | 0 of 0 | 0 |
+| 10 | `roster/services/preferences.py` | 564 | 0 | 0 | dump (59) | 0 | 50 of 327 | 12 |
+| 11 | `awards/editing.py` | 573 | 0 | 0 | import_award (42) | 0 | 15 of 330 | 0 |
+| 12 | `transfer/legacy/raceinfo.py` | 246 | 0 | 0 | apply_raceinfo (44) | 0 | 15 of 123 | 0 |
+| 13 | `legacy_api/handlers/groups.py` | 357 | 0 | 1 | 0 | 0 | 11 of 235 | 13 |
+| 14 | `legacy_api/handlers/race_control.py` | 465 | 0 | 1 | 0 | 0 | 11 of 203 | 10 |
+| 15 | `transfer/importer.py` | 334 | 0 | 0 | import_derbynet (54) | 0 | 7 of 173 | 0 |
+| 16 | `racing/services/workbook.py` | 321 | 0 | 0 | standings_rows (42) | 0 | 6 of 185 | 0 |
+| 17 | `awards/presentation.py` | 273 | 0 | 1 | 0 | 0 | 5 of 114 | 4 |
+| 18 | `racing/services/schedule.py` | 234 | 0 | 1 | 0 | 0 | 5 of 95 | 0 |
+| 19 | `core/models.py` | 286 | 0 | 1 | 0 | 0 | 4 of 135 | 22 |
+| 20 | `racing/services/heats.py` | 518 | 0 | 0 | 0 | set_racing (1 caller, 14 in tests) | 4 of 255 | 13 |
 
-At `51c19f40`, before #555, `ui/dashboard/presenter.py` ranked first with two dead names (`_who` and `RoundCard.scheduled_percent`), `present()` at 55 statements, 8 unreached statements and no duplicate block. #555 took it over `racing/services/purge.py` and `ui/history/state.py`, which are smaller, because it had the most dead names, and those plus one alias were the whole change: a pilot that deletes code tests the procedure without a change any test must catch. `present()`, now 54 statements, stays whole: it builds one template context from one payload, and splitting it would add helpers and mutants for no reader's gain. Presenter stays on #556's list for that function only.
+At `51c19f40`, before #555, `ui/dashboard/presenter.py` ranked first with two dead names (`_who` and `RoundCard.scheduled_percent`), `present()` at 55 statements, 8 unreached statements and no duplicate block. #555 took it over `racing/services/purge.py` and `ui/history/state.py`, which are smaller, because it had the most dead names, and deleting them and one alias was the whole change: a pilot that only deletes tries the procedure on a diff no test can see. `present()`, now 54 statements, stays whole: it builds one template context from one payload, and splitting it would add helpers and mutants for no reader's gain. Presenter stays on #556's list for that function only.
 
 ## Names only tests read, for the owner
 
-No file outside `tests/` folders and conftests reads these, at `HEAD_SHA`. D148 keeps them; the owner decides each. Removing one also removes the tests named beside it, and the README or docstring sentence that names it changes with it.
+No file outside `tests/` folders and conftests reads these, at `ef0ef2ce`. D148 keeps them; the owner decides each. Removing one also removes the tests named beside it, and the README or docstring sentence that names it changes with it.
 
-TEST_ONLY
+- `awards/services.py` `partition_list`: `awards/tests/test_draws_from.py`, `awards/tests/test_judging.py`, `awards/tests/test_partition_lists.py`, `legacy_api/tests/test_racers.py`
+- `core/events.py` `COPIED`: `core/tests/test_event_lifecycle.py`
+- `core/events.py` `NOT_COPIED`: `core/tests/test_event_lifecycle.py`
+- `legacy_api/encoding.py` `is_php_numeric`: `legacy_api/tests/test_encoding.py`
+- `legacy_api/registry.py` `DEFERRED`: `legacy_api/tests/test_registry.py`, `legacy_api/tests/test_testing_scripts.py`
+- `legacy_api/registry.py` `LIKE_PHP`: `ui/tests/test_navigation.py`
+- `legacy_api/registry.py` `REMOVED`: `legacy_api/tests/test_registry.py`
+- `legacy_api/registry.py` `UNDECIDED_DIVERGENCES`: `ui/tests/test_navigation.py`
+- `legacy_api/xml.py` `take_action`: `legacy_api/tests/test_xml.py`
+- `racing/engine/groups/aggregates.py` `constituents_closure`: `racing/engine/tests/test_aggregates.py`, `racing/engine/tests/test_aggregates_parity.py`
+- `racing/engine/heat_state.py` `find_row`: `racing/engine/tests/test_heat_state.py`
+- `racing/engine/results.py` `mirror_mask`: `racing/engine/tests/test_results.py`
+- `racing/engine/scheduling/adjuster.py` `NodeBudget`: `racing/engine/tests/reschedule_replay.py`, `racing/engine/tests/test_adjuster.py`, `racing/engine/tests/test_close_lanes.py`, `racing/engine/tests/test_reschedule_determinism.py`, `racing/engine/tests/test_reschedule_properties.py`, `racing/engine/tests/test_reschedule_quirks.py`, `racing/services/tests/test_reschedule.py`, `racing/services/tests/test_reschedule_replay.py`, `ui/tests/test_kiosk_pages.py`
+- `racing/engine/scheduling/lanes.py` `mirror_lanes`: `racing/engine/tests/test_lanes.py`
+- `racing/engine/scheduling/ordered.py` `reference_ordered_schedule`: `racing/engine/tests/test_schedule_parity.py`
+- `racing/services/heats.py` `cancel_running_round`: `racing/services/tests/test_heats.py`
+- `racing/services/playlist.py` `skip_waiting_step`: `racing/services/tests/test_rounds.py`, `racing/tests/test_a_result_closes_the_intermission.py`, `racing/tests/test_race_day.py`, `racing/tests/test_result_changes_rebuild_the_final.py`, `racing/tests/test_timer_test_during_the_intermission.py`
+- `racing/services/results.py` `record_timer_result`: `legacy_api/tests/test_race_control.py`, `racing/services/tests/test_audit.py`, `racing/services/tests/test_heat_concurrency.py`, `racing/services/tests/test_heat_state_parity.py`, `racing/services/tests/test_heats.py`, `racing/services/tests/test_lanes.py`, `racing/services/tests/test_master.py`, `racing/services/tests/test_points_rerun.py`, `racing/services/tests/test_timer_transcripts.py`, `racing/tests/test_a_result_closes_the_intermission.py`, `racing/tests/test_all_zero_lanes.py`, `racing/tests/test_did_not_finish.py`, `racing/tests/test_playlist_script.py`, `racing/tests/test_result_changes_rebuild_the_final.py`, `ui/tests/race.py`, `ui/tests/test_dashboard.py`
+- `ui/server_urls.py` `preferred_urls`: `ui/tests/test_server_urls.py`
+- `ui/timer_build.py` `JAVA_SRC`: `ui/tests/test_timer_pages.py`
 
 ## Not ranked
 
