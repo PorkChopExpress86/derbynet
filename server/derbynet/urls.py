@@ -13,6 +13,7 @@ _legacy_prefix = (settings.FORCE_SCRIPT_NAME or "/derbynet").strip("/")
 
 urlpatterns = [
     path("health/", views.health, name="health"),
+    path("favicon.ico", views.favicon, name="favicon"),
     path("logout/", accounts.logout, name="logout"),
     path("action.php", dispatch, name="action-php"),
     path(f"{_legacy_prefix}/action.php", dispatch),
