@@ -145,5 +145,6 @@ def drive(page, shot):
         f" shows {page.evaluate('document.body.dataset.page')}"
     )
     assert len(loads) == count + 1, loads
+    assert seen <= bound, seen
     assert page.evaluate("document.body.dataset.page") == "kiosks/now-racing.kiosk"
     fills_the_screen(page, "kiosks/now-racing.kiosk after the reload")

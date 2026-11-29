@@ -629,7 +629,10 @@ def test_drive_kiosk_on_the_host_hands_kiosk_to_the_image(repo):
 
     assert result.returncode == 0, result.stderr
     drive = str(repo / ".claude" / "skills" / "verify" / "bin" / "drive")
-    assert dev_calls(calls)[0][-3:] == [drive, "--kiosk", str(repo / "s.py")]
+    *_, image_drive, kiosk, script = dev_calls(calls)[0]
+    assert image_drive == drive
+    assert kiosk == "--kiosk"
+    assert script == str(repo / "s.py")
 
 
 @pytest.mark.parametrize("kiosk", [[], ["--kiosk"]], ids=["sizes", "kiosk"])

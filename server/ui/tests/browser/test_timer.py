@@ -193,9 +193,10 @@ def test_the_timer_button_brings_an_open_timer_to_the_front(login):
     timer_button.click()
 
     timer.wait_for_function("window.focusCalls > 0")
-    # One read each, once the focus call has landed: the message count, the
-    # focus count and the windows opened.
+    # one read: the spy logged every message since it went on, and the one
+    # press sends one message, which has landed with the focus call.
     assert timer.evaluate("window.focusMessages") == [{"focus": True}]
+    # one read: the spy counted every focus call since it went on.
     assert timer.evaluate("window.focusCalls") == 1
     assert opened == [timer]
     assert timer.url.endswith("/timer.php")
