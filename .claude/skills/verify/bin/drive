@@ -3,20 +3,24 @@
 # image on the run's network, at the browser tests' two sizes (drive.py).
 # SCRIPT is a Python file inside the checkout, such as one in the evidence
 # folder, that defines drive(page, shot).  Its screenshots and drive.log go
-# to the evidence folder.  It exits 1 on a console or page error.
+# to the evidence folder.  It exits 1 on a console or page error.  --kiosk
+# runs SCRIPT once instead, in a kiosk laptop's full-screen Chromium
+# (drive.py, #554).
 #
-#   VERIFY_RUN=v1 VERIFY_SERVER=django .claude/skills/verify/bin/drive SCRIPT
+#   VERIFY_RUN=v1 VERIFY_SERVER=django .claude/skills/verify/bin/drive [--kiosk] SCRIPT
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 [ "$KIND" = django ] || { echo "drive applies to VERIFY_SERVER=django" >&2; exit 2; }
-[ $# = 1 ] || { echo "usage: drive SCRIPT" >&2; exit 2; }
+kiosk=()
+[ "${1:-}" != --kiosk ] || { kiosk=(--kiosk); shift; }
+[ $# = 1 ] || { echo "usage: drive [--kiosk] SCRIPT" >&2; exit 2; }
 script=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 if [ -z "${DERBYNET_DEV_TOOLS:-}" ]; then
   # The host's git names the head, and whether edits sit on top of it.
   head=$(git -C "$REPO" rev-parse HEAD)
   [ -z "$(git -C "$REPO" status --porcelain)" ] || head="$head with uncommitted changes"
-  in_image -e "VERIFY_HEAD=$head" "$0" "$script"
+  in_image -e "VERIFY_HEAD=$head" "$0" "${kiosk[@]}" "$script"
   exit
 fi
 exec uv run --directory "$REPO/server" python "$BIN/drive.py" \
-  --base "$BASE" --evidence "$EVIDENCE" --head "${VERIFY_HEAD:?}" "$script"
+  --base "$BASE" --evidence "$EVIDENCE" --head "${VERIFY_HEAD:?}" "${kiosk[@]}" "$script"

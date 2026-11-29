@@ -558,9 +558,11 @@ def test_seed_on_the_host_runs_in_the_image_on_the_run_s_network(repo):
     "args, env, message",
     [
         (["s.py"], {"VERIFY_SERVER": "php"}, "drive applies to VERIFY_SERVER=django"),
-        ([], {}, "usage: drive SCRIPT"),
+        ([], {}, "usage: drive [--kiosk] SCRIPT"),
+        (["--kiosk"], {}, "usage: drive [--kiosk] SCRIPT"),
+        (["a.py", "b.py"], {}, "usage: drive [--kiosk] SCRIPT"),
     ],
-    ids=["php", "no-script"],
+    ids=["php", "no-script", "kiosk-no-script", "two-scripts"],
 )
 def test_drive_refusals(repo, args, env, message):
     result, calls = helper(repo, "drive", *args, env=env)
@@ -622,14 +624,30 @@ def test_drive_on_the_host_runs_in_the_image_naming_the_head(repo, dirty):
     ]
 
 
-def test_drive_in_the_image_runs_the_driver_against_the_server_s_name(repo):
+def test_drive_kiosk_on_the_host_hands_kiosk_to_the_image(repo):
+    result, calls = helper(repo, "drive", "--kiosk", "s.py")
+
+    assert result.returncode == 0, result.stderr
+    drive = str(repo / ".claude" / "skills" / "verify" / "bin" / "drive")
+    *_, image_drive, kiosk, script = dev_calls(calls)[0]
+    assert image_drive == drive
+    assert kiosk == "--kiosk"
+    assert script == str(repo / "s.py")
+
+
+@pytest.mark.parametrize("kiosk", [[], ["--kiosk"]], ids=["sizes", "kiosk"])
+def test_drive_in_the_image_runs_the_driver_against_the_server_s_name(repo, kiosk):
     bin_dir = repo.parent / "bin"
     (bin_dir / "uv").write_text(
         '#! /bin/bash\nprintf "%s\\n" "$@" > "$STUB_CALLS.uv"\n'
     )
     (bin_dir / "uv").chmod(0o755)
     result, _ = helper(
-        repo, "drive", "s.py", env={"DERBYNET_DEV_TOOLS": "1", "VERIFY_HEAD": "abc"}
+        repo,
+        "drive",
+        *kiosk,
+        "s.py",
+        env={"DERBYNET_DEV_TOOLS": "1", "VERIFY_HEAD": "abc"},
     )
 
     assert result.returncode == 0, result.stderr
@@ -646,6 +664,7 @@ def test_drive_in_the_image_runs_the_driver_against_the_server_s_name(repo):
         str(repo / ".claude" / "verify-evidence" / "v1"),
         "--head",
         "abc",
+        *kiosk,
         str(repo / "s.py"),
     ]
     assert (bin_dir / "calls.uv").read_text().splitlines() == argv

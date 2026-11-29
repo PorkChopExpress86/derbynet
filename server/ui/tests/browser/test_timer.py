@@ -142,6 +142,69 @@ def test_only_a_race_coordinator_gets_the_timer_settings_button(page, event):
     expect(page.locator("#timer-settings-button")).to_be_visible()
 
 
+# Counts the timer page's window.focus() calls and records each
+# `timer-focus` message. main.js looks window.focus up when the message comes
+# (main.js:50-51), so the spy goes on after the page has loaded (#554).
+FOCUS_SPY = """() => {
+  window.focusCalls = 0;
+  const focus = window.focus.bind(window);
+  window.focus = () => { window.focusCalls += 1; focus(); };
+  window.focusMessages = [];
+  new BroadcastChannel('timer-focus').onmessage = (e) => {
+    window.focusMessages.push(e.data);
+  };
+}"""
+
+
+@pytest.mark.sizes("desktop", reason="the Timer button shows only at the lg width")
+def test_the_timer_button_brings_an_open_timer_to_the_front(login):
+    """#50, D147: the dashboard's Timer button opens the browser timer, and
+    pressed again while that timer runs it posts `timer-focus` instead of
+    opening a second window (`open_timer_window()`, js/timer-alive.js:19-29).
+    The timer page calls window.focus() on that message (main.js:50-51).
+
+    A second window.open() into `timer3` would reload the timer window, not
+    open another, so the counts are read on the timer document the first
+    press opened, and a reload would have reset them.
+
+    The timer page posts `timer-alive` every 1000 ms (main.js:45-47), and
+    the dashboard treats it as running for 1500 ms after the last one
+    (dashboard.js). The second press waits for a beat less than 500 ms old,
+    which leaves 1500 - 500 = 1000 ms of slack for the click to land."""
+    page = login("RaceCoordinator")
+    opened = []
+    page.context.on("page", lambda tab: opened.append(tab))
+    page.goto("/dashboard/")
+    timer_button = page.locator('[data-action="timer"]')
+    with page.context.expect_page() as popup:
+        timer_button.click()
+    timer = popup.value
+    # Playwright tells every page it has focus; with that off, window.focus()
+    # runs against the browser's own focus, as on a race-day laptop.
+    for tab in (page, timer):
+        session = page.context.new_cdp_session(tab)
+        session.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+    expect(timer.locator("#profiles-list li").first).to_be_visible()
+    assert timer.url.endswith("/timer.php")
+    timer.evaluate(FOCUS_SPY)
+
+    page.bring_to_front()
+    page.wait_for_function("Date.now() - dashboard.lastHeard < 500")
+    timer_button.click()
+
+    timer.wait_for_function("window.focusCalls > 0")
+    # one read: the spy logged every message since it went on, and the one
+    # press sends one message, which has landed with the focus call.
+    assert timer.evaluate("window.focusMessages") == [{"focus": True}]
+    # one read: the spy counted every focus call since it went on.
+    assert timer.evaluate("window.focusCalls") == 1
+    # one read: every window the context opened was logged as it opened, and
+    # a second window.open() into `timer3` would have left the spy's counts
+    # at nothing.
+    assert opened == [timer]
+    assert timer.url.endswith("/timer.php")
+
+
 def skip_timer_files(page, page_errors):
     """The guard leaves `/timer.php` while the browser's preload scanner is
     still fetching the timer's files; the page leaves before it would run

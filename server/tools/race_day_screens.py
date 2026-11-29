@@ -103,9 +103,7 @@ class Shooter:
     def watch(self, tab, name):
         """Records each page error, console error and failed response of
         `tab`. A failed load is recorded from its response, which names the
-        URL, so the console's copy of it, which names none, is left out. The
-        new headless Chromium asks every server for /favicon.ico, which
-        DerbyNet has none of."""
+        URL, so the console's copy of it, which names none, is left out."""
         tab.on("pageerror", lambda e: self.errors.append(f"{name} pageerror: {e}"))
         tab.on(
             "console",
@@ -118,9 +116,7 @@ class Shooter:
         tab.on(
             "response",
             lambda r: (
-                r.status >= 400
-                and not r.url.endswith("/favicon.ico")
-                and self.errors.append(f"{name} {r.status}: {r.url}")
+                r.status >= 400 and self.errors.append(f"{name} {r.status}: {r.url}")
             ),
         )
 
