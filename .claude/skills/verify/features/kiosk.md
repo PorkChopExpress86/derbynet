@@ -23,6 +23,10 @@ Preconditions:
 - **Switch.** Select the kiosk tab and wait up to 5 s, the poll interval. The kiosk shows the chosen page.
 - **Proof.** Screenshot the kiosk before and after, and the dashboard row.
 
+## Driving it with bin/drive
+
+- `bin/drive --kiosk checks/kiosk_laptop.py` runs the kiosk in full-screen Chromium as a kiosk laptop does, and drives the coordinator's side through the legacy API ([SKILL.md](../SKILL.md#drive)).
+
 ## Gotchas
 
 - The kiosk polls every 5 s. Wait for it before asserting. ADR-15 asks the Django port for under 1 s.

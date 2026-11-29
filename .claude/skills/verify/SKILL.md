@@ -83,6 +83,12 @@ It runs the script in the dev image on the run's network, against `http://verify
 4. Check phone layout with `browser_resize` to 390x844, desktop at 1280x800.
 5. Headless background tabs are throttled: select a tab (`browser_tabs`) before acting in it, as with the fake timer beside the race dashboard.
 
+`bin/drive --kiosk SCRIPT` runs the script once instead, as a kiosk laptop shows a kiosk (#554): headed Chromium started with the flags of `extras/scripts/kiosk.sh`, `--kiosk` among them, in a window that fills a 1920x1080 Xvfb screen managed by openbox. Its shots end in `-kiosk.png`. Under the window manager the `--kiosk` window fills the screen, and with none it stays at 945x1060; headless Chromium reports an 800x600 screen. What a script prints goes to `drive.log` too. `checks/kiosk_laptop.py` is #52's kiosk laptop check: the kiosk registers, follows a `scene.apply` within one 5 s poll, and reloads on `kiosk.reload`, with the window's size logged on each page:
+
+```bash
+VERIFY_RUN=v1 VERIFY_SERVER=django .claude/skills/verify/bin/drive --kiosk .claude/skills/verify/checks/kiosk_laptop.py
+```
+
 Read [features/README.md](features/README.md) and the matching feature file before driving.
 
 ## Evidence

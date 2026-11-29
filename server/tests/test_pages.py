@@ -98,3 +98,26 @@ def test_forwarded_proto_https_makes_the_request_secure(rf):
 
     assert request.is_secure()
     assert not rf.get("/").is_secure()
+
+
+@pytest.mark.django_db
+def test_favicon_is_php_s_icon_for_a_visitor(client):
+    """#554: headed Chromium asks for `/favicon.ico`, which PHP answers with
+    website/favicon.ico. A 404 there is a console error on every page."""
+    response = client.get("/favicon.ico")
+
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("image/")
+    php = SERVER_DIR.parent / "website" / "favicon.ico"
+    assert b"".join(response.streaming_content) == php.read_bytes()
+    assert "sessionid" not in client.cookies
+
+
+@pytest.mark.django_db
+def test_favicon_answers_head(client):
+    """#554 review: a HEAD gets what a GET gets, less the body (RFC 9110,
+    9.3.2), where `require_GET` answered 405."""
+    response = client.head("/favicon.ico")
+
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("image/")
