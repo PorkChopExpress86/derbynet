@@ -4315,7 +4315,8 @@ class UnprefixedWorktree(unittest.TestCase):
     so the report says so before the commands it prints (#554 retro)."""
 
     def first_line(self, cwd, **environ):
-        env = {k: v for k, v in git_env().items() if k != 'DERBYNET_TEST_PREFIX'}
+        env = git_env()
+        env.pop('DERBYNET_TEST_PREFIX', None)
         result = subprocess.run([sys.executable, '-I', str(AFFECTED), '--stdin'], cwd=cwd,
                                 env={**env, **environ}, input='notes/x.md\n',
                                 capture_output=True, text=True, check=True)

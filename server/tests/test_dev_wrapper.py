@@ -589,10 +589,11 @@ def test_the_stop_ends_inside_the_callers_kill_wait():
     seconds after its TERM, so dev.sh's `docker stop -t STOP_WAIT` and the
     removals after it fit inside the default (#554 retro)."""
     stop_wait = int(re.search(r"^STOP_WAIT=(\d+)$", SCRIPT.read_text(), re.M)[1])
-    for path, pattern in (
-        (ROOT / ".githooks" / "pre-push", r"^KILL_WAIT=\$\{PRE_PUSH_KILL_WAIT:-(\d+)\}$"),
-        (ROOT / "plan" / "bin" / "pr-merge", r"^KILL_WAIT=\$\{KILL_WAIT:-(\d+)\}$"),
+    for path, variable in (
+        (ROOT / ".githooks" / "pre-push", "PRE_PUSH_KILL_WAIT"),
+        (ROOT / "plan" / "bin" / "pr-merge", "KILL_WAIT"),
     ):
+        pattern = rf"^KILL_WAIT=\$\{{{variable}:-(\d+)\}}$"
         kill_wait = int(re.search(pattern, path.read_text(), re.M)[1])
         assert stop_wait < kill_wait, path
 
