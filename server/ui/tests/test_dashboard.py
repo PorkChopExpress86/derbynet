@@ -116,6 +116,13 @@ def test_the_page_needs_control_race(login, event):
     assert refused.status_code == 403
 
 
+def test_the_page_and_its_poll_answer_head(coordinator, event):
+    """A HEAD gets a GET's status, as from PHP; `require_GET` answered 405
+    (#554 retro)."""
+    assert coordinator.head("/dashboard/").status_code == 200
+    assert coordinator.head("/dashboard/live/").status_code == 200
+
+
 def test_coordinator_php_moves_to_the_dashboard(client, event):
     response = client.get("/coordinator.php?x=1")
     assert response.status_code == 301

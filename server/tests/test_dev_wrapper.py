@@ -274,6 +274,41 @@ def test_a_worktree_mounts_the_main_git_at_its_path(tmp_path, write):
     )
 
 
+def test_a_linked_worktree_with_no_prefix_is_refused_before_docker(tmp_path):
+    """#554's and #555's first runs from their worktrees built and shared the
+    derbynet-dev image and volumes (D115, #554 retro)."""
+    clone, worktree = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "true", cwd=worktree / "server", env={"DERBYNET_TEST_PREFIX": ""}
+    )
+
+    assert result.returncode == 2
+    assert "is a linked worktree and DERBYNET_TEST_PREFIX is unset" in result.stderr
+    assert "export DERBYNET_TEST_PREFIX=" in result.stderr
+    assert calls == []
+
+
+def test_the_main_clone_with_no_prefix_takes_the_derbynet_names(tmp_path):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "true", cwd=clone, env={"DERBYNET_TEST_PREFIX": ""})
+
+    assert result.returncode == 0, result.stderr
+    assert re.fullmatch(r"derbynet-dev-\d+", options(the_run(calls), "--name")[0])
+
+
+def test_a_detached_worktree_with_no_prefix_takes_the_derbynet_names(tmp_path):
+    """The pre-push hook's copy and pr-merge's are detached worktrees, which
+    a caller older than the refusal runs with no prefix."""
+    clone, worktree = checkout(tmp_path)
+    subprocess.run(["git", "-C", str(worktree), "checkout", "-q", "--detach"], check=True)
+    result, calls = dev(
+        tmp_path, "true", cwd=worktree, env={"DERBYNET_TEST_PREFIX": ""}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert re.fullmatch(r"derbynet-dev-\d+", options(the_run(calls), "--name")[0])
+
+
 def test_a_folder_outside_the_checkout_is_refused(tmp_path):
     clone, _ = checkout(tmp_path)
     result = subprocess.run(
@@ -447,6 +482,29 @@ def test_a_signal_removes_the_containers_and_network(tmp_path, sig, code):
     name = options(the_run(calls), "--name")[0]
     assert ["rm", "-f", "-v", name, name.replace("-dev-", "-dev-pg-")] in calls
     assert ["network", "rm", name] in calls
+
+
+def test_a_signal_stops_the_command_before_removing_it(tmp_path):
+    """`docker stop` gives COMMAND a TERM and time to clean up, where a bare
+    `docker rm -f` KILLs it: a TERM to dev.sh left tools/mutate.py's mutant
+    in #554's drive.py, twice (#554 retro)."""
+    clone, _ = checkout(tmp_path)
+    proc = start(tmp_path, clone, {"STUB_RUN_SLEEP": "30"})
+    wait_for(lambda: running(tmp_path), "the foreground run")
+    proc.send_signal(signal.SIGTERM)
+
+    assert proc.wait(timeout=30) == 143
+    calls = [c for c in calls_of(tmp_path) if isinstance(c, list)]
+    name = options(the_run(calls), "--name")[0]
+    stop = calls.index(["stop", "-t", "5", name])
+    assert stop < calls.index(["rm", "-f", "-v", name, name.replace("-dev-", "-dev-pg-")])
+
+
+def test_a_run_that_ends_by_itself_stops_nothing(tmp_path):
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "true", cwd=clone)
+
+    assert not any(c[0] == "stop" for c in calls if isinstance(c, list))
 
 
 def test_a_second_signal_during_the_cleanup_does_not_stop_it(tmp_path):
@@ -724,6 +782,9 @@ def test_a_network_it_cannot_create_stops_before_the_run(tmp_path):
 
     assert result.returncode == 2
     assert "dev.sh: cannot create the network r1-dev-" in result.stderr
+    # Two #554 reviewers met docker's error naming its address pools, and
+    # one retried for 75 s without knowing why (#554 retro).
+    assert "names the address pools, every pool is taken" in result.stderr
     assert not any(c[0] == "run" for c in calls if isinstance(c, list))
 
 

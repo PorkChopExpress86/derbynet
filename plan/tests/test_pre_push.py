@@ -21,8 +21,12 @@ import k_patterns  # noqa: F401  a -k that matches no test is refused
 HOOK = Path(__file__).resolve().parents[2] / '.githooks' / 'pre-push'
 PLAN_BIN = Path(__file__).resolve().parents[2] / 'plan' / 'bin'
 SOURCE_CHECKS = Path(__file__).resolve().parents[2] / 'server' / 'tools' / 'source-checks.sh'
-# The server checks' stand-ins: each notes its arguments and passes.
-UV = '#!/bin/sh\necho "uv $*" >>"$STUB_LOG"\n'
+# The server checks' stand-ins: each notes its arguments and passes, but uv
+# fails a call whose arguments hold STUB_UV_FAILS when that is set.
+UV = '''#!/bin/sh
+echo "uv $*" >>"$STUB_LOG"
+case "$*" in *"${STUB_UV_FAILS:-no such arguments}"*) exit 1 ;; esac
+'''
 # It notes its arguments, and fails the guides' check when a guide holds
 # BROKEN, as #345's `manage.py` did, or cites a `server/` path that is gone.
 CHECK_PATHS = '''echo "check-paths.sh $*" >>"$STUB_LOG"
@@ -310,6 +314,68 @@ class PrePush(unittest.TestCase):
     def test_passing_plan_tests_let_a_push_outside_server_through(self):
         result = push('notes/x.md', PASSING)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class UnprefixedWorktree(unittest.TestCase):
+    def test_a_branch_worktree_with_no_prefix_is_refused_before_any_run(self):
+        """dev.sh lets the hook's detached copy through with no prefix, and
+        #555's first two pushes shared the derbynet-dev network and volumes
+        (D115, #554 retro)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            env = scratch_env(Path(tmp))
+            env.pop('DERBYNET_TEST_PREFIX', None)
+
+            def git(*argv, cwd=repo):
+                subprocess.run(['git', *argv], cwd=cwd, env=env, check=True,
+                               capture_output=True)
+
+            git('init', '-q', '-b', 'master')
+            lay_out(repo, repo, PASSING)
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            worktree = Path(tmp) / 'wt'
+            git('worktree', 'add', '-q', '-b', 'w', str(worktree))
+            hook = ['bash', str(repo / '.githooks' / 'pre-push'), 'origin', 'url']
+            result = subprocess.run(hook, cwd=worktree, env=env, input='',
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('is a linked worktree and DERBYNET_TEST_PREFIX is unset',
+                          result.stderr)
+            self.assertFalse(Path(tmp, 'dev-ran').exists(), 'no dev.sh run')
+
+            env['DERBYNET_TEST_PREFIX'] = 't1'
+            result = subprocess.run(hook, cwd=worktree, env=env, input='',
+                                    capture_output=True, text=True)
+            self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
+
+
+class QuickFirst(unittest.TestCase):
+    """In the copy, the xdist half of source-checks.sh runs first, so a
+    failure there stops the push before the serial run: #554's first push
+    failed a tuple assert 11 min in (#554 retro)."""
+
+    def test_the_xdist_half_runs_before_the_whole_script(self):
+        result = push('server/tools/parity_gate.py', PASSING)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        quick = result.ran.index('-n auto --deselect tests/test_pytest_under_load.py')
+        self.assertLess(quick, result.ran.index('plan/tests'))
+        self.assertIn('pre-push: tools/source-checks.sh, plan/tests among them',
+                      result.stderr)
+
+    def test_a_failure_in_the_xdist_half_stops_the_push_there(self):
+        result = push('server/tools/parity_gate.py', PASSING,
+                      environ={'STUB_UV_FAILS': '-n auto'})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('plan/tests', result.ran)
+        self.assertNotIn('pre-push: tools/source-checks.sh', result.stderr)
+
+    def test_two_pushed_commits_run_the_whole_script_alone(self):
+        """--quick refuses untracked files, which the working tree may hold."""
+        result = push('server/tools/parity_gate.py', PASSING, two_commits=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('-n auto', result.ran)
 
 
 class ImageWorkflow(unittest.TestCase):

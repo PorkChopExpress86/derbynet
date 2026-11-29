@@ -1187,6 +1187,28 @@ def test_a_signal_while_the_lock_is_taken_or_removed_leaves_no_lock(
     assert "stopped:" not in err, "a signal is no edit by someone else"
 
 
+READ_ONLY_LOCK = """
+import errno
+def read_only_open(path, *args, **kwargs):
+    if os.path.basename(path).startswith("mutate-"):
+        raise OSError(errno.EROFS, "Read-only file system", path)
+    return real_open(path, *args, **kwargs)
+real_open, os.open = os.open, read_only_open
+"""
+
+
+def test_a_read_only_git_dir_is_refused_naming_git_write(project):
+    """tools/dev.sh mounts a worktree's main .git read-only without
+    --git-write, and the #554 Spec reviewer's run stopped on a bare
+    `[Errno 30] Read-only file system` (#554 retro)."""
+    tool = wrapped(project, READ_ONLY_LOCK, "single", "test_mod.py::test_the_bound")
+    _, err = tool.communicate(timeout=30)
+    assert tool.returncode == 2, err
+    assert "is read-only; through tools/dev.sh, give it --git-write" in err
+    assert "Traceback" not in err
+    assert (project / "mod.py").read_text() == MODULE
+
+
 EDIT_WAIT = 60
 WAITS_FOR_THE_EDIT = f"""
 
