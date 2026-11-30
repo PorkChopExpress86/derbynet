@@ -12,8 +12,8 @@ functions and one-caller wrappers together, then unreached statements.
 
 `--self-check` runs the classifier and the wrapper finder on FIXTURE, a
 small tree held below, and exits 1 on any answer that differs from
-EXPECTED. D148 keeps tests out of this ticket, so the self-check stands in
-for them, and the note runs it before the ranking.
+EXPECTED. plan/tests/test_deslop_rank.py runs the self-check, which stands in
+for unit tests, and the note runs it before the ranking.
 """
 
 import ast
@@ -332,9 +332,11 @@ def self_check():
     source = FIXTURE["server/app/mod.py"]
     tree = ast.parse(source)
     lines = {}
+    # Vulture names a decorated definition at its first decorator's line,
+    # taken here apart from own_lines(), which the check is for (#555 retro).
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            lines[node.name] = min(own_lines(node))
+            lines[node.name] = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     vulture = [(lines[name], name) for name in FIXTURE_VULTURE]
     got = module_row("app/mod.py", source, vulture, FIXTURE_MISSED, Readers(repo))
     for label, want, have in zip(("dead", "tests only", "wrappers"), EXPECTED, got):
