@@ -324,8 +324,10 @@ def test_the_move_sheet_on_a_desktop(login, event):
 @pytest.mark.chromium_only(
     "desktop",
     reason=(
-        "Playwright's drag_to, which sends one mouse move: WebKit's Sortable reorders "
-        "on none, where a drag of 5 or 20 moves reorders alike in both engines"
+        "Playwright's drag_to, which sends one mouse move: under WebKit the "
+        "partition drag saves nothing and its htmx_post times out, 3 runs in 3 "
+        "(#553 review), where the stepped drag "
+        "(test_reorder_groups_subgroups_and_partitions_by_a_stepped_drag) reorders"
     ),
 )
 def test_reorder_groups_subgroups_and_partitions(login, event):

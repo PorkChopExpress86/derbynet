@@ -955,7 +955,7 @@ def test_a_press_that_spans_a_board_swap_still_taps(login, event, control):
 @pytest.mark.chromium_only(
     reason=(
         "CDP's Input.dispatchTouchEvent, which holds a touch down where Playwright's "
-        "tap() sends it whole"
+        "tap() sends it whole; a real Safari's touch across a board swap is #569's"
     )
 )
 @pytest.mark.sizes("phone", reason="touch input is checked at the phone's size only")
@@ -1001,7 +1001,8 @@ def test_a_touch_that_spans_a_board_swap_waits_for_its_click(login, event):
                 pytest.mark.chromium_only(
                     reason=(
                         "CDP's Input.dispatchTouchEvent, which holds a touch down "
-                        "where Playwright's tap() sends it whole"
+                        "where Playwright's tap() sends it whole; a real Safari's "
+                        "touch across a board swap is #569's"
                     )
                 ),
             ],
@@ -1431,7 +1432,7 @@ def test_a_second_tap_that_aborts_a_taps_request_still_posts(
 @pytest.mark.chromium_only(
     reason=(
         "CDP's Input.dispatchTouchEvent, which holds a touch down where Playwright's "
-        "tap() sends it whole"
+        "tap() sends it whole; a real Safari's touch across a board swap is #569's"
     )
 )
 @pytest.mark.sizes("phone", reason="touch input is checked at the phone's size only")

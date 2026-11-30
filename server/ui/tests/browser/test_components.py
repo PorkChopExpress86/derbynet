@@ -159,8 +159,10 @@ def test_the_sortable_list_moves_by_the_row_menu(gallery):
 @pytest.mark.chromium_only(
     "desktop",
     reason=(
-        "Playwright's drag_to, which sends one mouse move: WebKit's Sortable reorders "
-        "on none, where a drag of 5 or 20 moves reorders alike in both engines"
+        "Playwright's drag_to, which sends one mouse move: under WebKit Sortable "
+        "reordered on it 4 runs in 4 alone (#553 review) but left the list as it "
+        "was in a parallel run of this file and test_groups.py, where the stepped "
+        "drag (test_the_sortable_list_moves_by_a_stepped_drag) reorders"
     ),
 )
 @pytest.mark.sizes(
@@ -180,7 +182,7 @@ def test_the_sortable_list_moves_by_drag(gallery):
 
 
 @pytest.mark.sizes(
-    "desktop", reason="drag_to covers the phone, where it reorders in both engines"
+    "desktop", reason="Playwright's mouse drag stands in for touch on the desktop"
 )
 def test_the_sortable_list_moves_by_a_stepped_drag(gallery):
     """The drag of `test_the_sortable_list_moves_by_drag` in many mouse
@@ -219,16 +221,15 @@ def test_polling_pauses_while_a_field_has_focus(gallery):
     assert paused == 0
 
 
-@pytest.mark.chromium_only(
-    "phone", reason="Playwright's Mouse.wheel, which it refuses in mobile WebKit"
-)
 def test_the_search_field_sticks_over_its_list(gallery):
     """Always on screen with no keypress, unlike find-racer.js, and it sticks
     under the app bar while its list scrolls."""
     field = gallery.get_by_role("searchbox", name="Find a racer by name or car number")
     expect(field).to_be_in_viewport()
 
-    gallery.mouse.wheel(0, 250)
+    # Playwright refuses Mouse.wheel in mobile WebKit, so the page scrolls
+    # itself (#553).
+    gallery.evaluate("window.scrollBy(0, 250)")
     gallery.wait_for_function("window.scrollY > 200")
 
     expect(field).to_be_in_viewport()

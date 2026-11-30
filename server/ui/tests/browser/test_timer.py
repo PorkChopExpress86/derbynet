@@ -253,7 +253,7 @@ def test_a_browser_without_web_serial_gets_a_page_that_says_so(login, page_error
 @pytest.mark.chromium_only(
     reason=(
         "Chromium's --host-resolver-rules, which resolves PLAIN_HTTP_HOST to the live "
-        "server; WebKit's insecure-context path stays with #299's iPhone check"
+        "server; a real Safari's insecure-context camera path is #569's"
     )
 )
 def test_plain_http_away_from_localhost_links_to_https(login, live_server, page_errors):

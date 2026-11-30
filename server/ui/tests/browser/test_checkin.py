@@ -509,7 +509,7 @@ def big_photo(path: Path) -> Path:
 @pytest.mark.chromium_only(
     reason=(
         "Chromium's --host-resolver-rules, which resolves PLAIN_HTTP_HOST to the live "
-        "server; WebKit's insecure-context path stays with #299's iPhone check"
+        "server; a real Safari's insecure-context camera path is #569's"
     )
 )
 def test_a_photo_over_plain_http_uploads_crops_and_shows(plain_http, event, folders):
