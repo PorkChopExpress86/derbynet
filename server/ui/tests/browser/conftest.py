@@ -488,9 +488,15 @@ class InFlight:
         self.left = {}
         self._urls = {}
         # What WebKit's `WEBKIT_CANCELLED` failures left to report, not yet
-        # told apart (`cancelled`), by frame.
+        # told apart (`cancelled`), by frame: (the failed request's URL, or
+        # None for an error that goes with it, and what reports it).
         self.held = {}
-        # The frames whose last request was a navigation's.
+        # The frame of the last XMLHttpRequest WebKit cancelled, whose
+        # console errors htmx logs next (`hold_with`).
+        self.xhr_frame = None
+        # The URLs of the requests the page aborted itself (`PAGE_ABORTS`).
+        self.aborted = set()
+        # The frames whose last request was a navigation's, until they load.
         self.leaving = set()
         context.on("request", self.sent)
         context.on("requestfinished", lambda r: self.requests.discard(r))
@@ -500,6 +506,7 @@ class InFlight:
     def watch(self, page):
         self.attached(page.main_frame)
         page.on("frameattached", self.attached)
+        page.on("load", lambda loaded: self.leaving.discard(loaded.main_frame))
         page.on("close", lambda closed: self.page_closed(closed))
 
     def of(self, tab) -> set:
@@ -549,8 +556,13 @@ class InFlight:
         navigation, the failure is no page error
         (`test_webkit_fails_what_a_navigation_leaves`, #553). Any other next
         request, or the test's end, reports it: a request the page aborted
-        (`test_webkit_names_a_page_abort_cancelled`)."""
-        self.held.setdefault(_frame_of(request), []).append(report)
+        (`test_webkit_names_a_page_abort_cancelled`). So does a navigation
+        when the page aborted one of the held requests itself
+        (`PAGE_ABORTS`, `test_a_page_abort_before_a_navigation_is_a_page_error`)."""
+        frame = _frame_of(request)
+        self.held.setdefault(frame, []).append((request.url, report))
+        if request.resource_type == "xhr":
+            self.xhr_frame = frame
 
     def hold_with(self, frame, report) -> bool:
         """Hold `report`, htmx's console error for such a request, with the
@@ -560,14 +572,14 @@ class InFlight:
         (`test_webkit_fails_what_a_navigation_leaves`)."""
         if frame not in self.held:
             return False
-        self.held[frame].append(report)
+        self.held[frame].append((None, report))
         return True
 
     def report_held(self, frame=None):
         """Report what is held for `frame`, or for every frame."""
         frames = list(self.held) if frame is None else [frame]
         for each in frames:
-            for report in self.held.pop(each, []):
+            for _, report in self.held.pop(each, []):
                 report()
 
     def sent(self, request):
@@ -577,10 +589,12 @@ class InFlight:
         else:
             self.leaving.discard(frame)
         if frame in self.held:
-            if request.is_navigation_request():
+            urls = {url for url, _ in self.held[frame]}
+            if request.is_navigation_request() and not urls & self.aborted:
                 del self.held[frame]
             else:
                 self.report_held(frame)
+            self.aborted -= urls
         referer = request.headers.get("referer")
         if (
             request.resource_type in self.ORPHANED
@@ -842,6 +856,34 @@ BLOCKED = ("inspector", "net::ERR_BLOCKED_BY_CLIENT", "Blocked by Web Inspector"
 # an `AbortController` or `xhr.abort()`, where Chromium's is
 # `net::ERR_ABORTED` (`test_webkit_names_a_page_abort_cancelled`, #553).
 WEBKIT_CANCELLED = "Load request cancelled"
+# Under WebKit, tell `InFlight` the URL of each request the page aborts
+# itself, an XMLHttpRequest's `abort()` or a fetch's signal, since WebKit
+# gives that the same failure, in the same order, as a request a
+# navigation cancels (`InFlight.cancelled`, #553 review).
+PAGE_ABORTS = """(() => {
+  const mark = (url) => { try { window.__derbynetAborted(url); } catch (e) {} };
+  const absolute = (url) => new URL(String(url), location.href).href;
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__derbynetUrl = absolute(url);
+    return open.apply(this, arguments);
+  };
+  const abort = XMLHttpRequest.prototype.abort;
+  XMLHttpRequest.prototype.abort = function () {
+    if (this.readyState > 0 && this.readyState < 4) mark(this.__derbynetUrl);
+    return abort.apply(this, arguments);
+  };
+  const fetch = window.fetch;
+  window.fetch = function (input, init) {
+    const request = input instanceof Request ? input : null;
+    const signal = (init && init.signal) || (request && request.signal);
+    if (signal) {
+      const url = absolute(request ? request.url : input);
+      signal.addEventListener('abort', () => mark(url), { once: true });
+    }
+    return fetch.apply(this, arguments);
+  };
+})();"""
 # htmx's console errors for an XMLHttpRequest WebKit cancels: `error`'s
 # pair, or `abort`'s, which the page errors drop.
 WEBKIT_HTMX_ERROR = ("htmx:afterRequest", "htmx:sendError", "htmx:sendAbort")
@@ -1013,6 +1055,11 @@ def page(browser, live_server, size, page_errors):
         # (`test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`).
         context.route("**/*", lambda route: route.fallback())
     in_flight = InFlight(context)
+    if browser.browser_type.name != "chromium":
+        context.expose_binding(
+            "__derbynetAborted", lambda source, url: in_flight.aborted.add(url)
+        )
+        context.add_init_script(PAGE_ABORTS)
     page_errors.flush = in_flight.report_held
     page = context.new_page()
     page.size = size
@@ -1042,7 +1089,7 @@ def page(browser, live_server, size, page_errors):
             return
         text, url = msg.text, msg.location.get("url", "")
         if text in WEBKIT_HTMX_ERROR and in_flight.hold_with(
-            page.main_frame, lambda: page_errors.console_error(text, url)
+            in_flight.xhr_frame, lambda: page_errors.console_error(text, url)
         ):
             return
         page_errors.console_error(text, url)

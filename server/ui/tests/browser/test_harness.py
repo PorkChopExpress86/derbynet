@@ -209,21 +209,35 @@ def test_only_a_late_request_of_the_page_left_is_kept_out(
 
 
 @pytest.mark.parametrize(
-    "navigation, reported, leaving",
-    [(True, [], True), (False, ["cancelled"], False)],
-    ids=["a-navigation-drops-it", "another-request-reports-it"],
+    "navigation, aborted, reported, leaving",
+    [
+        (True, False, [], True),
+        (True, True, ["cancelled"], True),
+        (False, False, ["cancelled"], False),
+    ],
+    ids=[
+        "a-navigation-drops-it",
+        "a-navigation-reports-a-page-abort",
+        "another-request-reports-it",
+    ],
 )
 def test_a_held_cancel_waits_for_its_frame_s_next_request(
-    navigation, reported, leaving
+    navigation, aborted, reported, leaving
 ):
     """`InFlight.sent` drops a cancel `InFlight.cancelled` holds for a
-    frame when the frame's next request is a navigation, and reports it
-    when it is any other request; it marks the frame `leaving` only while
-    its last request is a navigation's (#553)."""
+    frame when the frame's next request is a navigation, unless the page
+    aborted that request itself, and reports it when the next request is
+    any other; it marks the frame `leaving` only while its last request is
+    a navigation's (#553)."""
     in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
     frame = _Fake(url=A)
     errors = []
-    in_flight.cancelled(_Fake(frame=frame), lambda: errors.append("cancelled"))
+    if aborted:
+        in_flight.aborted.add(B)
+    in_flight.cancelled(
+        _Fake(frame=frame, url=B, resource_type="fetch"),
+        lambda: errors.append("cancelled"),
+    )
     in_flight.sent(
         _Fake(
             resource_type="document" if navigation else "fetch",
@@ -234,6 +248,7 @@ def test_a_held_cancel_waits_for_its_frame_s_next_request(
     )
     assert errors == reported
     assert in_flight.held == {}
+    assert in_flight.aborted == set()
     assert (frame in in_flight.leaving) is leaving
 
 
@@ -1667,6 +1682,44 @@ def test_a_range_request_the_page_aborts_is_a_page_error(page, page_errors, even
     page_errors.errors.clear()
 
 
+# A page's own abort of a request held at its route: a fetch's signal, or
+# htmx's `htmx:abort` on an `hx-get`.
+PAGE_ABORT = {
+    "fetch": """() => { const stop = new AbortController();
+      fetch('/held-request', {signal: stop.signal}).catch(() => {});
+      setTimeout(() => stop.abort(), 100); }""",
+    "htmx": """() => {
+      const d = document.createElement('div');
+      d.id = 'slow';
+      d.setAttribute('hx-get', '/held-request');
+      d.setAttribute('hx-trigger', 'go');
+      document.body.append(d);
+      htmx.process(d);
+      htmx.trigger(d, 'go');
+      setTimeout(() => htmx.trigger(d, 'htmx:abort'), 100); }""",
+}
+
+
+@pytest.mark.parametrize("how", PAGE_ABORT)
+def test_a_page_abort_before_a_navigation_is_a_page_error(
+    page, page_errors, event, how
+):
+    """A request the page aborts and then leaves is a page error in both
+    engines, though WebKit fails it as it fails a request a navigation
+    cancels, and before the navigation's request (`PAGE_ABORTS`, #553
+    review); htmx's console pair for it still counts as an abort."""
+    page.route("**/held-request", lambda route: None)
+    page.goto("/login/")
+    with page.expect_event("requestfailed"):
+        page.evaluate(PAGE_ABORT[how])
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
+    assert page_errors.errors == [f"request failed: {url} net::ERR_ABORTED"]
+    assert page_errors.aborts == (how == "htmx")
+    page_errors.errors.clear()
+
+
 def test_webkit_fails_what_a_navigation_leaves(page, page_errors, event):
     """A fetch and an htmx request out when their document is left:
     Chromium reports no end for them, and WebKit fails each with "Load
@@ -1714,6 +1767,39 @@ def test_a_beacon_the_block_refuses_is_no_page_error(page, page_errors, event):
     page.wait_for_timeout(200)
     # One read: the console line, where there is one, came with the failure.
     assert page_errors.errors == []
+
+
+def test_a_refused_fetch_once_the_page_has_loaded_is_a_page_error(
+    page, page_errors, event
+):
+    """The refusal `test_a_fetch_as_the_page_leaves_is_no_page_error` lets
+    through is a page error once the page it left has loaded: `leaving`
+    ends at the load, not only at the frame's next request, which a page
+    with no subresource never sends (#553 review)."""
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(
+            body='<meta name="viewport" content="width=device-width"><p>bare</p>',
+            content_type="text/html",
+        ),
+    )
+    page.goto("/bare-page")
+    page.evaluate("() => { fetch('file:///etc/hostname').catch(() => {}); }")
+    expected = {
+        "chromium": [
+            "console: Fetch API cannot load file:///etc/hostname. "
+            'URL scheme "file" is not supported.'
+        ],
+        "webkit": [
+            "console: Cross origin requests are only supported for HTTP.",
+            "pageerror: //etc/hostname due to access control checks.",
+        ],
+    }[engine(page)]
+    wait_until(
+        page, lambda: len(page_errors.errors) == len(expected), "the page errors"
+    )
+    assert page_errors.errors == expected
+    page_errors.errors.clear()
 
 
 def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
