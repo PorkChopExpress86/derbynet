@@ -2652,9 +2652,28 @@ def source_check_targets(plan, tree):
     return sorted({t for t in found if tree.exists(t)} & tree.source_checks())
 
 
+def unprefixed_branch_worktree(root):
+    """Whether `root` is a linked worktree on a branch while
+    DERBYNET_TEST_PREFIX is unset, where tools/dev.sh refuses each command
+    the report prints (D115, #554 retro)."""
+    if os.environ.get('DERBYNET_TEST_PREFIX'):
+        return False
+    try:
+        git(root, 'symbolic-ref', '-q', 'HEAD')
+        here, common = git(root, 'rev-parse', '--path-format=absolute', '--absolute-git-dir',
+                           '--git-common-dir').splitlines()
+    except subprocess.CalledProcessError:
+        return False
+    return here != common
+
+
 def report(plan, tree):
     out = []
     say = out.append
+    if unprefixed_branch_worktree(plan.root):
+        say(f'affected-tests: {plan.root} is a linked worktree and DERBYNET_TEST_PREFIX is '
+            f'unset, so {DEV} refuses each command below: export '
+            'DERBYNET_TEST_PREFIX=<a name of this worktree\'s own> first (D115, #554 retro).')
     source = f'{plan.base}...HEAD and the working tree' if plan.from_git else 'stdin'
     say(f'affected-tests: {len(plan.covers)} changed files ({source}); '
         'owner, 2026-11-11: run what the diff can reach, and leave the full '

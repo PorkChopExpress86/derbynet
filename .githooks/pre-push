@@ -47,6 +47,20 @@ ROOT="$(git rev-parse --show-toplevel)"
 unset $(git rev-parse --local-env-vars)
 ZERO=0000000000000000000000000000000000000000
 
+# server/tools/dev.sh refuses a branch worktree with no DERBYNET_TEST_PREFIX
+# and lets a detached one through, as the copy the checks run in is, so the
+# hook refuses the pushing worktree here, before any run: #555's first two
+# pushes shared the derbynet-dev network and volumes (D115, #554 retro).
+if [ -z "${DERBYNET_TEST_PREFIX:-}" ] && git symbolic-ref -q HEAD >/dev/null &&
+   [ "$(git rev-parse --absolute-git-dir)" != \
+     "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+  echo "pre-push: $ROOT is a linked worktree and DERBYNET_TEST_PREFIX is unset," \
+       "so the checks would share the derbynet-dev image, volumes and names with" \
+       "every other unprefixed run (D115, #554 retro): export" \
+       "DERBYNET_TEST_PREFIX=<a name of this worktree's own> and push again" >&2
+  exit 1
+fi
+
 # A push in the same shell command as a pytest run, or as a read of a run's
 # output, goes out before anyone reads that result: #238 chained it after
 # the full suite, and #282 after `cat .../tasks/<id>.output` showed a red
@@ -418,6 +432,16 @@ run python tools/convert_generators.py --check
 run python tools/reschedule_deviations.py --check
 run python manage.py makemigrations --check --dry-run
 run python tools/golden_inputs.py --check
+# In the copy, the xdist half of the script first, about 20 s, so a failure
+# there stops the push before the serial run of about 11 min: #554's first
+# push failed a tuple assert and a one-shot read 11 min in (#554 retro), and
+# #373's made-up cite 15 min in (#373 retro). --quick refuses untracked
+# files, which the working tree that two pushed commits leave the checks in
+# may hold.
+if [ -n "$quick_first" ]; then
+  echo "pre-push: the xdist half of the source checks first (source-checks.sh --quick)" >&2
+  tools/source-checks.sh --quick
+fi
 echo "pre-push: tools/source-checks.sh, plan/tests among them" >&2
 tools/source-checks.sh
 }
@@ -429,9 +453,11 @@ if [ ! -f "$ROOT/server/tools/dev.sh" ]; then
        "dev image (D146, #549); merge origin/master into the branch" >&2
   exit 1
 fi
+quick_first=
+[ -z "$COPY" ] || quick_first=1
 checks_in_image() {
   (cd "$ROOT" && exec server/tools/dev.sh bash -e -o pipefail -c \
-    "$(declare -p ROOT pushed changed decisions); $(declare -f run_checks); run_checks") \
+    "$(declare -p ROOT pushed changed decisions quick_first); $(declare -f run_checks); run_checks") \
     </dev/null
 }
 if [ -n "$COPY" ]; then

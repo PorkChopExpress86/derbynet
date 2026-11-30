@@ -120,6 +120,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import errno
 import hashlib
 import importlib
 import os
@@ -260,6 +261,17 @@ def _lock(lock: Path, path: Path) -> None:
         raise Refused(
             f"another run (pid {owner}) holds {lock} for {path}; if that run"
             f" is gone, check git diff -- {path}, then remove the lock"
+        ) from None
+    except OSError as error:
+        # tools/dev.sh mounts a worktree's main .git read-only unless it is
+        # given --git-write: the #554 Spec reviewer's run stopped on a bare
+        # `[Errno 30] Read-only file system` (#554 retro).
+        if error.errno != errno.EROFS:
+            raise
+        raise Refused(
+            f"cannot take the lock {lock}: {lock.parent} is read-only; through"
+            " tools/dev.sh, give it --git-write, which mounts the main .git"
+            " writable"
         ) from None
     with os.fdopen(fd, "w") as held:
         held.write(str(os.getpid()))
