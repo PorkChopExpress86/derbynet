@@ -634,8 +634,19 @@ def _unparsed(path: Path, saved: bytes, mutated: bytes) -> str | None:
 def _unbound_reads(tree: ast.Module) -> set[str]:
     """The names `tree` reads and binds nowhere, in any scope, and Python
     does not provide; none when a star import may bind any name."""
-    # The builtins module's own names cover __name__, __spec__ and __loader__.
-    bound = set(dir(builtins)) | {"__file__"}
+    # The builtins module's own names cover __name__, __spec__ and __loader__;
+    # the rest Python sets in a module, a class body or a method (PR #571's
+    # review).
+    bound = set(dir(builtins)) | {
+        "__file__",
+        "__cached__",
+        "__path__",
+        "__builtins__",
+        "__annotations__",
+        "__class__",
+        "__module__",
+        "__qualname__",
+    }
     read = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):

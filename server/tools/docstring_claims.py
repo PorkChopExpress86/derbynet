@@ -621,7 +621,10 @@ def fix_rows(body: Path, out: Path, moved: list[tuple[int, str, str]]):
     """Writes `body` to `out` with each moved row's `file:line` rewritten
     where its claim is on one line, prints each, and returns the rows it
     left: #553's moves shifted about 50 rows by hand, twice (#553 retro)."""
-    lines = body.read_text().split("\n")
+    # Split as unfenced() numbers the rows, keeping each line's own ending:
+    # split("\n") miscounted a body with a form feed or U+2028 (PR #571's
+    # review).
+    lines = body.read_text().splitlines(keepends=True)
     left, fixed = [], []
     for n, cited, now in moved:
         if " or " in now:
@@ -630,8 +633,14 @@ def fix_rows(body: Path, out: Path, moved: list[tuple[int, str, str]]):
         name = cited.rsplit(":", 1)[0]
         lines[n - 1] = lines[n - 1].replace(cited, f"{name}:{now}", 1)
         fixed.append(f"{out}:{n}: fixed: {cited} -> {name}:{now}")
-    out.write_text("\n".join(lines))
-    print(*fixed, sep="\n")
+    try:
+        out.write_text("".join(lines))
+    except OSError as e:
+        why = f"docstring_claims.py: --fix cannot write {out}: {e.strerror}"
+        raise SystemExit(why) from None
+    if fixed:
+        print(*fixed, sep="\n")
+        print(f"The fixed body is {out}; post it, not {body}.")
     return left
 
 

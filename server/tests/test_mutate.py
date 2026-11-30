@@ -733,6 +733,15 @@ class Kind:
         "__name__",
         "__spec__",
         "__loader__",
+        # Python sets these in a module, a class body or a method (PR #571's
+        # review).
+        "__cached__",
+        "__path__",
+        "__builtins__",
+        "__annotations__",
+        "__class__",
+        "__module__",
+        "__qualname__",
         "len",
     ],
 )
