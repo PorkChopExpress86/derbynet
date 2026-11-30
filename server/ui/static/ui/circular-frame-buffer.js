@@ -44,8 +44,8 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // the page no frames (readyState 0, play() never settled), so the ring
   // stayed empty and no replay played (#553,
   // test_now_racing_lingers_through_a_replay_and_lands_again_after_it). PHP's ring
-  // keeps it off the page (website/js/circular-frame-buffer.js:19); D147
-  // has the port fix such a page defect (registry, replay.php).
+  // keeps it off the page (website/js/circular-frame-buffer.js:19); D12
+  // and #64 put such a fix in the port only (registry, replay.php).
   offscreen_video.setAttribute('aria-hidden', 'true');
   offscreen_video.style.cssText =
     'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';

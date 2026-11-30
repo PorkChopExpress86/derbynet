@@ -465,7 +465,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // the first grant names the cameras, and a change handled then replaced
   // the saved choice before the picker could find it
   // (test_a_size_the_camera_cannot_give_says_so_and_opens_its_own, #553;
-  // D147, registry, replay.php).
+  // D9's remembered choice, registry, replay.php).
   build_device_picker().then(function () {
     navigator.mediaDevices.ondevicechange = function () {
       var before = replay_el('device-picker').value;

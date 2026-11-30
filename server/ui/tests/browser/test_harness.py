@@ -211,13 +211,15 @@ def test_only_a_late_request_of_the_page_left_is_kept_out(
 @pytest.mark.parametrize(
     "navigation, aborted, reported, leaving",
     [
-        (True, False, [], True),
-        (True, True, ["cancelled"], True),
-        (False, False, ["cancelled"], False),
+        (True, None, [], True),
+        (True, B, ["cancelled"], True),
+        (True, A, ["cancelled"], True),
+        (False, None, ["cancelled"], False),
     ],
     ids=[
         "a-navigation-drops-it",
         "a-navigation-reports-a-page-abort",
+        "a-navigation-reports-a-page-abort-of-the-url-it-was-redirected-from",
         "another-request-reports-it",
     ],
 )
@@ -226,16 +228,17 @@ def test_a_held_cancel_waits_for_its_frame_s_next_request(
 ):
     """`InFlight.sent` drops a cancel `InFlight.cancelled` holds for a
     frame when the frame's next request is a navigation, unless the page
-    aborted that request itself, and reports it when the next request is
-    any other; it marks the frame `leaving` only while its last request is
-    a navigation's (#553)."""
+    aborted that request itself, by its URL or the URL it was redirected
+    from, and reports it when the next request is any other; it marks the
+    frame `leaving` only while its last request is a navigation's (#553)."""
     in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
     frame = _Fake(url=A)
     errors = []
     if aborted:
-        in_flight.aborted.add(B)
+        in_flight.aborted.add(aborted)
+    first_hop = _Fake(url=A, redirected_from=None)
     in_flight.cancelled(
-        _Fake(frame=frame, url=B, resource_type="fetch"),
+        _Fake(frame=frame, url=B, resource_type="fetch", redirected_from=first_hop),
         lambda: errors.append("cancelled"),
     )
     in_flight.sent(
@@ -1682,21 +1685,35 @@ def test_a_range_request_the_page_aborts_is_a_page_error(page, page_errors, even
     page_errors.errors.clear()
 
 
-# A page's own abort of a request held at its route: a fetch's signal, or
-# htmx's `htmx:abort` on an `hx-get`.
+# A fetch the page aborts once it is out.
+ABORT_FETCH = """(url) => { const stop = new AbortController();
+  fetch(url, {signal: stop.signal}).catch(() => {});
+  setTimeout(() => stop.abort(), 100); }"""
+
+# A page's own abort of a request held at its route, the URL it asks for,
+# and the path of the request that fails: a fetch's signal, htmx's
+# `htmx:abort` on an `hx-get`, a URL with a fragment (which
+# `request.url` lacks), and a URL under the page's `<base href>` (#553
+# review). A redirected request is
+# `test_a_held_cancel_waits_for_its_frame_s_next_request`'s, since a route
+# sees no redirect's later hop to hold.
 PAGE_ABORT = {
-    "fetch": """() => { const stop = new AbortController();
-      fetch('/held-request', {signal: stop.signal}).catch(() => {});
-      setTimeout(() => stop.abort(), 100); }""",
-    "htmx": """() => {
-      const d = document.createElement('div');
-      d.id = 'slow';
-      d.setAttribute('hx-get', '/held-request');
-      d.setAttribute('hx-trigger', 'go');
-      document.body.append(d);
-      htmx.process(d);
-      htmx.trigger(d, 'go');
-      setTimeout(() => htmx.trigger(d, 'htmx:abort'), 100); }""",
+    "fetch": (ABORT_FETCH, "/held-request", "/held-request"),
+    "htmx": (
+        """(url) => {
+          const d = document.createElement('div');
+          d.id = 'slow';
+          d.setAttribute('hx-get', url);
+          d.setAttribute('hx-trigger', 'go');
+          document.body.append(d);
+          htmx.process(d);
+          htmx.trigger(d, 'go');
+          setTimeout(() => htmx.trigger(d, 'htmx:abort'), 100); }""",
+        "/held-request",
+        "/held-request",
+    ),
+    "fragment": (ABORT_FETCH, "/held-request#part", "/held-request"),
+    "base": (ABORT_FETCH, "held-request", "/sub/held-request"),
 }
 
 
@@ -1708,16 +1725,115 @@ def test_a_page_abort_before_a_navigation_is_a_page_error(
     engines, though WebKit fails it as it fails a request a navigation
     cancels, and before the navigation's request (`PAGE_ABORTS`, #553
     review); htmx's console pair for it still counts as an abort."""
-    page.route("**/held-request", lambda route: None)
-    page.goto("/login/")
+    script, url, failed = PAGE_ABORT[how]
+    page.route("**/held-request*", lambda route: None)
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(
+            body='<base href="/sub/"><meta name="viewport" '
+            'content="width=device-width"><p>bare</p>',
+            content_type="text/html",
+        ),
+    )
+    page.goto("/bare-page" if how == "base" else "/login/")
     with page.expect_event("requestfailed"):
-        page.evaluate(PAGE_ABORT[how])
+        page.evaluate(script, url)
     page.goto("/login/?next")
     page.in_flight.report_held()
-    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
-    assert page_errors.errors == [f"request failed: {url} net::ERR_ABORTED"]
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [f"request failed: {origin}{failed} net::ERR_ABORTED"]
     assert page_errors.aborts == (how == "htmx")
     page_errors.errors.clear()
+
+
+def test_a_navigation_drops_the_cancels_the_page_did_not_abort(
+    page, page_errors, event
+):
+    """A request out when the page leaves, beside one the page aborted: only
+    the abort is a page error, in both engines, as in Chromium the
+    navigation's cancel has no report (#553 review)."""
+    page.route("**/held-request*", lambda route: None)
+    page.goto("/login/")
+    with page.expect_request("**/held-request?a"):
+        page.evaluate("() => { fetch('/held-request?a').catch(() => {}); }")
+    with page.expect_event("requestfailed"):
+        page.evaluate(ABORT_FETCH, "/held-request?b")
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [
+        f"request failed: {origin}/held-request?b net::ERR_ABORTED"
+    ]
+    page_errors.errors.clear()
+
+
+def test_a_stale_abort_mark_leaves_a_navigation_cancel_dropped(
+    page, page_errors, event
+):
+    """A signal aborted after its fetch ended aborts nothing, so a later
+    request to the same URL that a navigation cancels is still no page
+    error, as in Chromium (`InFlight.page_aborted`, #553 review)."""
+    calls = []
+
+    def handle(route):
+        calls.append(route)
+        if len(calls) == 1:
+            route.fulfill(body="ok")
+
+    page.route("**/held-request", handle)
+    page.goto("/login/")
+    page.evaluate(
+        """async () => { const stop = new AbortController();
+          await (await fetch('/held-request', {signal: stop.signal})).text();
+          stop.abort(); }"""
+    )
+    with page.expect_request("**/held-request"):
+        page.evaluate("() => { fetch('/held-request').catch(() => {}); }")
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+# A fetch and an XMLHttpRequest from a frame, each run to its end: what
+# each gave, or what it threw.
+FRAME_REQUESTS = """async () => {
+  const out = [];
+  try {
+    const r = await fetch('/login/', {signal: new AbortController().signal});
+    out.push('fetch ' + r.status);
+  } catch (e) { out.push('fetch threw ' + e); }
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/login/');
+    await new Promise((done) => { x.onloadend = done; x.send(); });
+    out.push('xhr ' + x.status);
+  } catch (e) { out.push('xhr threw ' + e); }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize("kind", ["srcdoc", "blank"])
+def test_page_aborts_leaves_each_frame_s_requests_alone(page, event, kind):
+    """A frame's fetch and XMLHttpRequest run as they do with no init
+    script: an about:srcdoc frame, and an iframe used as soon as it is
+    appended, on its first about:blank, where `PAGE_ABORTS` once threw for
+    a URL it resolved against `location.href` (#553 review)."""
+    page.goto("/login/")
+    if kind == "srcdoc":
+        page.evaluate(
+            """() => new Promise((ok) => { const f = document.createElement('iframe');
+              f.srcdoc = '<p>x</p>'; f.onload = ok; document.body.append(f); })"""
+        )
+        # one read: the frame's requests have run to their ends.
+        got = page.frames[-1].evaluate(FRAME_REQUESTS)
+    else:
+        # one read: the new frame's requests have run to their ends.
+        got = page.evaluate(
+            f"""() => {{ const f = document.createElement('iframe');
+              document.body.append(f);
+              return f.contentWindow.eval('(' + {FRAME_REQUESTS!r} + ')()'); }}"""
+        )
+    assert got == ["fetch 200", "xhr 200"]
 
 
 def test_webkit_fails_what_a_navigation_leaves(page, page_errors, event):

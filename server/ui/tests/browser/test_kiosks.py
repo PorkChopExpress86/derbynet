@@ -412,7 +412,22 @@ def hold_the_tap(page):
     """Holds the scene POST in a CDP session of the test's own and returns
     the function that lets it go, so the test lets the tap through only
     after it has released the board's polls (#316). Letting go ends the
-    hold, so a later tap posts as usual."""
+    hold, so a later tap posts as usual. WebKit has no CDP session, and
+    routes every request already (`page`), so there a route holds it."""
+    if page.context.browser.browser_type.name != "chromium":
+        routed = []
+        page.route("**/kiosks/scene/*", lambda route: routed.append(route))
+
+        def let_go_route():
+            for _ in range(500):
+                if routed:
+                    break
+                page.wait_for_timeout(20)
+            assert routed, "the tap sent no POST within 10 s"
+            page.unroute("**/kiosks/scene/*")
+            routed[0].fallback()
+
+        return let_go_route
     hold = page.context.new_cdp_session(page)
     paused = []
     hold.on("Fetch.requestPaused", lambda e: paused.append(e["requestId"]))
@@ -434,9 +449,6 @@ def hold_the_tap(page):
     return let_go
 
 
-@pytest.mark.chromium_only(
-    reason="a CDP session's Fetch domain, which holds the tap's POST (hold_the_tap)"
-)
 def test_a_tap_while_a_poll_is_out_is_not_lost(login, event):
     """A scene tapped while a board poll is in flight reaches the server,
     even when that poll's reply changes the board. Queued behind the poll,

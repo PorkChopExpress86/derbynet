@@ -499,7 +499,7 @@ class InFlight:
         # The frames whose last request was a navigation's, until they load.
         self.leaving = set()
         context.on("request", self.sent)
-        context.on("requestfinished", lambda r: self.requests.discard(r))
+        context.on("requestfinished", self.finished)
         context.on("requestfailed", lambda r: self.requests.discard(r))
         context.on("page", self.watch)
 
@@ -547,6 +547,24 @@ class InFlight:
             self.requests -= orphans
         self._urls[frame] = event["url"]
 
+    def finished(self, request):
+        self.requests.discard(request)
+        # A request that ended was not aborted, whatever a late mark says.
+        self.aborted -= _chain(request)
+
+    def page_aborted(self, url):
+        """Take the page's mark that it aborted a request to `url`
+        (`PAGE_ABORTS`), if one to `url` is out or held: a signal aborted
+        after its fetch ended marks a URL no request of it is out for, and
+        a later cancel of that URL by a navigation is still the navigation's
+        (`test_a_stale_abort_mark_leaves_a_navigation_cancel_dropped`)."""
+        out = set().union(*(_chain(r) for r in self.requests))
+        held = {
+            url for entries in self.held.values() for urls, _ in entries for url in urls
+        }
+        if url in out | held:
+            self.aborted.add(url)
+
     def cancelled(self, request, report):
         """Hold a request WebKit failed with `WEBKIT_CANCELLED` until its
         frame sends again, `report` being what reports it. A navigation
@@ -560,7 +578,7 @@ class InFlight:
         when the page aborted one of the held requests itself
         (`PAGE_ABORTS`, `test_a_page_abort_before_a_navigation_is_a_page_error`)."""
         frame = _frame_of(request)
-        self.held.setdefault(frame, []).append((request.url, report))
+        self.held.setdefault(frame, []).append((_chain(request), report))
         if request.resource_type == "xhr":
             self.xhr_frame = frame
 
@@ -572,7 +590,7 @@ class InFlight:
         (`test_webkit_fails_what_a_navigation_leaves`)."""
         if frame not in self.held:
             return False
-        self.held[frame].append((None, report))
+        self.held[frame].append((frozenset(), report))
         return True
 
     def report_held(self, frame=None):
@@ -589,12 +607,22 @@ class InFlight:
         else:
             self.leaving.discard(frame)
         if frame in self.held:
-            urls = {url for url, _ in self.held[frame]}
-            if request.is_navigation_request() and not urls & self.aborted:
-                del self.held[frame]
+            if request.is_navigation_request():
+                # Only the cancels the page aborted itself, and the errors
+                # held with each, are page errors; the rest are the
+                # navigation's, which Chromium reports none of
+                # (`test_a_navigation_drops_the_cancels_the_page_did_not_abort`).
+                keep = False
+                for urls, report in self.held.pop(frame):
+                    if urls:
+                        keep = bool(urls & self.aborted)
+                        self.aborted -= urls
+                    if keep:
+                        report()
             else:
+                for urls, _ in self.held[frame]:
+                    self.aborted -= urls
                 self.report_held(frame)
-            self.aborted -= urls
         referer = request.headers.get("referer")
         if (
             request.resource_type in self.ORPHANED
@@ -632,6 +660,17 @@ def _frame_of(request):
         return request.frame
     except Error:
         return None
+
+
+def _chain(request) -> frozenset:
+    """The URLs of `request` and of each request it was redirected from:
+    the page aborts the URL it asked for, and WebKit may fail a later hop
+    (`test_a_page_abort_before_a_navigation_is_a_page_error`, redirect)."""
+    urls = set()
+    while request is not None:
+        urls.add(request.url)
+        request = request.redirected_from
+    return frozenset(urls)
 
 
 def _sent_by(request):
@@ -738,6 +777,12 @@ def close_tab(page, tab):
 
 
 # How long `close_tab` waits under WebKit for a tab to send nothing more.
+# A reply's handler that navigates sends its request at once, so the slack
+# is WEBKIT_QUIET_MS - 0 = 250 ms for a request sent as the last one ends:
+# with the navigation 150 ms late the test still passes 20 in 20
+# (should-pass), and with WEBKIT_QUIET_MS = 0 it failed 3 runs in 40
+# (should-fail; `test_close_tab_closes_a_tab_whose_reply_navigates`, #553
+# review).
 WEBKIT_QUIET_MS = 250
 
 
@@ -860,9 +905,21 @@ WEBKIT_CANCELLED = "Load request cancelled"
 # itself, an XMLHttpRequest's `abort()` or a fetch's signal, since WebKit
 # gives that the same failure, in the same order, as a request a
 # navigation cancels (`InFlight.cancelled`, #553 review).
+# Each URL is resolved against the document's base, its fragment cut, as
+# Playwright's `request.url` has none, and nothing here stops the page's
+# own call: a URL it cannot resolve, as in an about:blank or about:srcdoc
+# frame before #553 review's fix, marks nothing
+# (`test_page_aborts_leaves_each_frame_s_requests_alone`). A Worker's
+# requests never pass through it, so under WebKit a Worker's cancel reads
+# as a navigation's.
 PAGE_ABORTS = """(() => {
-  const mark = (url) => { try { window.__derbynetAborted(url); } catch (e) {} };
-  const absolute = (url) => new URL(String(url), location.href).href;
+  const mark = (url) => {
+    try { if (url) window.__derbynetAborted(url); } catch (e) {}
+  };
+  const absolute = (url) => {
+    try { return new URL(String(url), document.baseURI).href.split('#')[0]; }
+    catch (e) { return null; }
+  };
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     this.__derbynetUrl = absolute(url);
@@ -875,12 +932,14 @@ PAGE_ABORTS = """(() => {
   };
   const fetch = window.fetch;
   window.fetch = function (input, init) {
-    const request = input instanceof Request ? input : null;
-    const signal = (init && init.signal) || (request && request.signal);
-    if (signal) {
-      const url = absolute(request ? request.url : input);
-      signal.addEventListener('abort', () => mark(url), { once: true });
-    }
+    try {
+      const request = input instanceof Request ? input : null;
+      const signal = (init && init.signal) || (request && request.signal);
+      if (signal) {
+        const url = absolute(request ? request.url : input);
+        signal.addEventListener('abort', () => mark(url), { once: true });
+      }
+    } catch (e) {}
     return fetch.apply(this, arguments);
   };
 })();"""
@@ -1057,7 +1116,7 @@ def page(browser, live_server, size, page_errors):
     in_flight = InFlight(context)
     if browser.browser_type.name != "chromium":
         context.expose_binding(
-            "__derbynetAborted", lambda source, url: in_flight.aborted.add(url)
+            "__derbynetAborted", lambda source, url: in_flight.page_aborted(url)
         )
         context.add_init_script(PAGE_ABORTS)
     page_errors.flush = in_flight.report_held
