@@ -50,6 +50,8 @@ def test_an_aborted_htmx_request_is_no_page_error(page, page_errors, event):
     expect(page.locator("#slow.htmx-request")).to_have_count(1)
     with page.expect_console_message(lambda m: m.text == "htmx:sendAbort"):
         page.evaluate("() => htmx.trigger('#slow', 'htmx:abort')")
+    # WebKit's cancel is held until the frame's next request (#553).
+    page.in_flight.report_held()
     assert page_errors.aborts == 1
 
 
@@ -137,7 +139,12 @@ def _joins(navigations, on, kind, referer):
     frame = _Fake(url=on)
     for event in navigations:
         in_flight.moved(frame, event)
-    request = _Fake(resource_type=kind, headers={"referer": referer}, frame=frame)
+    request = _Fake(
+        resource_type=kind,
+        headers={"referer": referer},
+        frame=frame,
+        is_navigation_request=lambda: False,
+    )
     in_flight.sent(request)
     return request in in_flight.requests
 
@@ -199,6 +206,53 @@ def test_only_a_late_request_of_the_page_left_is_kept_out(
     type: it outlives its page. Any request that could be the new page's
     own, or the same document's after `history.replaceState`, stays in."""
     assert _joins(navigations, on, kind, referer) is joins
+
+
+@pytest.mark.parametrize(
+    "navigation, aborted, reported, leaving",
+    [
+        (True, None, [], True),
+        (True, B, ["cancelled"], True),
+        (True, A, ["cancelled"], True),
+        (False, None, ["cancelled"], False),
+    ],
+    ids=[
+        "a-navigation-drops-it",
+        "a-navigation-reports-a-page-abort",
+        "a-navigation-reports-a-page-abort-of-the-url-it-was-redirected-from",
+        "another-request-reports-it",
+    ],
+)
+def test_a_held_cancel_waits_for_its_frame_s_next_request(
+    navigation, aborted, reported, leaving
+):
+    """`InFlight.sent` drops a cancel `InFlight.cancelled` holds for a
+    frame when the frame's next request is a navigation, unless the page
+    aborted that request itself, by its URL or the URL it was redirected
+    from, and reports it when the next request is any other; it marks the
+    frame `leaving` only while its last request is a navigation's (#553)."""
+    in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
+    frame = _Fake(url=A)
+    errors = []
+    if aborted:
+        in_flight.aborted.add(aborted)
+    first_hop = _Fake(url=A, redirected_from=None)
+    in_flight.cancelled(
+        _Fake(frame=frame, url=B, resource_type="fetch", redirected_from=first_hop),
+        lambda: errors.append("cancelled"),
+    )
+    in_flight.sent(
+        _Fake(
+            resource_type="document" if navigation else "fetch",
+            headers={},
+            frame=frame,
+            is_navigation_request=lambda: navigation,
+        )
+    )
+    assert errors == reported
+    assert in_flight.held == {}
+    assert in_flight.aborted == set()
+    assert (frame in in_flight.leaving) is leaving
 
 
 def test_only_a_new_document_moves_the_page_left(page):
@@ -333,6 +387,12 @@ def close_tab_in_time(page, tab):
 HOLD_S = 0.1
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "a CDP session: the test reads the block's own Network domain "
+        "(tab.blocker.send)"
+    )
+)
 @pytest.mark.parametrize("how", ["fetch", "xhr", "iframe", "image", "new-frame"])
 def test_close_tab_closes_a_tab_that_keeps_sending(page, event, how):
     """A reply's handler can send again on no timer, so a tab that does so
@@ -435,7 +495,10 @@ def test_close_tab_closes_a_tab_whose_reply_navigates(page, event, how):
         assert server.after_close(page) == (0, 0)
     assert page.in_flight.closed_with == []
     # one read: the tab is closed, so no later message can join the list.
-    assert navigated == ["navigates"]
+    # WebKit also logs the navigation the block refused (#553).
+    assert [
+        text for text in navigated if not conftest.WEBKIT_BLOCKED_LINE.fullmatch(text)
+    ] == ["navigates"]
 
 
 # Once the document loads: fetch `?again` on each end.
@@ -557,6 +620,9 @@ def test_close_tab_waits_for_a_request_sent_as_it_stops(page, event, monkeypatch
     page.in_flight.closed_with.clear()
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session: the test checks Chromium's URL block ends with it"
+)
 @pytest.mark.parametrize("freeze", [False, True])
 def test_a_cdp_block_ends_with_its_session(page, event, freeze):
     """Why `close_tab` keeps its block's CDP session open until the tab
@@ -608,6 +674,12 @@ def start_a_fast_poll(page):
         page.evaluate("() => setInterval(() => fetch('/held-request'), 10)")
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "Chromium's net::ERR_ABORTED for an empty 200 the page never reads, which "
+        "WebKit ends as finished"
+    )
+)
 def test_an_unread_empty_200_is_an_abort(page, page_errors, event):
     """Chromium ends an empty 200 that the page never reads with
     `net::ERR_ABORTED`, while the page is still open, and a 204 that the
@@ -967,6 +1039,9 @@ def test_the_settle_blocks_what_the_stops_leave(
     assert page_errors.errors == []
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session: the test blocks a request with Network.setBlockedURLs"
+)
 def test_a_blocked_request_before_the_settle_is_a_page_error(page, page_errors, event):
     """The page errors drop a request the settle's block failed, and only
     after the settle: the same failure before it still counts."""
@@ -982,6 +1057,9 @@ def test_a_blocked_request_before_the_settle_is_a_page_error(page, page_errors, 
     page_errors.errors.clear()
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session: the test fails a request inside the block's own CDP start"
+)
 def test_a_request_the_block_fails_while_it_starts_is_no_page_error(
     page, page_errors, event, monkeypatch
 ):
@@ -1026,9 +1104,16 @@ def test_the_block_outlasts_the_settle(page, event):
     page.wait_for_timeout(100)
     with page.expect_event("requestfailed") as failed:
         page.evaluate("() => { new Image().src = '/held-request?later'; }")
-    assert failed.value.failure == BLOCKED[0]
+    assert failed.value.failure == BLOCKED[0 if engine(page) == "chromium" else 2]
 
 
+@pytest.mark.chromium_only(
+    reason=(
+        "route.abort()'s error code: WebKit fails every abort with the block's own "
+        "text (test_webkit_names_every_abort_alike), so a failure after the block "
+        "reads as the block's"
+    )
+)
 def test_another_failure_after_the_settle_is_a_page_error(
     page, page_errors, event, monkeypatch
 ):
@@ -1072,6 +1157,9 @@ def drawn_font(page) -> list[str]:
     return [font["familyName"] for font in fonts["fonts"]]
 
 
+@pytest.mark.chromium_only(
+    reason="CDP's CSS.getPlatformFontsForNode, which names the font drawn"
+)
 @pytest.mark.parametrize("family", ["DejaVu Sans", "Liberation Sans"])
 def test_a_forced_font_draws_the_kiosk(
     browser_type, browser_type_launch_args, tmp_path, family
@@ -1094,6 +1182,9 @@ def test_a_font_not_installed_is_refused(tmp_path):
         font_config("No Such Font Sans", tmp_path)
 
 
+@pytest.mark.chromium_only(
+    reason="CDP's CSS.getPlatformFontsForNode, which names the font drawn"
+)
 def test_the_page_draws_the_font_asked_for(page):
     """The `page` fixture draws kiosk.css's stack in `DERBYNET_BROWSER_FONT`
     when it is set, and in this machine's fontconfig sans-serif when not."""
@@ -1207,6 +1298,9 @@ class Sent:
     def __init__(self, frame, resource_type):
         self.frame = frame
         self.resource_type = resource_type
+
+    def is_navigation_request(self):
+        return False
 
 
 class RefusedFrame:
@@ -1330,6 +1424,9 @@ def test_a_blank_link_followed_while_a_frame_navigates_is_tracked(page, event):
     close_tab(page, popup)
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session: the test blocks the barrier with Network.setBlockedURLs"
+)
 def test_the_barrier_blocked_before_the_settle_is_a_page_error(
     page, page_errors, event
 ):
@@ -1349,6 +1446,9 @@ def test_the_barrier_blocked_before_the_settle_is_a_page_error(
     page_errors.errors.clear()
 
 
+@pytest.mark.chromium_only(
+    reason="a CDP session: the test blocks a request with Network.setBlockedURLs"
+)
 def test_another_request_blocked_after_the_barrier_is_a_page_error(
     page, page_errors, event, monkeypatch
 ):
@@ -1496,4 +1596,435 @@ def test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts(
         lambda: not Counter(after) - Counter(seen),
         f"a request event for each of {after} (got {seen})",
     )
+    assert page_errors.errors == []
+
+
+# ----- a commit during the WebKit barrier's send (#553 review) ----------------
+
+# Stand-ins for the settle's stop. The first reloads the page and never
+# returns, so the commit ends its evaluate, once; run again, it sends the
+# barrier. The second does so every time, SEND_MS after it starts, and never
+# sends it.
+SEND_MS = 100
+RELOADS_ONCE = """(barrier) => {
+  if (sessionStorage.getItem('reloaded')) return void fetch(barrier).catch(() => {});
+  sessionStorage.setItem('reloaded', 'yes');
+  location.reload();
+  return new Promise(() => {});
+}"""
+RELOADS_EVERY_TIME = f"""() => {{
+  setTimeout(() => location.reload(), {SEND_MS});
+  return new Promise(() => {{}});
+}}"""
+
+
+def test_the_webkit_barrier_goes_again_after_a_commit_ends_its_send(
+    page, event, monkeypatch
+):
+    """A document that commits during the barrier's send ends the evaluate
+    with `CONTEXT_GONE`, which failed the settle of
+    `test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`
+    in some runs under WebKit. The barrier now goes again from the document
+    that committed, and ends. The route that answers it works in Chromium
+    too, so the test runs there."""
+    page.goto("/login/")
+    commits = []
+    page.on("framenavigated", lambda frame: commits.append(frame))
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_ONCE)
+        conftest._webkit_barrier(page)
+    assert commits == [page.main_frame]
+
+
+def test_the_webkit_barrier_raises_any_other_error_of_its_send(
+    page, event, monkeypatch
+):
+    """Only a commit's error sends the barrier again."""
+    page.goto("/login/")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            conftest, "STOP_SENDING", "() => { throw new Error('no commit'); }"
+        )
+        with pytest.raises(Error, match="no commit"):
+            conftest._webkit_barrier(page)
+
+
+# The barrier's wait in the test below, and how long past it the barrier may
+# take to give up.
+SHORT_BARRIER_MS = 2000
+BARRIER_SLACK_S = 2.0
+
+
+def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
+    page, event, monkeypatch
+):
+    """A page that commits during every send never sends the barrier, and
+    each pass of the wait then takes a send as well as the sleep the loop
+    counted, so the wait outran BARRIER_TIMEOUT_MS several times over (#553
+    review). It is now by the clock. Here the wait is SHORT_BARRIER_MS, each
+    send takes SEND_MS, and the page has nothing else to load. The barrier
+    gives up no sooner than the wait, and at most a pass after it:
+    BARRIER_SLACK_S less that pass is the slack, and BARRIER_SLACK_S is
+    twice FAKE_CLOCK_SETTLE_S, the settle's other bound. Counting sleeps,
+    the wait took the sends of all its passes longer, which is more."""
+    bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(content_type="text/html", body=bare),
+    )
+    page.goto("/bare-page")
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "BARRIER_TIMEOUT_MS", SHORT_BARRIER_MS)
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_EVERY_TIME)
+        start = time.monotonic()
+        with pytest.raises(
+            AssertionError, match=f"did not end within {SHORT_BARRIER_MS} ms"
+        ):
+            conftest._webkit_barrier(page)
+        took = time.monotonic() - start
+    assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
+    assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
+    passes = SHORT_BARRIER_MS // 20
+    assert passes * SEND_MS / 1000 > BARRIER_SLACK_S
+
+
+# ----- WebKit's failure texts (#553) -----------------------------------------
+
+# Each engine's failure text for `route.abort(code)`: Chromium names the
+# code, WebKit gives every code the text of its route's block.
+ABORT_TEXTS = {
+    "chromium": {
+        "failed": "net::ERR_FAILED",
+        "aborted": "net::ERR_ABORTED",
+        "blockedbyclient": "net::ERR_BLOCKED_BY_CLIENT.Inspector",
+    },
+    "webkit": dict.fromkeys(("failed", "aborted", "blockedbyclient"), BLOCKED[2]),
+}
+
+
+def engine(page) -> str:
+    return page.context.browser.browser_type.name
+
+
+@pytest.mark.parametrize("code", ["failed", "aborted", "blockedbyclient"])
+def test_webkit_names_every_abort_alike(page, page_errors, event, code):
+    """WebKit fails a request a route aborts with "Blocked by Web
+    Inspector", whatever the code, which is also the settle's block's text
+    there (`BLOCKED`). Before the settle such a failure is still a page
+    error."""
+    page.route("**/held-request", lambda route: route.abort(code))
+    page.goto("/login/")
+    with page.expect_event("requestfailed") as failed:
+        page.evaluate("() => { fetch('/held-request').catch(() => {}); }")
+    text = ABORT_TEXTS[engine(page)][code]
+    assert failed.value.failure == text
+    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
+    expected = [f"request failed: {url} {text}"]
+    # Chromium also logs a console line for each failure but its abort.
+    if engine(page) == "chromium" and code != "aborted":
+        expected.append(f"console: Failed to load resource: {text}")
+    wait_until(page, lambda: len(page_errors.errors) >= len(expected), "the errors")
+    assert sorted(page_errors.errors) == sorted(expected)
+    page_errors.errors.clear()
+
+
+def test_webkit_names_a_page_abort_cancelled(page, page_errors, event):
+    """A request the page aborts fails as `net::ERR_ABORTED` in Chromium and
+    "Load request cancelled" in WebKit; `failure()` reads both as Chromium's,
+    so the page error, and an `allow()` written for it, read the same."""
+    page.route("**/held-request", lambda route: None)
+    page.goto("/login/")
+    with page.expect_event("requestfailed") as failed:
+        page.evaluate(
+            """() => { const stop = new AbortController();
+              fetch('/held-request', {signal: stop.signal}).catch(() => {});
+              setTimeout(() => stop.abort(), 100); }"""
+        )
+    expected = {"chromium": "net::ERR_ABORTED", "webkit": conftest.WEBKIT_CANCELLED}
+    assert failed.value.failure == expected[engine(page)]
+    assert conftest.failure(failed.value) == "net::ERR_ABORTED"
+    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
+    # The page's next request, no navigation, tells WebKit's failure apart.
+    page.evaluate("() => { fetch('/login/').catch(() => {}); }")
+    wait_until(page, lambda: page_errors.errors, "the page error")
+    assert page_errors.errors == [f"request failed: {url} net::ERR_ABORTED"]
+    page_errors.errors.clear()
+
+
+def test_a_range_request_the_page_aborts_is_a_page_error(page, page_errors, event):
+    """A request with a Range header that the page aborts is a page error in
+    both engines: only the award kiosk allows WebKit's cancels of its
+    confetti video's range requests
+    (`test_kiosk_pages.py::test_the_award_kiosk_shows_the_current_award_at_the_nudge`,
+    #553)."""
+    page.route("**/held-request", lambda route: None)
+    page.goto("/login/")
+    with page.expect_event("requestfailed"):
+        page.evaluate(
+            """() => { const stop = new AbortController();
+              fetch('/held-request', {signal: stop.signal,
+                headers: {Range: 'bytes=0-'}}).catch(() => {});
+              setTimeout(() => stop.abort(), 100); }"""
+        )
+    url = f"{page.url.rsplit('/', 2)[0]}/held-request"
+    # The page's next request, no navigation, tells WebKit's failure apart.
+    page.evaluate("() => { fetch('/login/').catch(() => {}); }")
+    wait_until(page, lambda: page_errors.errors, "the page error")
+    assert page_errors.errors == [f"request failed: {url} net::ERR_ABORTED"]
+    page_errors.errors.clear()
+
+
+# A fetch the page aborts once it is out.
+ABORT_FETCH = """(url) => { const stop = new AbortController();
+  fetch(url, {signal: stop.signal}).catch(() => {});
+  setTimeout(() => stop.abort(), 100); }"""
+
+# A page's own abort of a request held at its route, the URL it asks for,
+# and the path of the request that fails: a fetch's signal, htmx's
+# `htmx:abort` on an `hx-get`, a URL with a fragment (which
+# `request.url` lacks), and a URL under the page's `<base href>` (#553
+# review). A redirected request is
+# `test_a_held_cancel_waits_for_its_frame_s_next_request`'s, since a route
+# sees no redirect's later hop to hold.
+PAGE_ABORT = {
+    "fetch": (ABORT_FETCH, "/held-request", "/held-request"),
+    "htmx": (
+        """(url) => {
+          const d = document.createElement('div');
+          d.id = 'slow';
+          d.setAttribute('hx-get', url);
+          d.setAttribute('hx-trigger', 'go');
+          document.body.append(d);
+          htmx.process(d);
+          htmx.trigger(d, 'go');
+          setTimeout(() => htmx.trigger(d, 'htmx:abort'), 100); }""",
+        "/held-request",
+        "/held-request",
+    ),
+    "fragment": (ABORT_FETCH, "/held-request#part", "/held-request"),
+    "base": (ABORT_FETCH, "held-request", "/sub/held-request"),
+}
+
+
+@pytest.mark.parametrize("how", PAGE_ABORT)
+def test_a_page_abort_before_a_navigation_is_a_page_error(
+    page, page_errors, event, how
+):
+    """A request the page aborts and then leaves is a page error in both
+    engines, though WebKit fails it as it fails a request a navigation
+    cancels, and before the navigation's request (`PAGE_ABORTS`, #553
+    review); htmx's console pair for it still counts as an abort."""
+    script, url, failed = PAGE_ABORT[how]
+    page.route("**/held-request*", lambda route: None)
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(
+            body='<base href="/sub/"><meta name="viewport" '
+            'content="width=device-width"><p>bare</p>',
+            content_type="text/html",
+        ),
+    )
+    page.goto("/bare-page" if how == "base" else "/login/")
+    with page.expect_event("requestfailed"):
+        page.evaluate(script, url)
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [f"request failed: {origin}{failed} net::ERR_ABORTED"]
+    assert page_errors.aborts == (how == "htmx")
+    page_errors.errors.clear()
+
+
+def test_a_navigation_drops_the_cancels_the_page_did_not_abort(
+    page, page_errors, event
+):
+    """A request out when the page leaves, beside one the page aborted: only
+    the abort is a page error, in both engines, as in Chromium the
+    navigation's cancel has no report (#553 review)."""
+    page.route("**/held-request*", lambda route: None)
+    page.goto("/login/")
+    with page.expect_request("**/held-request?a"):
+        page.evaluate("() => { fetch('/held-request?a').catch(() => {}); }")
+    with page.expect_event("requestfailed"):
+        page.evaluate(ABORT_FETCH, "/held-request?b")
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [
+        f"request failed: {origin}/held-request?b net::ERR_ABORTED"
+    ]
+    page_errors.errors.clear()
+
+
+def test_a_stale_abort_mark_leaves_a_navigation_cancel_dropped(
+    page, page_errors, event
+):
+    """A signal aborted after its fetch ended aborts nothing, so a later
+    request to the same URL that a navigation cancels is still no page
+    error, as in Chromium (`InFlight.page_aborted`, #553 review)."""
+    calls = []
+
+    def handle(route):
+        calls.append(route)
+        if len(calls) == 1:
+            route.fulfill(body="ok")
+
+    page.route("**/held-request", handle)
+    page.goto("/login/")
+    page.evaluate(
+        """async () => { const stop = new AbortController();
+          await (await fetch('/held-request', {signal: stop.signal})).text();
+          stop.abort(); }"""
+    )
+    with page.expect_request("**/held-request"):
+        page.evaluate("() => { fetch('/held-request').catch(() => {}); }")
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+# A fetch and an XMLHttpRequest from a frame, each run to its end: what
+# each gave, or what it threw.
+FRAME_REQUESTS = """async () => {
+  const out = [];
+  try {
+    const r = await fetch('/login/', {signal: new AbortController().signal});
+    out.push('fetch ' + r.status);
+  } catch (e) { out.push('fetch threw ' + e); }
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/login/');
+    await new Promise((done) => { x.onloadend = done; x.send(); });
+    out.push('xhr ' + x.status);
+  } catch (e) { out.push('xhr threw ' + e); }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize("kind", ["srcdoc", "blank"])
+def test_page_aborts_leaves_each_frame_s_requests_alone(page, event, kind):
+    """A frame's fetch and XMLHttpRequest run as they do with no init
+    script: an about:srcdoc frame, and an iframe used as soon as it is
+    appended, on its first about:blank, where `PAGE_ABORTS` once threw for
+    a URL it resolved against `location.href` (#553 review)."""
+    page.goto("/login/")
+    if kind == "srcdoc":
+        page.evaluate(
+            """() => new Promise((ok) => { const f = document.createElement('iframe');
+              f.srcdoc = '<p>x</p>'; f.onload = ok; document.body.append(f); })"""
+        )
+        # one read: the frame's requests have run to their ends.
+        got = page.frames[-1].evaluate(FRAME_REQUESTS)
+    else:
+        # one read: the new frame's requests have run to their ends.
+        got = page.evaluate(
+            f"""() => {{ const f = document.createElement('iframe');
+              document.body.append(f);
+              return f.contentWindow.eval('(' + {FRAME_REQUESTS!r} + ')()'); }}"""
+        )
+    assert got == ["fetch 200", "xhr 200"]
+
+
+def test_webkit_fails_what_a_navigation_leaves(page, page_errors, event):
+    """A fetch and an htmx request out when their document is left:
+    Chromium reports no end for them, and WebKit fails each with "Load
+    request cancelled", and htmx logs `htmx:afterRequest` and
+    `htmx:sendError` for its own, which are no page errors, as Chromium's
+    silence is none. The same text for a request the page aborts still is
+    (`test_webkit_names_a_page_abort_cancelled`)."""
+    page.route("**/held-request*", lambda route: None)
+    page.goto("/login/")
+    with page.expect_request("**/held-request?htmx"):
+        page.evaluate(
+            """() => {
+              fetch('/held-request').catch(() => {});
+              const d = document.createElement('div');
+              d.setAttribute('hx-get', '/held-request?htmx');
+              d.setAttribute('hx-trigger', 'go');
+              document.body.append(d);
+              htmx.process(d);
+              htmx.trigger(d, 'go');
+            }"""
+        )
+    if engine(page) == "webkit":
+        with page.expect_event("console", lambda m: m.text == "htmx:sendError"):
+            page.goto("/login/?again")
+    else:
+        page.goto("/login/?again")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+def test_a_beacon_the_block_refuses_is_no_page_error(page, page_errors, event):
+    """WebKit logs a console error for a beacon its route refuses. After the
+    settle the block's refusal is no page error; before it, the same
+    refusal by a test's route is."""
+    page.route("**/held-request", lambda route: route.abort())
+    page.goto("/login/")
+    page.evaluate("() => navigator.sendBeacon('/held-request')")
+    # Each engine's failure and console line, which Chromium logs after the
+    # failure: a wait on the first error alone let the line through to the
+    # end on CI (#553).
+    wait_until(page, lambda: len(page_errors.errors) == 2, "the two page errors")
+    assert len(page_errors.errors) == 2, page_errors.errors
+    page_errors.errors.clear()
+    page.unroute("**/held-request")
+    assert _settle(page) == []
+    with page.expect_event("requestfailed"):
+        page.evaluate("() => navigator.sendBeacon('/held-request?later')")
+    # one read: WebKit logs its console lines before the failure, and
+    # Chromium logs none for a request the block refuses.
+    assert page_errors.errors == []
+
+
+def test_a_refused_fetch_once_the_page_has_loaded_is_a_page_error(
+    page, page_errors, event
+):
+    """The refusal `test_a_fetch_as_the_page_leaves_is_no_page_error` lets
+    through is a page error once the page it left has loaded: `leaving`
+    ends at the load, not only at the frame's next request, which a page
+    with no subresource never sends (#553 review)."""
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(
+            body='<meta name="viewport" content="width=device-width"><p>bare</p>',
+            content_type="text/html",
+        ),
+    )
+    page.goto("/bare-page")
+    page.evaluate("() => { fetch('file:///etc/hostname').catch(() => {}); }")
+    expected = {
+        "chromium": [
+            "console: Fetch API cannot load file:///etc/hostname. "
+            'URL scheme "file" is not supported.'
+        ],
+        "webkit": [
+            "console: Cross origin requests are only supported for HTTP.",
+            "pageerror: //etc/hostname due to access control checks.",
+        ],
+    }[engine(page)]
+    wait_until(
+        page, lambda: len(page_errors.errors) == len(expected), "the page errors"
+    )
+    assert page_errors.errors == expected
+    page_errors.errors.clear()
+
+
+def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
+    """A fetch a page's poll starts once its navigation is under way:
+    WebKit refuses it with the page error "URL due to access control
+    checks." and no request, where Chromium sends nothing, as the replay
+    page's 250 ms poll showed (`test_debug_shows_the_log_on_both_pages`,
+    #553). The poll catches its fetch's failure, as the pages' polls do."""
+    refused = []
+    page.on("pageerror", lambda e: refused.append(str(e)))
+    page.goto("/login/")
+    page.evaluate(
+        "() => setInterval(() => fetch('/login/?as-it-leaves').catch(() => {}), 5)"
+    )
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    if engine(page) == "webkit":
+        assert refused and all(map(conftest.WEBKIT_LEFT_FETCH.fullmatch, refused))
+    # one read: the refusals came before the commit the goto waited for.
     assert page_errors.errors == []

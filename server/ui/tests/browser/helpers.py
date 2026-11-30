@@ -124,3 +124,34 @@ def post_message(page, message):
     """Post `message` to `page`, as replay.js posts to its kiosk frame, and
     return once the page has handled it."""
     page.evaluate(POST_MESSAGE, message)
+
+
+# How many moves `drag_by_steps` makes from the handle to the drop point.
+DRAG_STEPS = 20
+
+
+def drag_by_steps(page, handle, row):
+    """Drag `handle` with the mouse, as a person does, in `DRAG_STEPS`
+    moves, and drop it on the middle of `row`, so the dragged row takes
+    its place: Sortable swaps the two once the dragged row covers it, from
+    above or below alike (a drop a quarter of the row's height from either
+    edge gave the same order in #553's mutate.py round). Playwright's
+    `drag_to` makes one move, on which WebKit's Sortable left the groups
+    list as it was (`test_groups.py`), and one step fails here too, where
+    these reach the drop point's order in both engines (#553)."""
+    row.scroll_into_view_if_needed()
+    handle.scroll_into_view_if_needed()
+    # Both rows are in view now, and nothing moves them before the press.
+    start = handle.bounding_box()  # one read: the press point, in view
+    box = row.bounding_box()  # one read: the drop point, in view
+    y = box["y"] + box["height"] / 2
+    x = start["x"] + start["width"] / 2
+    y0 = start["y"] + start["height"] / 2
+    page.mouse.move(x, y0)
+    page.mouse.down()
+    for step in range(1, DRAG_STEPS + 1):
+        page.mouse.move(x, y0 + (y - y0) * step / DRAG_STEPS)
+        # A frame between moves: with none, the row stopped short of the
+        # drop point 15 runs in 20 (#553 review).
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+    page.mouse.up()

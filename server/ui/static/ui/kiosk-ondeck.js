@@ -37,6 +37,11 @@
     var cols = document.createElement('colgroup');
     if (interleaved) cols.appendChild(cell('col', null, 'k-master'));
     cols.appendChild(cell('col', null, interleaved ? 'k-label k-wide' : 'k-label'));
+    // A column of its own for each lane: with the label's alone, WebKit's
+    // fixed layout widened the label's column to 219 of 390 px when the
+    // first row was a round's divider, and squeezed the lanes (#553,
+    // test_the_label_column_keeps_its_width_under_a_divider).
+    for (var i = 0; i < nlanes; i++) cols.appendChild(cell('col'));
     var row = null;
     var lane = 0;
     var roundid = 0;

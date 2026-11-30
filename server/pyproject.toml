@@ -58,4 +58,5 @@ markers = [
     "golden: replays the PHP golden fixtures (#7); the parity gate runs them",
     "browser: drives the pages in Chromium with Playwright (#40); run with -m browser",
     "sizes(*names, reason): runs a browser test at these sizes only, and deselects its other sizes at collection (#366)",
+    "chromium_only(reason): skips a browser test under any other --browser, the reason naming what stops it there: a Chromium API or flag, or a WebKit or Playwright gap (#553)",
 ]

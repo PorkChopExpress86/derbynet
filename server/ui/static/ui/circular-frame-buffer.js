@@ -40,6 +40,16 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // Without this, iOS produces NotAllowedError at play().
   offscreen_video.playsInline = true;
   offscreen_video.muted = true;
+  // In the page, 1 px and unseen, before play(): WebKit gave a video off
+  // the page no frames (readyState 0, play() never settled), so the ring
+  // stayed empty and no replay played (#553,
+  // test_now_racing_lingers_through_a_replay_and_lands_again_after_it). PHP's ring
+  // keeps it off the page (website/js/circular-frame-buffer.js:19); D12
+  // and #64 put such a fix in the port only (registry, replay.php).
+  offscreen_video.setAttribute('aria-hidden', 'true');
+  offscreen_video.style.cssText =
+    'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(offscreen_video);
 
   var offscreen_canvas = document.createElement('canvas');
   offscreen_canvas.width = offscreen_video.width;
@@ -119,6 +129,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       console.log('g_recorder has changed, so stopping the ' + now_msg + ' recorder.');
       this_cfb.stop_recording();
       offscreen_video.srcObject = null;
+      offscreen_video.remove();
     }
   }
 
@@ -136,6 +147,15 @@ function CircularFrameBuffer(stream, length_ms, fps) {
 
   this.stop_recording = function () {
     recording = false;
+  };
+
+  // Stops the ring for good and takes its video out of the page, which a
+  // stopped ring's loop no longer does when the page replaces it
+  // (test_replay.py::test_a_stopped_ring_replaced_leaves_one_video, #553).
+  this.release = function () {
+    recording = false;
+    offscreen_video.srcObject = null;
+    offscreen_video.remove();
   };
 
   this.width = function () { return offscreen_video.width; };

@@ -18,7 +18,13 @@ from racing.services import (
     timer,
 )
 from racing.services.rounds import FollowOn, playlist_finalists
-from ui.tests.browser.conftest import assert_accessible, dismiss_toasts, shoot
+from ui.tests.browser.conftest import (
+    BLOCKED,
+    assert_accessible,
+    dismiss_toasts,
+    htmx_post,
+    shoot,
+)
 from ui.tests.race import (
     add_racers,
     chart,
@@ -439,8 +445,12 @@ def test_schedule_race_and_round_controls(login, event):
     dismiss_toasts(page)
     wolves.get_by_role("button", name="Unschedule").click()
     expect(sheet(page)).to_contain_text("has a schedule of 6 heats")
-    sheet(page).get_by_role("button", name="Unschedule 6 heats").click()
-    expect(wolves.get_by_role("button", name="Schedule")).to_be_visible()
+    # The reply comes before the reload below, which in WebKit cancelled
+    # it; a plain "Schedule" also named "Unschedule", so its wait passed
+    # at once (#553).
+    with htmx_post(page, "/unschedule/"):
+        sheet(page).get_by_role("button", name="Unschedule 6 heats").click()
+    expect(wolves.get_by_role("button", name="Schedule", exact=True)).to_be_visible()
 
     run_heat(event)
     page.reload()
@@ -544,7 +554,9 @@ def test_a_poll_that_fails_otherwise_still_fails_the_test(login, event, page_err
     page.route("**/dashboard/live/**", lambda route: route.abort("failed"))
     page.wait_for_event("requestfailed", timeout=5000)
     failed = [e for e in page_errors.errors if "/dashboard/live/" in e]
-    assert failed and "ERR_FAILED" in failed[0]
+    # WebKit fails every route.abort() alike (BLOCKED, #553).
+    text = {"chromium": "net::ERR_FAILED", "webkit": BLOCKED[2]}
+    assert failed and text[page.context.browser.browser_type.name] in failed[0]
     page.unroute("**/dashboard/live/**")
     page_errors.errors.clear()
     page_errors.allow(".*")

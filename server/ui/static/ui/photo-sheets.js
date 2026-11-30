@@ -151,6 +151,12 @@ document.addEventListener('alpine:init', () => {
             viewMode: 1,
             autoCropArea: 0.9,
             background: false,
+            // The work render is already upright (media/photos.py applies
+            // exif_transpose to every render), so Cropper.js need not read
+            // it again by XMLHttpRequest for its orientation; a delete's
+            // swap aborted that read (test_photos.py::
+            // test_deleting_from_the_crop_sheet_as_it_opens_aborts_no_request, #553).
+            checkOrientation: false,
             crop: (e) => this.fill(e.detail),
             ready: () => { this.ready = true; },
           });

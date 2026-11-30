@@ -21,6 +21,7 @@ from ui.tests.browser.conftest import (
     no_sideways_scroll,
     shoot,
 )
+from ui.tests.browser.helpers import drag_by_steps
 from ui.tests.race import add_racers, race_setup, scheduled
 
 
@@ -161,6 +162,46 @@ def test_a_partition_named_like_another_shows_name_taken(login, event):
     error = sheet(page).locator('[data-error="name-taken"]')
     expect(error).to_contain_text("lions")
     assert Partition.objects.filter(event=event).count() == 3
+
+
+# Runs the page's animation frames by hand: `frame()` runs the ones asked
+# for so far. The first frame asked for comes by itself: with `early`, in the
+# task that asked for it, before Alpine's `$nextTick` timer; without, after
+# a timer that a timer set, which is after it.
+HAND_FRAMES = """(early) => {
+  const asked = [];
+  let first = early
+    ? (frame) => queueMicrotask(frame)
+    : (frame) => setTimeout(() => setTimeout(frame));
+  window.frame = () => asked.splice(0).forEach((callback) => callback(0));
+  window.requestAnimationFrame = (callback) => {
+    asked.push(callback);
+    if (first) first(window.frame);
+    first = null;
+  };
+}"""
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["frame_first", "tick_first"])
+def test_a_field_clicked_as_its_sheet_shows_keeps_the_typing(login, event, early):
+    """Alpine shows a sheet on an animation frame, and the sheet then moves
+    the focus to its close button. Asked for from `$nextTick`, a timer, that
+    focus came a frame after the show whenever a frame came before the
+    timer, and a field clicked between them lost the focus and what was
+    typed next: `test_partition_add_rename_delete_and_ranges` added a den
+    with no name under WebKit (#553). The sheet now asks for its frame as it
+    opens, so the focus moves on the frame that shows it. Here the first
+    frame comes before Alpine's timer or after it, and the next by hand,
+    once the field has been clicked."""
+    dens(event)
+    page = open_groups(page_of(login))
+    page.evaluate(HAND_FRAMES, early)
+    page.get_by_role("button", name="Dens", exact=True).click()
+    field = sheet(page).get_by_label("New den")
+    field.click()
+    page.evaluate("() => window.frame()")
+    page.keyboard.type("Bears")
+    expect(field).to_have_value("Bears")
 
 
 def test_check_ins_edit_partitions_link_opens_the_partitions_sheet(login, event):
@@ -320,6 +361,15 @@ def test_the_move_sheet_on_a_desktop(login, event):
     shoot(page, "groups-move-sheet", full_page=False)
 
 
+@pytest.mark.chromium_only(
+    "desktop",
+    reason=(
+        "Playwright's drag_to, which sends one mouse move: under WebKit the "
+        "partition drag saves nothing and its htmx_post times out, 3 runs in 3 "
+        "(#553 review), where the stepped drag "
+        "(test_reorder_groups_subgroups_and_partitions_by_a_stepped_drag) reorders"
+    ),
+)
 def test_reorder_groups_subgroups_and_partitions(login, event):
     """By drag handle on a desktop and by the row menu on a phone."""
     dens(event)
@@ -373,6 +423,58 @@ def test_reorder_groups_subgroups_and_partitions(login, event):
             row_menu(page, names[-1], "den")
             with saved(page):
                 menu_item(page, "Move up")
+    assert order(event, Subgroup)[0] == names[-1]
+
+
+def row_of(handle):
+    """The row a drag handle reorders."""
+    return handle.locator("xpath=ancestor::li[1]")
+
+
+def drag_to_top(page, scope, name, first):
+    """Drag `name`'s row onto `first`'s, the list's top row, in many mouse
+    moves (`drag_by_steps`)."""
+    drag_by_steps(
+        page,
+        scope.get_by_role("button", name=f"Drag to reorder {name}"),
+        row_of(scope.get_by_role("button", name=f"Drag to reorder {first}")),
+    )
+
+
+@pytest.mark.sizes(
+    "desktop", reason="the phone reorders by the row menu, not by a drag"
+)
+def test_reorder_groups_subgroups_and_partitions_by_a_stepped_drag(login, event):
+    """The desktop drags of `test_reorder_groups_subgroups_and_partitions`
+    in many mouse moves, each dropped past the top row's middle, which
+    reorder in WebKit too (#553): the dragged row lands at the top."""
+    dens(event)
+    page = open_groups(page_of(login))
+    page.wait_for_function("window.Sortable !== undefined")
+    with saved(page):
+        drag_to_top(page, page, "Parents", "Lions")
+    expect(page.locator("[data-groups-list] > li").first).to_have_attribute(
+        "data-label", "Parents"
+    )
+    assert order(event, Group)[0] == "Parents"
+
+    page.get_by_role("button", name="Dens", exact=True).click()
+    body = sheet(page).locator("[data-partitions-sheet]")
+    expect(body).to_be_visible()
+    first = order(event, Partition)[0]
+    last = order(event, Partition)[-1]
+    with saved(page):
+        drag_to_top(page, body, last, first)
+    assert order(event, Partition)[0] == last
+    body.get_by_role("button", name="Done").click()
+    expect(sheet(page)).to_be_hidden()
+
+    groups.form_groups_by_rule(event, "one-group")
+    open_groups(page)
+    page.wait_for_function("window.Sortable !== undefined")
+    names = order(event, Subgroup)
+    with saved(page):
+        drag_to_top(page, page, names[-1], names[0])
     assert order(event, Subgroup)[0] == names[-1]
 
 
