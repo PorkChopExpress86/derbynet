@@ -15,8 +15,8 @@ from ui.tests.roles import ROLES
 # polls replay.message every 250 ms, as replay.php does (replay.php:54-87,
 # #53), and the timer test page polls its test heat every 500 ms
 # (`TEST_POLL_MS`), which met Chromium's idle only in the gap before its
-# first poll, a gap WebKit's later load closed (#553). They are checked
-# once loaded.
+# first poll, a gap WebKit's later load closed (#553), so in both engines
+# its idle was a race. They are checked once loaded.
 NEVER_IDLE = {"replay", "timer-test"}
 
 

@@ -140,11 +140,9 @@ def drag_by_steps(page, handle, row, past: str):
     these reach the drop point's order in both engines (#553)."""
     row.scroll_into_view_if_needed()
     handle.scroll_into_view_if_needed()
-    # one read: the rows are scrolled into view and nothing moves them
-    # before the press.
-    start = handle.bounding_box()
-    # one read: the drop row, read once for the same reason.
-    box = row.bounding_box()
+    # Both rows are in view now, and nothing moves them before the press.
+    start = handle.bounding_box()  # one read: the press point, in view
+    box = row.bounding_box()  # one read: the drop point, in view
     quarter = box["height"] / 4
     y = box["y"] + quarter if past == "top" else box["y"] + box["height"] - quarter
     x = start["x"] + start["width"] / 2
