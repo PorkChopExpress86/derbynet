@@ -126,25 +126,25 @@ def post_message(page, message):
     page.evaluate(POST_MESSAGE, message)
 
 
-# How many moves `drag_by_steps` makes from the handle to the drop point,
-# and the pause after each.
+# How many moves `drag_by_steps` makes from the handle to the drop point.
 DRAG_STEPS = 20
-DRAG_PAUSE_MS = 25
 
 
 def drag_by_steps(page, handle, row, past: str):
     """Drag `handle` with the mouse, as a person does, in `DRAG_STEPS`
-    moves `DRAG_PAUSE_MS` apart, and drop it a quarter of `row`'s height
-    from its top (`past="top"`) or from its bottom (`past="bottom"`), past
-    the row's middle, so the dragged row lands before or after it.
-    Playwright's `drag_to` makes one move, on which WebKit's Sortable
-    reorders nothing, and 15 moves with no pause moved the row one place
-    in both engines, where these reach the drop point's order in both
-    (#553)."""
+    moves, and drop it a quarter of `row`'s height from its top
+    (`past="top"`) or from its bottom (`past="bottom"`), past the row's
+    middle, so the dragged row lands before or after it. Playwright's
+    `drag_to` makes one move, on which WebKit's Sortable left the groups
+    list as it was (`test_groups.py`), and one step fails here too, where
+    these reach the drop point's order in both engines (#553)."""
     row.scroll_into_view_if_needed()
     handle.scroll_into_view_if_needed()
-    start = handle.bounding_box()  # one read: the press point
-    box = row.bounding_box()  # one read: the drop point
+    # one read: the rows are scrolled into view and nothing moves them
+    # before the press.
+    start = handle.bounding_box()
+    # one read: the drop row, read once for the same reason.
+    box = row.bounding_box()
     quarter = box["height"] / 4
     y = box["y"] + quarter if past == "top" else box["y"] + box["height"] - quarter
     x = start["x"] + start["width"] / 2
@@ -153,5 +153,7 @@ def drag_by_steps(page, handle, row, past: str):
     page.mouse.down()
     for step in range(1, DRAG_STEPS + 1):
         page.mouse.move(x, y0 + (y - y0) * step / DRAG_STEPS)
-        page.wait_for_timeout(DRAG_PAUSE_MS)
+        # A frame between moves: with none, the row stopped short of the
+        # drop point 15 runs in 20 (#553 review).
+        page.evaluate("() => new Promise(requestAnimationFrame)")
     page.mouse.up()
