@@ -1873,15 +1873,18 @@ def test_a_beacon_the_block_refuses_is_no_page_error(page, page_errors, event):
     page.route("**/held-request", lambda route: route.abort())
     page.goto("/login/")
     page.evaluate("() => navigator.sendBeacon('/held-request')")
-    wait_until(page, lambda: page_errors.errors, "the page error")
-    assert page_errors.errors
+    # Each engine's failure and console line, which Chromium logs after the
+    # failure: a wait on the first error alone let the line through to the
+    # end on CI (#553).
+    wait_until(page, lambda: len(page_errors.errors) == 2, "the two page errors")
+    assert len(page_errors.errors) == 2, page_errors.errors
     page_errors.errors.clear()
     page.unroute("**/held-request")
     assert _settle(page) == []
     with page.expect_event("requestfailed"):
         page.evaluate("() => navigator.sendBeacon('/held-request?later')")
-    page.wait_for_timeout(200)
-    # One read: the console line, where there is one, came with the failure.
+    # one read: WebKit logs its console lines before the failure, and
+    # Chromium logs none for a request the block refuses.
     assert page_errors.errors == []
 
 
