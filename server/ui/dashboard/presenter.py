@@ -155,12 +155,6 @@ class RoundCard:
         return round(100 * self.passed / self.roster_size)
 
     @property
-    def scheduled_percent(self) -> int:
-        if not self.roster_size:
-            return 0
-        return round(100 * self.scheduled_racers / self.roster_size)
-
-    @property
     def departed(self) -> int:
         return sum(1 for a in self.adjustments if a["why"] == "departed")
 
@@ -175,10 +169,6 @@ def _category(round: dict) -> str:
     if round["heats_run"] > 0:
         return "done-racing"
     return "not-yet-scheduled"
-
-
-def _who(a: dict) -> str:
-    return f"{car(a['carnumber'])} {racer_name(a['firstname'], a['lastname'])}"
 
 
 def round_buttons(round: dict, current_id: int, lanes: int) -> tuple[list[str], str]:
@@ -406,7 +396,6 @@ def present(payload: dict, extras: Extras | None = None) -> dict:
     emptied = in_round and not extras.held and not payload["racers"]
     rounds = payload["rounds"]
     done = completed_rounds(rounds, payload["classes"])
-    timer_test_running = extras.test_live
     not_added = []
     for r in rounds:
         if r["heats_scheduled"] <= r["heats_run"]:
@@ -464,7 +453,7 @@ def present(payload: dict, extras: Extras | None = None) -> dict:
             "age": extras.replay_age,
             "connected": replay.get("connected", False),
         },
-        "timer_test_running": timer_test_running,
+        "timer_test_running": extras.test_live,
         "refused_results": payload.get("refused-results", 0),
         "not_racing": not current["now_racing"],
         "groups": groups,
