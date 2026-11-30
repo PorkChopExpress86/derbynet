@@ -537,6 +537,14 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
     ),
     "replay.php": (
         "D20: a 301 to /replay/, the query string kept.",
+        "D147: the ring's video sits in the page, 1 px and unseen, and leaves"
+        " it when the ring is replaced; WebKit gives a video off the page no"
+        " frames, and PHP's is never in the page"
+        " (website/js/circular-frame-buffer.js:19).",
+        "D147: the camera-change handler goes on once the camera picker is"
+        " built; WebKit fires devicechange as the first grant names the"
+        " cameras, which replaced the saved choice, and PHP's handler goes on"
+        " first (replay.php:249).",
         "D5, D9, D16: needs CONTROL_RACE, the replay login; PHP's page is"
         " anonymous, so the owner ran it in a browser kept logged out.",
         "D9: the setup picks the camera, the resolution and the frame rate,"

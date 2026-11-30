@@ -87,25 +87,32 @@ def track_settings(page) -> dict:
     )
 
 
+# Each engine's two cameras, by label: Chromium's fake ones
+# (--use-fake-device-for-media-stream) and WebKit's mock ones, which
+# `engine_options` grants (#553).
+CAMERAS = {
+    "chromium": ("fake_device_0", "fake_device_1"),
+    "webkit": ("Mock video device 1", "Mock video device 2"),
+}
+
+
+def cameras(page) -> tuple[str, str]:
+    return CAMERAS[page.context.browser.browser_type.name]
+
+
 # ----- the setup screen ------------------------------------------------------------
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
-        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
-        " sizes they give"
-    )
-)
 def test_the_camera_resolution_and_frame_rate_survive_a_reload(login, event):
     """Acceptance (D9): chosen on the setup screen, asked for as exact
     constraints, remembered by this browser."""
     page = login("RaceCoordinator")
+    first, second = cameras(page)
     open_replay(page)
     assert_accessible(page)
     shoot(page, "replay-setup")
 
-    page.get_by_label("Camera", exact=True).select_option(label="fake_device_1")
+    page.get_by_label("Camera", exact=True).select_option(label=second)
     expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
     page.get_by_label("Resolution").select_option("1280x720")
     expect(stream_info(page)).to_have_text(re.compile(r"^1280x720, "))
@@ -116,48 +123,36 @@ def test_the_camera_resolution_and_frame_rate_survive_a_reload(login, event):
 
     expect(stream_info(page)).to_have_text("1280x720, 15 fps")
     camera = page.get_by_label("Camera", exact=True)
-    expect(camera.locator("option:checked")).to_have_text("fake_device_1")
+    expect(camera.locator("option:checked")).to_have_text(second)
     expect(page.get_by_label("Resolution")).to_have_value("1280x720")
     expect(page.get_by_label("Frame rate")).to_have_value("15")
     assert track_settings(page) == {
-        "label": "fake_device_1",
+        "label": second,
         "width": 1280,
         "height": 720,
         "frameRate": 15,
     }
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
-        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
-        " sizes they give"
-    )
-)
 def test_a_quick_change_of_camera_and_size_opens_the_last_choice(login, event):
     """A camera still opening at its old size made the next request, for a
     new size, fail as overconstrained (3 runs in 5 before the requests were
     queued, found by the verify run)."""
     page = login("RaceCoordinator")
+    first, second = cameras(page)
     open_replay(page)
 
-    page.get_by_label("Camera", exact=True).select_option(label="fake_device_1")
+    page.get_by_label("Camera", exact=True).select_option(label=second)
     page.get_by_label("Resolution").select_option("1280x720")
 
     expect(stream_info(page)).to_have_text(re.compile(r"^1280x720, "))
     expect(page.locator("#camera-error")).to_be_hidden()
-    assert track_settings(page)["label"] == "fake_device_1"
+    assert track_settings(page)["label"] == second
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
-        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
-        " sizes they give"
-    )
-)
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     page = login("RaceCoordinator")
+    first, second = cameras(page)
     page.evaluate(
         "localStorage.setItem('derbynet.replay.camera', JSON.stringify("
         "{deviceId: 'gone', label: 'unplugged', width: 1280, height: 720,"
@@ -165,12 +160,12 @@ def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     )
     open_replay(page)
     # An unknown camera falls back to the first, at its own size.
-    expect(page.locator("#device-picker option:checked")).to_have_text("fake_device_0")
+    expect(page.locator("#device-picker option:checked")).to_have_text(first)
 
     page.evaluate(
-        "localStorage.setItem('derbynet.replay.camera', JSON.stringify({deviceId:"
-        " 'stale', label: 'fake_device_0', width: 1280, height: 720,"
-        " frameRate: 200}))"
+        "(label) => localStorage.setItem('derbynet.replay.camera', JSON.stringify("
+        "{deviceId: 'stale', label, width: 1280, height: 720, frameRate: 200}))",
+        first,
     )
     page.reload()
 
@@ -181,7 +176,7 @@ def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     # A failed open, such as a busy camera, keeps the operator's choice.
     assert saved_choice(page) == {
         "deviceId": "stale",
-        "label": "fake_device_0",
+        "label": first,
         "width": 1280,
         "height": 720,
         "frameRate": 200,
@@ -192,17 +187,11 @@ def saved_choice(page) -> dict:
     return page.evaluate("JSON.parse(localStorage.getItem('derbynet.replay.camera'))")
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
-        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
-        " sizes they give"
-    )
-)
 def test_an_unplugged_camera_stays_remembered(login, event):
     """The page opens another camera meanwhile, and keeps the choice for
     when the camera is back, until the operator chooses again."""
     page = login("RaceCoordinator")
+    first, second = cameras(page)
     gone = {
         "deviceId": "gone",
         "label": "unplugged",
@@ -215,12 +204,12 @@ def test_an_unplugged_camera_stays_remembered(login, event):
         gone,
     )
     open_replay(page)
-    expect(page.locator("#device-picker option:checked")).to_have_text("fake_device_0")
+    expect(page.locator("#device-picker option:checked")).to_have_text(first)
     assert saved_choice(page) == gone
 
     page.get_by_label("Frame rate").select_option("15")
     expect(stream_info(page)).to_have_text(re.compile(r", 15 fps$"))
-    assert saved_choice(page)["label"] == "fake_device_0"
+    assert saved_choice(page)["label"] == first
 
 
 def test_the_setup_shows_the_replay_settings(login, event):
@@ -252,7 +241,7 @@ def test_a_browser_without_media_recorder_is_told(login, event):
 @pytest.mark.chromium_only(
     reason=(
         "Chromium's --host-resolver-rules, which resolves PLAIN_HTTP_HOST to the live "
-        "server; WebKit's insecure-context path stays with #299's iPhone check"
+        "server; a real Safari's insecure-context camera path is #569's"
     )
 )
 @pytest.mark.parametrize("path", ["/replay/", "/replay/camera/"])
@@ -300,25 +289,36 @@ def timer(page, message, **fields):
     return post(page, action="timer-message", message=message, **fields)
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "MediaRecorder, which uploads the clip: Playwright's WebKit build has none "
-        "(ReferenceError: Can't find variable: MediaRecorder)"
-    )
+@pytest.mark.parametrize(
+    "upload",
+    [
+        pytest.param(
+            True,
+            id="uploads",
+            marks=pytest.mark.chromium_only(
+                reason=(
+                    "MediaRecorder, which uploads the clip: Playwright's WebKit "
+                    "build has none (ReferenceError: Can't find variable: "
+                    "MediaRecorder); a real Safari's upload is #569's"
+                )
+            ),
+        ),
+        pytest.param(False, id="no-upload"),
+    ],
 )
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos):
+def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, upload):
     """Acceptance (D18): with a post-roll of 2 s, a skipback of 4 s and a
     longest clip of 5 s, the clip runs 5 s and ends 2 s after the finish.
     The kiosk frame hears `replay-started` and `replay-ended`, and its page,
-    no now-racing page, does not pause (D140). The first showing is uploaded
-    under the START name."""
+    no now-racing page, does not pause (D140). With uploads on, the first
+    showing is uploaded under the START name; with them off, nothing is."""
     fast_replays(
         event,
         replay_skipback_ms=4000,
         replay_post_roll_ms=2000,
         replay_max_clip_ms=5000,
-        upload_videos=True,
+        upload_videos=upload,
     )
     wolves = scheduled(race_setup(event, groups=(("Wolves", 4),))["Wolves"], race=False)
     page = login("RaceCoordinator")
@@ -357,6 +357,11 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos):
     expect(page.locator("#playback-background")).to_be_hidden()
     assert frame.evaluate("window.__messages") == ["replay-started", "replay-ended"]
     assert frame.evaluate("window.Kiosk.paused") is False
+    if not upload:
+        # one read: with uploads off `start_playback` records nothing
+        # (replay.js:193), so no upload can come later.
+        assert list(videos.iterdir()) == []
+        return
     for _ in range(100):
         if list(videos.iterdir()):
             break
@@ -530,6 +535,20 @@ def assert_no_animation_paused_or_restarted(seen, entry, again):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_stopped_ring_replaced_leaves_one_video(login, event):
+    """A ring stopped, as a replay stops it, and then replaced by a camera
+    change leaves one ring video in the page, not one per camera opened
+    (#553 review)."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    for size in ("640x480", "1280x720", "640x480"):
+        page.evaluate("g_recorder.stop_recording()")
+        page.get_by_label("Resolution").select_option(size)
+        expect(stream_info(page)).to_have_text(re.compile(f"^{size}, "))
+    # one read: each change has opened its camera, whose ring is the last.
+    assert page.evaluate("document.querySelectorAll('video[aria-hidden]').length") == 1
+
+
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
     `replay-started` and keeps heat 1 on the board; no animation pauses
@@ -798,39 +817,37 @@ def test_the_fullscreen_switch_does_not_bring_the_setup_back(login, event):
     expect(replay_state(page)).to_have_attribute("data-replay-state", "watching")
 
 
+# Why the remote camera's tests skip under WebKit (#553).
+REMOTE_STREAM = (
+    "a remote WebRTC stream's size: in Playwright's WebKit the replay page's "
+    "stream from the camera tab never gets one (-1x-1), and a plain "
+    "RTCPeerConnection loopback there decodes frames but reports getSettings() "
+    "frameRate 0 and leaves a <video> at 0x0 (#553 review), so the gap is the "
+    "engine build's, not replay.js's; a real Safari's stream is #569's"
+)
+
+
 # ----- the remote camera -----------------------------------------------------------
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): the test "
-        "picks Chromium's fake cameras by label (fake_device_0, fake_device_1) and the"
-        " sizes they give"
-    )
-)
 def test_the_camera_page(login, event):
     page = login("RaceCoordinator")
+    first, second = cameras(page)
     page.goto("/replay/camera/")
     expect(page.locator("[data-stream-size]")).to_have_text(re.compile(r"^\d+ × \d+$"))
     expect(page.locator("#log")).to_be_hidden()
     assert_accessible(page)
     shoot(page, "replay-camera")
 
-    page.get_by_label("Camera", exact=True).select_option(label="fake_device_1")
+    page.get_by_label("Camera", exact=True).select_option(label=second)
     expect(page.locator("#preview")).to_be_visible()
     page.get_by_label("Show preview").uncheck()
     expect(page.locator("#preview")).to_be_hidden()
     page.reload()
-    expect(page.locator("#device-picker option:checked")).to_have_text("fake_device_1")
+    expect(page.locator("#device-picker option:checked")).to_have_text(second)
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "getUserMedia's fake device (--use-fake-device-for-media-stream): Chromium's "
-        "fake camera gives the 20 fps the camera page asks for, and WebKit's mock "
-        "camera keeps 30"
-    )
-)
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, event):
     """With `replay_ice_servers` empty, host candidates connect the camera
@@ -865,13 +882,7 @@ def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, 
     close_tab(page, camera)
 
 
-@pytest.mark.chromium_only(
-    reason=(
-        "a remote WebRTC stream's frames: in Playwright's WebKit the replay page's "
-        "stream from the camera tab never gets a size (-1x-1), with the ring's video "
-        "in the page"
-    )
-)
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
 @pytest.mark.parametrize(
     "stored",
     [

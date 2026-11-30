@@ -225,6 +225,7 @@ var g_choice = load_camera_choice(CAMERA_CHOICE_KEY);
 
 function on_stream_ready(stream, fps) {
   replay_el('waiting-for-remote').hidden = true;
+  if (g_recorder) g_recorder.release();
   g_recorder = new CircularFrameBuffer(stream, clip_length_ms(), fps);
   g_recorder.start_recording();
   replay_el('preview').srcObject = stream;
@@ -274,6 +275,7 @@ function close_camera() {
     g_remote_poller.close();
     g_remote_poller = null;
   }
+  if (g_recorder) g_recorder.release();
   g_recorder = null;
 }
 
@@ -454,9 +456,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
   if (!navigator.mediaDevices) {
     show_no_camera_warning(replay_el('no-camera-warning'));
-  } else {
-    // A camera unplugged mid-race brings the setup back: replay.php:249-251
-    // passes on_setup as build_device_picker's not-found callback.
+    build_device_picker();
+    return;
+  }
+  // A camera unplugged mid-race brings the setup back: replay.php:249-251
+  // passes on_setup as build_device_picker's not-found callback. The
+  // handler goes on once the picker is built: WebKit fires devicechange as
+  // the first grant names the cameras, and a change handled then replaced
+  // the saved choice before the picker could find it
+  // (test_a_size_the_camera_cannot_give_says_so_and_opens_its_own, #553;
+  // D147, registry, replay.php).
+  build_device_picker().then(function () {
     navigator.mediaDevices.ondevicechange = function () {
       var before = replay_el('device-picker').value;
       refresh_device_picker().then(function () {
@@ -466,6 +476,5 @@ document.addEventListener('DOMContentLoaded', function () {
         }
       });
     };
-  }
-  build_device_picker();
+  });
 });
