@@ -188,12 +188,13 @@ def test_quick_runs_the_plan_test_of_the_docs_commands(tmp_path, doc_status, sta
     """--quick runs plan/tests/test_doc_commands.py, then the pytest half
     whatever it says: #555's prose "through `uv run --with`" failed it only
     in the hook's whole run (#555 retro)."""
-    assert (SERVER.parent / "plan" / "tests" / "test_doc_commands.py").is_file()
+    assert (SERVER.parent / "plan/tests/test_doc_commands.py").is_file()
     script = tmp_path / "server" / "tools" / "source-checks.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
-    (tmp_path / "plan" / "tests").mkdir(parents=True)
-    (tmp_path / "plan" / "tests" / "test_doc_commands.py").write_text("")
+    doc_test = tmp_path / "plan/tests/test_doc_commands.py"
+    doc_test.parent.mkdir(parents=True)
+    doc_test.write_text("")
     stubs = tmp_path / "bin"
     stubs.mkdir()
     for name, code in (("python3", doc_status), ("uv", 0)):
