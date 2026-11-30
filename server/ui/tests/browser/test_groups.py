@@ -164,6 +164,46 @@ def test_a_partition_named_like_another_shows_name_taken(login, event):
     assert Partition.objects.filter(event=event).count() == 3
 
 
+# Runs the page's animation frames by hand: `frame()` runs the ones asked
+# for so far. The first one asked for comes by itself: with `early`, in the
+# task that asked for it, before Alpine's `$nextTick` timer; without, after
+# a timer that a timer set, which is after it.
+HAND_FRAMES = """(early) => {
+  const asked = [];
+  let first = early
+    ? (frame) => queueMicrotask(frame)
+    : (frame) => setTimeout(() => setTimeout(frame));
+  window.frame = () => asked.splice(0).forEach((callback) => callback(0));
+  window.requestAnimationFrame = (callback) => {
+    asked.push(callback);
+    if (first) first(window.frame);
+    first = null;
+  };
+}"""
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["frame_first", "tick_first"])
+def test_a_field_clicked_as_its_sheet_shows_keeps_the_typing(login, event, early):
+    """Alpine shows a sheet on an animation frame, and the sheet then moves
+    the focus to its close button. Asked for from `$nextTick`, a timer, that
+    focus came a frame after the show whenever a frame came before the
+    timer, and a field clicked between the two lost the focus and what was
+    typed next: `test_partition_add_rename_delete_and_ranges` added a den
+    with no name under WebKit (#553). The sheet now asks for its frame as it
+    opens, so the focus moves on the frame that shows it. Here the first
+    frame comes before Alpine's timer or after it, and the next by hand,
+    once the field has been clicked."""
+    dens(event)
+    page = open_groups(page_of(login))
+    page.evaluate(HAND_FRAMES, early)
+    page.get_by_role("button", name="Dens", exact=True).click()
+    field = sheet(page).get_by_label("New den")
+    field.click()
+    page.evaluate("() => window.frame()")
+    page.keyboard.type("Bears")
+    expect(field).to_have_value("Bears")
+
+
 def test_check_ins_edit_partitions_link_opens_the_partitions_sheet(login, event):
     dens(event)
     page = page_of(login)

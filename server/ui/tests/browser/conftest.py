@@ -40,6 +40,7 @@ control unbound once its task ends fails the test (#46 retro).
 import os
 import re
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -860,7 +861,10 @@ def _webkit_barrier(page):
     again, from that document, whose fetch and XMLHttpRequest it also stops
     (`test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`,
     #553). A commit during the send itself ends the send with `CONTEXT_GONE`,
-    and the barrier then goes again from the document that committed."""
+    and the barrier then goes again from the document that committed
+    (`test_the_webkit_barrier_goes_again_after_a_commit_ends_its_send`). The
+    wait is BARRIER_TIMEOUT_MS by the clock, however long each send takes
+    (`test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit`)."""
     page.route(f"**{SETTLE_BARRIER}", lambda route: route.fulfill(status=204))
     ended, documents = [], [0]
 
@@ -876,18 +880,18 @@ def _webkit_barrier(page):
     page.on("framenavigated", committed)
     try:
         page.barrier_sent = True
-        waited, sent_on = 0, None
-        while not ended and waited < BARRIER_TIMEOUT_MS and not page.is_closed():
+        sent_on = None
+        give_up = time.monotonic() + BARRIER_TIMEOUT_MS / 1000
+        while not ended and time.monotonic() < give_up and not page.is_closed():
             if sent_on != documents[0]:
-                sent_on = documents[0]
+                document = documents[0]
                 try:
                     page.evaluate(STOP_SENDING, SETTLE_BARRIER)
+                    sent_on = document
                 except PlaywrightError as error:
                     if CONTEXT_GONE not in error.message:
                         raise
-                    sent_on = None
             page.wait_for_timeout(20)
-            waited += 20
     finally:
         page.remove_listener("requestfinished", end)
         page.remove_listener("framenavigated", committed)

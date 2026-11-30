@@ -1599,6 +1599,95 @@ def test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts(
     assert page_errors.errors == []
 
 
+# ----- a commit during the WebKit barrier's send (#553 review) ----------------
+
+# Stand-ins for the settle's stop. The first reloads the page and never
+# returns, so the commit ends its evaluate, once; run again, it sends the
+# barrier. The second does so every time, SEND_MS after it starts, and never
+# sends it.
+SEND_MS = 100
+RELOADS_ONCE = """(barrier) => {
+  if (sessionStorage.getItem('reloaded')) return void fetch(barrier).catch(() => {});
+  sessionStorage.setItem('reloaded', 'yes');
+  location.reload();
+  return new Promise(() => {});
+}"""
+RELOADS_EVERY_TIME = f"""() => {{
+  setTimeout(() => location.reload(), {SEND_MS});
+  return new Promise(() => {{}});
+}}"""
+
+
+def test_the_webkit_barrier_goes_again_after_a_commit_ends_its_send(
+    page, event, monkeypatch
+):
+    """A document that commits during the barrier's send ends the evaluate
+    with `CONTEXT_GONE`, which failed the settle of
+    `test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`
+    in some runs under WebKit. The barrier now goes again from the document
+    that committed, and ends. The route that answers it works in Chromium
+    too, so the test runs there."""
+    page.goto("/login/")
+    commits = []
+    page.on("framenavigated", lambda frame: commits.append(frame))
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_ONCE)
+        conftest._webkit_barrier(page)
+    assert commits == [page.main_frame]
+
+
+def test_the_webkit_barrier_raises_any_other_error_of_its_send(
+    page, event, monkeypatch
+):
+    """Only a commit's error sends the barrier again."""
+    page.goto("/login/")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            conftest, "STOP_SENDING", "() => { throw new Error('no commit'); }"
+        )
+        with pytest.raises(Error, match="no commit"):
+            conftest._webkit_barrier(page)
+
+
+# The barrier's wait in the test below, and how long past it the barrier may
+# take to give up.
+SHORT_BARRIER_MS = 2000
+BARRIER_SLACK_S = 2.0
+
+
+def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
+    page, event, monkeypatch
+):
+    """A page that commits during every send never sends the barrier, and
+    each pass of the wait then takes a send as well as the sleep the loop
+    counted, so the wait outran BARRIER_TIMEOUT_MS several times over (#553
+    review). It is now by the clock. Here the wait is SHORT_BARRIER_MS, each
+    send takes SEND_MS, and the page has nothing else to load. The barrier
+    gives up no sooner than the wait, and at most one pass after it:
+    BARRIER_SLACK_S less that pass is the slack, and BARRIER_SLACK_S is
+    twice FAKE_CLOCK_SETTLE_S, the settle's other bound. Counting sleeps,
+    the wait took the sends of all its passes longer, which is more."""
+    bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(content_type="text/html", body=bare),
+    )
+    page.goto("/bare-page")
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "BARRIER_TIMEOUT_MS", SHORT_BARRIER_MS)
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_EVERY_TIME)
+        start = time.monotonic()
+        with pytest.raises(
+            AssertionError, match=f"did not end within {SHORT_BARRIER_MS} ms"
+        ):
+            conftest._webkit_barrier(page)
+        took = time.monotonic() - start
+    assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
+    assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
+    passes = SHORT_BARRIER_MS // 20
+    assert passes * SEND_MS / 1000 > BARRIER_SLACK_S
+
+
 # ----- WebKit's failure texts (#553) -----------------------------------------
 
 # Each engine's failure text for `route.abort(code)`: Chromium names the
