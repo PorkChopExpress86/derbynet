@@ -1152,6 +1152,18 @@ class SharedUi(unittest.TestCase):
         self.assertIn('[shared-ui]', out)
         self.assertIn('-m browser ui/tests/browser', commands(out))
 
+    def test_the_css_check_fetches_the_tailwind_cli_first(self):
+        """A prefix's new dev cache volume holds no Tailwind CLI, and #553's
+        check failed on it twice (#553 retro)."""
+        for path in ('server/ui/static/ui/app.css',
+                     'server/ui/templates/ui/dashboard/page.html'):
+            with self.subTest(path=path):
+                run_ = commands(run(path))
+                fetch = 'tools/dev.sh python3 -I ui/css_build.py fetch'
+                check = 'tools/dev.sh python3 -I ui/css_build.py check'
+                self.assertIn(fetch, run_)
+                self.assertLess(run_.index(fetch), run_.index(check))
+
 
 class UiPage(unittest.TestCase):
     def test_kiosk_css_runs_the_kiosk_browser_files(self):

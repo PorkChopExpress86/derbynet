@@ -10,7 +10,11 @@ test name, and pytest deselected the test without a word. This refuses:
   context. A new text equal to it, which would change nothing (#324 retro).
   A mutant of a Python file (a `.py` file, or a script whose shebang names
   Python) that no longer parses, where the file did: a test that loads the
-  file only when it runs fails on it, which reads as KILLED (#345 retro);
+  file only when it runs fails on it, which reads as KILLED (#345 retro).
+  A Python mutant that reads a name the file binds nowhere, where the file
+  did not: its test fails on the NameError, which reads as KILLED too, as
+  #553's count-sleeps mutant did without the line that bound `passes`
+  (#553 retro);
 - a run that deselects a test, runs none, or errors with no failure, so name
   the tests by node id (`path::test`, with `[param]` for one case of a
   parametrized test) and give `-m browser` for a browser test, which
@@ -119,6 +123,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import contextlib
 import errno
 import hashlib
@@ -626,6 +631,51 @@ def _unparsed(path: Path, saved: bytes, mutated: bytes) -> str | None:
     return None
 
 
+def _unbound_reads(tree: ast.Module) -> set[str]:
+    """The names `tree` reads and binds nowhere, in any scope, and Python
+    does not provide; none when a star import may bind any name."""
+    # The builtins module's own names cover __name__, __spec__ and __loader__.
+    bound = set(dir(builtins)) | {"__file__"}
+    read = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            return set()
+        if isinstance(node, ast.Name):
+            (read if isinstance(node.ctx, ast.Load) else bound).add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound |= set(node.names)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.MatchMapping):
+            bound.add(node.rest)  # None when it has no `**rest`
+        elif not isinstance(node, ast.alias) and (name := getattr(node, "name", None)):
+            # A def, a class, `except ... as name`, a match capture or a type
+            # parameter.
+            bound.add(name)
+    return read - bound
+
+
+def _unbound(path: Path, saved: bytes, mutated: bytes) -> str | None:
+    """Why a mutant of a Python file reads a name the file binds nowhere,
+    where the file did not, or None. Its test fails on the NameError, which
+    reads as KILLED: #553's count-sleeps mutant read `passes` without the
+    line that bound it, and the battery logged it killed (#553 retro)."""
+    if not _listing().is_python(Path.cwd(), str(path)):
+        return None
+    try:
+        new = _unbound_reads(ast.parse(mutated)) - _unbound_reads(ast.parse(saved))
+    except SyntaxError:
+        return None
+    if not new:
+        return None
+    return (
+        f"the mutant reads {', '.join(sorted(new))}, which the file binds"
+        " nowhere, so its test fails on a NameError, not an assert"
+    )
+
+
 def _unparsed_shell(saved: bytes, mutated: bytes) -> str | None:
     def bash_n(text: bytes) -> str | None:
         done = subprocess.run(["bash", "-n"], input=text, capture_output=True)
@@ -670,7 +720,7 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
     mutated = (text[:start] + m.new + text[end:]).encode()
     # A mutant that does not parse fails at collection, which reads as ERROR
     # with no line named (#449).
-    if why := _unparsed(path, data, mutated):
+    if why := _unparsed(path, data, mutated) or _unbound(path, data, mutated):
         return "REFUSED", why, ""
     try:
         _swap(path, data, mutated)
@@ -903,6 +953,8 @@ def _main(argv: list[str] | None) -> int:
                 f"{why}; build --old and --new from a file or a heredoc, since"
                 " $(...) drops trailing newlines"
             )
+        if why := _unbound(path, saved, mutated):
+            raise Refused(why)
         try:
             _swap(path, saved, mutated)
             run, output = _pytest(args.pytest_args, args.timeout)

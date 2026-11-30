@@ -25,8 +25,10 @@
 # and junit.xml.  At the end it prints pytest's summary lines, with -rfE's
 # list of failures and errors, and the log's path.  It exits with pytest's
 # status, unless a rerun after net::ERR_NETWORK_CHANGED passes the run
-# (below).  Run it with the Bash tool's run_in_background rather than under
-# `timeout`, which loses the run.
+# (below), or a tracked file or HEAD changes while it runs: then it names
+# them and exits 2, since the run read no commit (#553 retro).  Run it with
+# the Bash tool's run_in_background rather than under `timeout`, which loses
+# the run.
 #
 # When every failure and error is net::ERR_NETWORK_CHANGED, as a raised
 # Playwright error or the browser harness's teardown assert naming it
@@ -298,6 +300,24 @@ else
 fi
 echo "Log: $OUT/pytest.log"
 echo "Load lock: $LOCK"
+# Each tracked file that differs from HEAD, with its content's hash, and
+# HEAD itself, so an edit or a commit during the run shows at its end:
+# #553's before run read a template edited while it ran, and was kept until
+# its times were compared (#553 retro).  Nothing where git can't read the tree.
+tree_state() {
+  local top
+  top=$(git -C "$SERVER_DIR" rev-parse --show-toplevel 2>/dev/null) || return 0
+  echo "HEAD $(git -C "$top" rev-parse HEAD 2>/dev/null)"
+  GIT_OPTIONAL_LOCKS=0 git -C "$top" diff HEAD --name-only -z 2>/dev/null |
+    while IFS= read -r -d '' f; do
+      if [ -e "$top/$f" ]; then
+        echo "$f $(git -C "$top" hash-object --no-filters -- "$f")"
+      else
+        echo "$f deleted"
+      fi
+    done
+}
+TREE_BEFORE=$(tree_state || true)
 READY="$OUT/postgres-ready"
 rm -f "$READY"
 # `9>&-`: no child keeps the lock, so it ends with this script.
@@ -382,6 +402,16 @@ if [ "$status" != 0 ] && grep -q 'net::ERR_NETWORK_CHANGED' "$OUT/pytest.log"; t
     echo "network_changed.py rerun-args failed (exit $tool): no rerun, and the" \
          "status stays pytest's."
   fi
+fi
+TREE_AFTER=$(tree_state || true)
+if [ "$TREE_AFTER" != "$TREE_BEFORE" ]; then
+  moved=$(sort <(echo "$TREE_BEFORE") <(echo "$TREE_AFTER") | uniq -u |
+            sed 's/ [^ ]*$//' | sort -u | tr '\n' ' ')
+  echo "pytest-under-load.sh: the working tree changed during the run," \
+       "so its result belongs to no commit: ${moved% }. Commit the edit or set" \
+       "it aside, and run it again."
+  final=2
+  DECISION="the tree changed"
 fi
 if [ "$final" = "$status" ]; then
   echo "pytest exited $status; log: $OUT/pytest.log; junit: $OUT/junit.xml"

@@ -84,6 +84,9 @@ def scratch_env(tmp: Path, environ: dict | None = None) -> dict:
     stubs.mkdir()
     (stubs / 'uv').write_text(UV)
     (stubs / 'uv').chmod(0o755)
+    # plan-checks.yml runs these with no prefix, and the hook refuses a linked
+    # worktree with none, as `other_clone`'s is (#553 retro).
+    env.setdefault('DERBYNET_TEST_PREFIX', 'scratch')
     env.update({**no_host_python(tmp, stubs), 'STUB_LOG': str(tmp / 'ran'),
                 'XDG_CACHE_HOME': str(tmp / 'cache'), **(environ or {})})
     return env
@@ -317,7 +320,7 @@ class PrePush(unittest.TestCase):
 
 
 class UnprefixedWorktree(unittest.TestCase):
-    def test_a_branch_worktree_with_no_prefix_is_refused_before_any_run(self):
+    def test_a_linked_worktree_with_no_prefix_is_refused_before_any_run(self):
         """dev.sh lets the hook's detached copy through with no prefix, and
         #555's first two pushes shared the derbynet-dev network and volumes
         (D115, #554 retro)."""
@@ -350,11 +353,22 @@ class UnprefixedWorktree(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
-            # A detached worktree, as a reviewer's copy is, passes as dev.sh
-            # lets it.
+            # A detached worktree is refused too, though dev.sh lets one
+            # through: #553's lead pushed a branch from one, and the checks
+            # built and tagged derbynet-dev (#553 retro).
             del env['DERBYNET_TEST_PREFIX']
+            Path(tmp, 'dev-ran').unlink(missing_ok=True)
             git('checkout', '-q', '--detach', cwd=worktree)
             result = subprocess.run(hook, cwd=worktree, env=env, input='',
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('is a linked worktree and DERBYNET_TEST_PREFIX is unset',
+                          result.stderr)
+            self.assertFalse(Path(tmp, 'dev-ran').exists(), 'no dev.sh run')
+
+            # The main clone needs none, detached or not.
+            git('checkout', '-q', '--detach')
+            result = subprocess.run(hook, cwd=repo, env=env, input='',
                                     capture_output=True, text=True)
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
