@@ -3166,22 +3166,15 @@ def test_a_hand_off_s_command_reads_its_stdin(tmp_path):
     assert (tmp_path / "handoff" / "got").read_text() == "a line\n"
 
 
-TREE_UV = """#!/bin/sh
-# A stand-in for `uv run pytest`: edits the tracked file EDIT names, if any,
-# as an agent did while #553's before run ran, and passes.
-[ -n "$EDIT" ] && echo edited >> "$EDIT"
-exit 0
-"""
-
-
-# sheet.html is clean before the run; load-lock-line.sh already differs from
-# HEAD, and its second edit changes its hash only.
 @pytest.mark.parametrize(
     "edit", [None, "server/tools/sheet.html", "server/tools/load-lock-line.sh"]
 )
 def test_a_tree_edited_during_the_run_fails_it_by_name(tmp_path, edit):
     """#553's 100-case before run ended at 04:31:43 and its template had been
-    edited by 04:31:34; the run read a tree that is no commit (#553 retro)."""
+    edited by 04:31:34; the run read a tree that is no commit (#553 retro).
+    sheet.html is clean before the run; load-lock-line.sh already differs
+    from HEAD, and its second edit changes its hash only. A stand-in `uv`
+    makes the edit and passes."""
     repo = tmp_path / "repo"
     tools = repo / "server" / "tools"
     tools.mkdir(parents=True)
@@ -3196,7 +3189,9 @@ def test_a_tree_edited_during_the_run_fails_it_by_name(tmp_path, edit):
     (tools / "load-lock-line.sh").write_text(LINE.read_text() + "\n")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "uv").write_text(TREE_UV)
+    (bin_dir / "uv").write_text(
+        '#!/bin/sh\n[ -n "$EDIT" ] && echo edited >> "$EDIT"\nexit 0\n'
+    )
     (bin_dir / "uv").chmod(0o755)
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",

@@ -84,9 +84,6 @@ def scratch_env(tmp: Path, environ: dict | None = None) -> dict:
     stubs.mkdir()
     (stubs / 'uv').write_text(UV)
     (stubs / 'uv').chmod(0o755)
-    # plan-checks.yml runs these with no prefix, and the hook refuses a linked
-    # worktree with none, as `other_clone`'s is (#553 retro).
-    env.setdefault('DERBYNET_TEST_PREFIX', 'scratch')
     env.update({**no_host_python(tmp, stubs), 'STUB_LOG': str(tmp / 'ran'),
                 'XDG_CACHE_HOME': str(tmp / 'cache'), **(environ or {})})
     return env
@@ -1332,9 +1329,12 @@ class CommitClosingKeyword(unittest.TestCase):
     def test_the_tool_is_the_one_beside_the_hook_not_the_pushed_trees(self):
         """core.hooksPath names the main clone's .githooks, so a branch cut
         before the tool existed is pushed through a hook whose tree lacks it."""
-        result = push('notes/x.md', PASSING, other_clone=True, message='Fixes #1')
+        # other_clone's worktree is linked, and plan-checks.yml sets no prefix.
+        prefix = {'DERBYNET_TEST_PREFIX': 'scratch'}
+        result = push('notes/x.md', PASSING, other_clone=True, message='Fixes #1',
+                      environ=prefix)
         self.refused(result, 'Fixes #1')
-        result = push('notes/x.md', PASSING, other_clone=True)
+        result = push('notes/x.md', PASSING, other_clone=True, environ=prefix)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -1382,7 +1382,8 @@ class DevImage(unittest.TestCase):
     def test_a_pushed_tree_with_no_dev_sh_is_refused(self):
         """A branch cut before #549, pushed through a hook that has it."""
         result = push('server/x.py', PASSING, other_clone=True,
-                      delete=('server/tools/dev.sh',))
+                      delete=('server/tools/dev.sh',),
+                      environ={'DERBYNET_TEST_PREFIX': 'scratch'})
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('has no server/tools/dev.sh, which runs the checks in the dev image',
                       result.stderr)
