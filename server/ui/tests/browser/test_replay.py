@@ -1,5 +1,5 @@
 """The replay page and the remote camera in a browser (#53), with
-Chromium's two fake cameras.
+Chromium's two fake cameras, or WebKit's two mock ones (`CAMERAS`).
 
 - The setup's camera, resolution and frame rate survive a reload (D9).
 - A heat driven through the legacy API, `heat.select` and the timer's
