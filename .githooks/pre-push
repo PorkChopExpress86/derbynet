@@ -51,7 +51,9 @@ ZERO=0000000000000000000000000000000000000000
 # and lets a detached one through, as the copy the checks run in is, so the
 # hook refuses the pushing worktree here, before any run: #555's first two
 # pushes shared the derbynet-dev network and volumes (D115, #554 retro).
-if [ -z "${DERBYNET_TEST_PREFIX:-}" ] && git symbolic-ref -q HEAD >/dev/null &&
+# A detached worktree that pushes is refused too: #553's lead pushed a
+# branch from one, and the checks built and tagged derbynet-dev (#553 retro).
+if [ -z "${DERBYNET_TEST_PREFIX:-}" ] &&
    [ "$(git rev-parse --absolute-git-dir)" != \
      "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
   echo "pre-push: $ROOT is a linked worktree and DERBYNET_TEST_PREFIX is unset," \

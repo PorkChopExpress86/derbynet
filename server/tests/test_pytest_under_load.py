@@ -3164,3 +3164,68 @@ def test_a_hand_off_s_command_reads_its_stdin(tmp_path):
     code, err = hold_with(tmp_path, ["bash", "-c", "cat > got"], stdin="a line\n")
     assert code == 0, err
     assert (tmp_path / "handoff" / "got").read_text() == "a line\n"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        None,
+        "server/tools/sheet.html",
+        "server/tools/load-lock-line.sh",
+        "server/tests/test_probe.py",
+        "server/tests/test_added.py",
+    ],
+)
+def test_a_tree_edited_during_the_run_fails_it_by_name(tmp_path, edit):
+    """#553's 100-case before run ended at 04:31:43 and its template had been
+    edited by 04:31:34; the run read a tree that is no commit (#553 retro).
+    sheet.html is clean before the run; load-lock-line.sh already differs
+    from HEAD, and its second edit changes its hash only. test_probe.py is
+    untracked before the run, and test_added.py is new during it (PR #571's
+    review). A stand-in `uv` makes the edit and passes."""
+    repo = tmp_path / "repo"
+    tools = repo / "server" / "tools"
+    tools.mkdir(parents=True)
+    shutil.copy(SCRIPT, tools)
+    shutil.copy(LINE, tools)
+    (tools / "sheet.html").write_text("before\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    # An edit made before the run is no change during it.
+    (tools / "load-lock-line.sh").write_text(LINE.read_text() + "\n")
+    (repo / "server" / "tests").mkdir()
+    (repo / "server" / "tests" / "test_probe.py").write_text("x = 1\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").write_text(
+        '#!/bin/sh\n[ -n "$EDIT" ] && echo edited >> "$EDIT"\nexit 0\n'
+    )
+    (bin_dir / "uv").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "DERBYNET_LOAD_RUN_DIR": str(tmp_path / "run"),
+        "DERBYNET_LOAD_LOCK": str(tmp_path / "load.lock"),
+        **({"EDIT": str(repo / edit)} if edit else {}),
+    }
+    result = subprocess.run(
+        ["bash", "-c", f"'{tools / SCRIPT.name}' --loops 0 tests >out"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=env,
+    )
+    said = (tmp_path / "out").read_text()
+    if edit is None:
+        assert result.returncode == 0, said + result.stderr
+        assert "the working tree changed" not in said
+        return
+    assert result.returncode == 2, said + result.stderr
+    assert (
+        "the working tree changed during the run, so its result belongs to no"
+        f" commit: {edit}. Commit the edit or set it aside, and run it again."
+    ) in said
+    assert said.rstrip().endswith("the script exits 2 (the tree changed)"), said

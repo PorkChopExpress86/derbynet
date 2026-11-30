@@ -93,7 +93,8 @@ def test_a_row_that_cites_a_moved_claim_is_named(tmp_path, capsys):
     assert dc.main(["--check", str(body), str(path)]) == 1
     assert capsys.readouterr().out.splitlines() == [
         f"{body}:5: the row cites test_sample.py:11, and this head has its"
-        " claim on line 13: print the table again (#531 retro)",
+        " claim on line 13: print the table again, or move the row with"
+        " --fix OUT.md (#531, #553 retro)",
     ]
     body.write_text(body.read_text().replace("py:11 `", "py:13 `"))
     assert dc.main(["--check", str(body), str(path)]) == 0
@@ -116,7 +117,7 @@ def test_the_printed_table_of_two_files_of_one_name_passes(tmp_path, capsys):
     assert dc.main(["--check", str(body), str(one), str(two)]) == 1
     assert capsys.readouterr().out.splitlines() == [
         f"{body}:5: the row cites conftest.py:3, and this head has its"
-        " claim on line 1 or 5: print the table again (#531 retro)",
+        " claim on line 1 or 5: print the table again (#531, #553 retro)",
     ]
 
 
@@ -1123,3 +1124,97 @@ def test_check_takes_no_test_file(tmp_path, capsys, monkeypatch):
     with pytest.raises(SystemExit):
         dc.main([])
     assert "name a test file, or give --check" in capsys.readouterr().err
+
+
+def test_fix_moves_each_row_whose_claim_is_on_one_line(tmp_path, capsys):
+    """#553's moves shifted about 50 conftest rows by hand, twice, and the
+    fix round wrote a script from the check's own messages (#553 retro). A
+    claim on two lines is left, named, to its writer."""
+    path = tmp_path / "test_sample.py"
+    path.write_text("\n\n" + SAMPLE)
+    one, two = tmp_path / "a" / "conftest.py", tmp_path / "b" / "conftest.py"
+    one.parent.mkdir()
+    two.parent.mkdir()
+    one.write_text('"""At 390x844."""\n')
+    two.write_text('\n\n\n\n"""At 390x844."""\n')
+    rows = [
+        "| test_sample.py:3 `module` | 390x844 |",
+        '| test_sample.py:5 `module` | "Lions, Round 1, Heat 14" |',
+        "| test_sample.py:6 `module` | 15vw | L7 |",
+        "| test_sample.py:11 `test_labels` | 2 lines |",
+        '| test_sample.py:11 `test_labels` | "Heat 100" | L14 |',
+        "| test_sample.py:14 `test_labels` | 58.3 px |",
+        "| conftest.py:3 `module` | 390x844 |",
+    ]
+    body = tmp_path / "body.md"
+    body.write_text("<details>\n" + "\n".join(rows) + "\n</details>\n")
+    files = [str(path), str(one), str(two)]
+    out = tmp_path / "fixed.md"
+    assert dc.main(["--check", str(body), "--fix", str(out), *files]) == 1
+    said = capsys.readouterr().out.splitlines()
+    assert len(said) == 5, said
+    assert said[0] == f"{out}:4: fixed: test_sample.py:6 -> test_sample.py:8"
+    assert said[1] == f"{out}:5: fixed: test_sample.py:11 -> test_sample.py:13"
+    assert said[2] == f"{out}:6: fixed: test_sample.py:11 -> test_sample.py:13"
+    assert said[3] == f"The fixed body is {out}; post it, not {body}."
+    assert said[4] == (
+        f"{body}:8: the row cites conftest.py:3, and this head has its claim on"
+        " line 1 or 5: print the table again (#531, #553 retro)"
+    )
+    assert "test_sample.py:6 `" in body.read_text(), "the body is left as it was"
+    body.write_text(out.read_text())
+    fixed = body.read_text().splitlines()
+    assert fixed[3:7] == [
+        "| test_sample.py:8 `module` | 15vw | L7 |",
+        "| test_sample.py:13 `test_labels` | 2 lines |",
+        '| test_sample.py:13 `test_labels` | "Heat 100" | L14 |',
+        "| test_sample.py:14 `test_labels` | 58.3 px |",
+    ]
+    body.write_text(body.read_text().replace("conftest.py:3 `", "conftest.py:5 `"))
+    assert dc.main(["--check", str(body), *files]) == 0
+
+
+def test_fix_goes_with_check(tmp_path, capsys):
+    path = tmp_path / "test_x.py"
+    path.write_text('"""At 390x844."""\n')
+    with pytest.raises(SystemExit):
+        dc.main(["--fix", str(tmp_path / "out.md"), str(path)])
+    assert "--base and --fix go with --check" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("brk", ["\x0c", "\u2028", "\x85"])
+def test_fix_numbers_lines_as_the_check_does(tmp_path, capsys, brk):
+    """A form feed, U+2028 or NEL above the table is a line break to
+    splitlines(), which numbers the rows, and was none to the split that
+    wrote them back, so six rows read "fixed" and one changed (PR #571's
+    review). Each line keeps its own ending."""
+    path = tmp_path / "test_sample.py"
+    path.write_text("\n\n" + SAMPLE)
+    rows = [
+        "| test_sample.py:1 `module` | 390x844 |",
+        '| test_sample.py:3 `module` | "Lions, Round 1, Heat 14" |',
+        "| test_sample.py:6 `module` | 15vw |",
+        "| test_sample.py:11 `test_labels` | 2 lines |",
+        '| test_sample.py:11 `test_labels` | "Heat 100" |',
+        "| test_sample.py:12 `test_labels` | 58.3 px |",
+    ]
+    body = tmp_path / "body.md"
+    body.write_text(f"Notes{brk}more\n<details>\n" + "\n".join(rows) + "\n</details>\n")
+    out = tmp_path / "out.md"
+    assert dc.main(["--check", str(body), "--fix", str(out), str(path)]) == 0
+    capsys.readouterr()
+    assert dc.main(["--check", str(out), str(path)]) == 0, capsys.readouterr().out
+    assert out.read_text().startswith(f"Notes{brk}more\n")
+
+
+def test_fix_to_a_path_it_cannot_write_says_so_in_a_line(tmp_path):
+    path = tmp_path / "test_sample.py"
+    path.write_text("\n\n" + SAMPLE)
+    body = tmp_path / "body.md"
+    body.write_text("<details>\n| test_sample.py:1 `module` | 390x844 |\n</details>\n")
+    out = tmp_path / "no-such-folder" / "out.md"
+    with pytest.raises(SystemExit) as stop:
+        dc.main(["--check", str(body), "--fix", str(out), str(path)])
+    assert str(stop.value) == (
+        f"docstring_claims.py: --fix cannot write {out}: No such file or directory"
+    )

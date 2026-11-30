@@ -1191,8 +1191,16 @@ def match_shared_ui(path):
     return rel is not None and rel.startswith(SHARED_UI)
 
 
-def cover_shared_ui(plan, tree, path):
+def css_check(plan):
+    """The CSS build check, after the fetch server.yml runs before it: a
+    prefix's new dev cache volume holds no Tailwind CLI, and #553's check
+    failed on it twice (#553 retro). The fetch skips a binary it has."""
+    plan.command(f'{DEV} python3 -I ui/css_build.py fetch')
     plan.command(f'{DEV} python3 -I ui/css_build.py check')
+
+
+def cover_shared_ui(plan, tree, path):
+    css_check(plan)
     plan.add(path, 'shared-ui', 'a file every page loads: the whole browser '
              'suite and the page-wide checks', [BROWSER_DIR, *PAGE_WIDE])
 
@@ -1210,7 +1218,7 @@ def cover_ui_page(plan, tree, path):
         name = template_name(rel)
         pages = tree.pages_using('template', name) | {name}
         unique = [name]
-        plan.command(f'{DEV} python3 -I ui/css_build.py check')
+        css_check(plan)
     else:
         name = static_name(rel)
         pages = tree.pages_using('static', name)

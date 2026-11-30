@@ -317,7 +317,7 @@ class PrePush(unittest.TestCase):
 
 
 class UnprefixedWorktree(unittest.TestCase):
-    def test_a_branch_worktree_with_no_prefix_is_refused_before_any_run(self):
+    def test_a_linked_worktree_with_no_prefix_is_refused_before_any_run(self):
         """dev.sh lets the hook's detached copy through with no prefix, and
         #555's first two pushes shared the derbynet-dev network and volumes
         (D115, #554 retro)."""
@@ -350,11 +350,22 @@ class UnprefixedWorktree(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
-            # A detached worktree, as a reviewer's copy is, passes as dev.sh
-            # lets it.
+            # A detached worktree is refused too, though dev.sh lets one
+            # through: #553's lead pushed a branch from one, and the checks
+            # built and tagged derbynet-dev (#553 retro).
             del env['DERBYNET_TEST_PREFIX']
+            Path(tmp, 'dev-ran').unlink(missing_ok=True)
             git('checkout', '-q', '--detach', cwd=worktree)
             result = subprocess.run(hook, cwd=worktree, env=env, input='',
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('is a linked worktree and DERBYNET_TEST_PREFIX is unset',
+                          result.stderr)
+            self.assertFalse(Path(tmp, 'dev-ran').exists(), 'no dev.sh run')
+
+            # The main clone needs none, detached or not.
+            git('checkout', '-q', '--detach')
+            result = subprocess.run(hook, cwd=repo, env=env, input='',
                                     capture_output=True, text=True)
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
@@ -1318,9 +1329,12 @@ class CommitClosingKeyword(unittest.TestCase):
     def test_the_tool_is_the_one_beside_the_hook_not_the_pushed_trees(self):
         """core.hooksPath names the main clone's .githooks, so a branch cut
         before the tool existed is pushed through a hook whose tree lacks it."""
-        result = push('notes/x.md', PASSING, other_clone=True, message='Fixes #1')
+        # other_clone's worktree is linked, and plan-checks.yml sets no prefix.
+        prefix = {'DERBYNET_TEST_PREFIX': 'scratch'}
+        result = push('notes/x.md', PASSING, other_clone=True, message='Fixes #1',
+                      environ=prefix)
         self.refused(result, 'Fixes #1')
-        result = push('notes/x.md', PASSING, other_clone=True)
+        result = push('notes/x.md', PASSING, other_clone=True, environ=prefix)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -1368,7 +1382,8 @@ class DevImage(unittest.TestCase):
     def test_a_pushed_tree_with_no_dev_sh_is_refused(self):
         """A branch cut before #549, pushed through a hook that has it."""
         result = push('server/x.py', PASSING, other_clone=True,
-                      delete=('server/tools/dev.sh',))
+                      delete=('server/tools/dev.sh',),
+                      environ={'DERBYNET_TEST_PREFIX': 'scratch'})
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('has no server/tools/dev.sh, which runs the checks in the dev image',
                       result.stderr)

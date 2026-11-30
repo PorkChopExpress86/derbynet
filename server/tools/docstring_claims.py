@@ -35,8 +35,12 @@ sits above, or the test that reads it.
 shape, such as `| conftest.py:746 `module` | 390x844 |`, whose claim the
 file now has on another line, to print the table again: #543's body kept
 #540's line numbers on 13 rows after the code above them moved, and the
-check passed it (#531 retro). The `L294` cites of the assert column are
-free text and go unread.
+check passed it (#531 retro). `--fix OUT.md` writes the body to OUT.md,
+BODY.md itself where it is writable, with each such row's `file:line`
+moved where its claim is on one line, and names the rest (#553 retro).
+Through `tools/dev.sh` the drafts folder is read-only, so OUT.md goes
+under the checkout (`var/`) and is copied back. The `L294` cites of the
+assert column are free text and go unread, so move them by hand.
 
 A line of fenced code lists nothing and names no scope: #367's `<details>`
 of pasted junit and traceback named the test and held `timed out after
@@ -613,6 +617,33 @@ def moved_rows(body: str, found: list[tuple[Path, Claim, list[int]]]):
     return out
 
 
+def fix_rows(body: Path, out: Path, moved: list[tuple[int, str, str]]):
+    """Writes `body` to `out` with each moved row's `file:line` rewritten
+    where its claim is on one line, prints each, and returns the rows it
+    left: #553's moves shifted about 50 rows by hand, twice (#553 retro)."""
+    # Split as unfenced() numbers the rows, keeping each line's own ending:
+    # split("\n") miscounted a body with a form feed or U+2028 (PR #571's
+    # review).
+    lines = body.read_text().splitlines(keepends=True)
+    left, fixed = [], []
+    for n, cited, now in moved:
+        if " or " in now:
+            left.append((n, cited, now))
+            continue
+        name = cited.rsplit(":", 1)[0]
+        lines[n - 1] = lines[n - 1].replace(cited, f"{name}:{now}", 1)
+        fixed.append(f"{out}:{n}: fixed: {cited} -> {name}:{now}")
+    try:
+        out.write_text("".join(lines))
+    except OSError as e:
+        why = f"docstring_claims.py: --fix cannot write {out}: {e.strerror}"
+        raise SystemExit(why) from None
+    if fixed:
+        print(*fixed, sep="\n")
+        print(f"The fixed body is {out}; post it, not {body}.")
+    return left
+
+
 def lead_cites(body: str) -> list[tuple[int, str]]:
     """Each sentence outside fenced code that credits a ruling to the lead
     and cites no decision, question or ticket, with its line, as the module
@@ -681,10 +712,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", metavar="BODY.md", type=Path)
     parser.add_argument("--base", metavar="REV", help="with --check: see above")
+    parser.add_argument(
+        "--fix", metavar="OUT.md", type=Path, help="with --check: see above"
+    )
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
-    if args.base and not args.check:
-        parser.error("--base goes with --check")
+    if (args.base or args.fix) and not args.check:
+        parser.error("--base and --fix go with --check")
     if not args.files and not args.check:
         parser.error("name a test file, or give --check BODY.md")
     present = [f for f in args.files if f.exists()]
@@ -731,12 +765,16 @@ def main(argv: list[str] | None = None) -> int:
                 scoped[f] = names
                 if names is None:
                     print(f"{f}: every claim counts (D123): {why}")
-        for n, cited, line_now in moved_rows(args.check.read_text(), found):
+        moved = moved_rows(args.check.read_text(), found)
+        if args.fix:
+            moved = fix_rows(args.check, args.fix, moved)
+        for n, cited, line_now in moved:
             failed = True
+            fix = "" if " or " in line_now else ", or move the row with --fix OUT.md"
             print(
                 f"{args.check}:{n}: the row cites {cited}, and this head has"
-                f" its claim on line {line_now}: print the table again"
-                " (#531 retro)"
+                f" its claim on line {line_now}: print the table again{fix}"
+                " (#531, #553 retro)"
             )
         missing = [
             (f, c)

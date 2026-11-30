@@ -638,6 +638,141 @@ def test_a_python_mutant_that_does_not_parse_is_refused(project):
     assert (project / "mod.py").read_text() == MODULE
 
 
+def test_a_mutant_that_reads_a_name_bound_nowhere_is_refused(project):
+    """#553's count-sleeps mutant read `passes` and left out the line that
+    bound it; its test failed on the NameError, and the round read KILLED
+    (#553 retro)."""
+    run = mutate(
+        project,
+        "return a < b",
+        "return next(passes) < b",
+        "test_mod.py::test_the_bound",
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "the mutant reads passes, which the file binds nowhere" in run.stderr
+    assert "passed" not in run.stdout and "failed" not in run.stdout, "no test runs"
+    assert (project / "mod.py").read_text() == MODULE
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "return twice() < b",  # a def of the file
+        "return len([a]) < b",  # a builtin
+        "return (c := a) < b",  # bound by the mutant itself
+        "return __name__ < str(b)",  # a module global Python sets
+    ],
+)
+def test_a_mutant_that_reads_a_bound_name_runs(project, new):
+    run = mutate(project, "return a < b", new, "test_mod.py::test_the_bound")
+    assert "binds nowhere" not in run.stderr, run.stderr
+
+
+def test_a_name_bound_nowhere_is_found_beside_imports(tmp_path):
+    """A star import may bind any name, so it turns the check off; a named
+    import does not."""
+    from tools.mutate import _unbound
+
+    saved = b"import os\n\ndef f(a):\n    return a < os.sep\n"
+    assert _unbound(Path("m.py"), saved, saved.replace(b"a <", b"gone <")) == (
+        "the mutant reads gone, which the file binds nowhere, so its test fails"
+        " on a NameError, not an assert"
+    )
+    assert _unbound(Path("m.py"), saved, saved.replace(b"a <", b"f <")) is None
+    named = b"from json import dumps\n" + saved
+    assert _unbound(Path("m.py"), named, named.replace(b"a <", b"gone <"))
+    star = b"from os import *\n" + saved
+    assert _unbound(Path("m.py"), star, star.replace(b"a <", b"sep <")) is None
+    # A name the file already read unbound is no new one.
+    odd = saved + b"x = undefined_before\n"
+    assert (
+        _unbound(Path("m.py"), odd, odd.replace(b"a <", b"undefined_before <")) is None
+    )
+
+
+BINDS = """\
+import os.path
+from json import dumps as to_json
+import collections as col
+
+
+def f(arg, *rest, kw=1, **more):
+    global G
+    try:
+        pass
+    except ValueError as caught:
+        pass
+    match arg:
+        case {"k": captured, **others}:
+            pass
+    return READ
+
+
+class Kind:
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "os",  # import a.b binds a
+        "to_json",  # from ... import ... as
+        "col",  # import ... as
+        "G",  # global
+        "arg",
+        "rest",
+        "kw",
+        "more",
+        "caught",  # except ... as
+        "captured",  # a match capture
+        "others",  # a mapping pattern's rest
+        "f",  # a def
+        "Kind",  # a class
+        "__file__",
+        "__name__",
+        "__spec__",
+        "__loader__",
+        # Python sets these in a module, a class body or a method (PR #571's
+        # review).
+        "__cached__",
+        "__path__",
+        "__builtins__",
+        "__annotations__",
+        "__class__",
+        "__module__",
+        "__qualname__",
+        "len",
+    ],
+)
+def test_every_kind_of_binding_counts(name):
+    """Each way Python binds a name, so a mutant that reads one runs."""
+    from tools.mutate import _unbound
+
+    saved = BINDS.encode()
+    assert _unbound(Path("m.py"), saved, saved.replace(b"READ", b"0")) is None
+    mutated = saved.replace(b"return READ", f"return {name}".encode())
+    swapped = saved.replace(b"return READ", b"return 0")
+    assert _unbound(Path("m.py"), swapped, mutated) is None
+
+
+def test_an_import_binds_only_the_name_it_gives():
+    """`import os.path` binds os, and `from json import dumps as to_json`
+    binds to_json, not dumps."""
+    from tools.mutate import _unbound
+
+    saved = b"import os.path\nfrom json import dumps as to_json\n\nx = 0\n"
+    assert _unbound(Path("m.py"), saved, saved.replace(b"x = 0", b"x = path"))
+    assert _unbound(Path("m.py"), saved, saved.replace(b"x = 0", b"x = dumps"))
+
+
+def test_a_file_that_is_no_python_is_not_read():
+    from tools.mutate import _unbound
+
+    saved = b"a = 1\n"
+    assert _unbound(Path("notes.txt"), saved, b"a = nowhere\n") is None
+
+
 def test_a_python_script_mutant_that_does_not_parse_is_refused(project):
     """A script with no extension whose shebang names Python, such as
     `plan/bin/affected-tests`, is Python too."""
@@ -954,6 +1089,33 @@ def test_listed_names_an_error_with_pytests_last_lines_and_exits_2(project):
     assert "\n    ERROR: not found: " in run.stdout
     assert "2 listed: 0 KILLED, 0 SURVIVED, 0 REFUSED, 2 ERROR" in run.stdout
     assert run.returncode == 2
+
+
+def test_listed_refuses_a_mutant_that_reads_a_name_bound_nowhere(project):
+    """The listing's mutants pass the check a hand mutant does: #553's
+    count-sleeps mutant read KILLED on a NameError (#553 retro). A stand-in
+    listing offers the mutant, as the real one offers no new name."""
+    module = MODULE + "\n\ndef low(a, b):\n    return min(a, b)\n"
+    commit(project, module)
+    patch = (
+        "import dataclasses\n"
+        "listing = mutate._listing()\n"
+        "real = listing.mutants\n"
+        "listing.mutants = lambda diff, root: [\n"
+        "    dataclasses.replace(m, new='min(gone, b)')\n"
+        "    for m in real(diff, root)[:1]\n"
+        "]\n"
+    )
+    tool = wrapped(project, patch, "listed", "test_mod.py::test_the_bound")
+    out, err = tool.communicate(timeout=60)
+    assert tool.returncode == 2, out + err
+    assert out.splitlines()[0] == (
+        "REFUSED   mod.py:10  min  min(a, b)  ->  min(gone, b)  (the mutant reads"
+        " gone, which the file binds nowhere, so its test fails on a NameError,"
+        " not an assert)"
+    ), out
+    assert "1 listed: 0 KILLED, 0 SURVIVED, 1 REFUSED, 0 ERROR" in out
+    assert (project / "mod.py").read_text() == module
 
 
 def test_listed_refuses_a_mutant_that_does_not_parse_and_names_its_line(project):
