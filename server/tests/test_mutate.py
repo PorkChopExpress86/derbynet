@@ -1187,6 +1187,39 @@ def test_a_signal_while_the_lock_is_taken_or_removed_leaves_no_lock(
     assert "stopped:" not in err, "a signal is no edit by someone else"
 
 
+FAILING_LOCK = """
+import errno
+def failing_open(path, *args, **kwargs):
+    if os.path.basename(path).startswith("mutate-"):
+        raise OSError(errno.{code}, "the lock fails", path)
+    return real_open(path, *args, **kwargs)
+real_open, os.open = os.open, failing_open
+"""
+
+
+def test_a_read_only_git_dir_is_refused_naming_git_write(project):
+    """tools/dev.sh mounts a worktree's main .git read-only without
+    --git-write, and the #554 Spec reviewer's run stopped on a bare
+    `[Errno 30] Read-only file system` (#554 retro)."""
+    patch = FAILING_LOCK.format(code="EROFS")
+    tool = wrapped(project, patch, "single", "test_mod.py::test_the_bound")
+    _, err = tool.communicate(timeout=30)
+    assert tool.returncode == 2, err
+    assert "is read-only; through tools/dev.sh, give it --git-write" in err
+    assert "Traceback" not in err
+    assert (project / "mod.py").read_text() == MODULE
+
+
+def test_another_lock_error_is_not_called_read_only(project):
+    patch = FAILING_LOCK.format(code="ENOSPC")
+    tool = wrapped(project, patch, "single", "test_mod.py::test_the_bound")
+    _, err = tool.communicate(timeout=30)
+    assert tool.returncode != 0
+    assert "the lock fails" in err
+    assert "--git-write" not in err
+    assert (project / "mod.py").read_text() == MODULE
+
+
 EDIT_WAIT = 60
 WAITS_FOR_THE_EDIT = f"""
 

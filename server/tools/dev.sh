@@ -62,8 +62,14 @@
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
 # It exits with COMMAND's status, or 2 with a message when it cannot start
-# it.  A SIGTERM, SIGINT or SIGHUP removes the run's containers and network
-# and exits 143, 130 or 129.  A SIGKILL removes nothing: the run's container
+# it.  It refuses a linked worktree on a branch with no DERBYNET_TEST_PREFIX,
+# whose run would share the derbynet-dev image, volumes and names with every
+# other unprefixed run (D115): #554's and #555's first runs did (#554
+# retro).  A SIGTERM, SIGINT or SIGHUP stops the foreground container as
+# `docker stop -t STOP_WAIT` does, so COMMAND gets a TERM and that long to
+# clean up (tools/mutate.py puts its file back: a bare `docker rm -f` left
+# #554's mutant in drive.py, twice), then removes the run's containers and
+# network and exits 143, 130 or 129.  A SIGKILL removes nothing: the run's container
 # goes on to COMMAND's end, and the Postgres container, the network and
 # --gh's folder stay until they are removed by name (PREFIX-dev-PID,
 # PREFIX-dev-pg-PID, PREFIX-dev-gh.*); while the container runs, it can
@@ -126,6 +132,16 @@ case "$WORKDIR/" in
   *) die "run it from inside the checkout $ROOT, not $WORKDIR" ;;
 esac
 
+# A detached worktree is a tool's copy, the pre-push hook's or pr-merge's,
+# which an older caller may run with no prefix.
+if [ -z "${DERBYNET_TEST_PREFIX:-}" ] && git -C "$ROOT" symbolic-ref -q HEAD >/dev/null &&
+  [ "$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null)" != \
+    "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
+  die "$ROOT is a linked worktree and DERBYNET_TEST_PREFIX is unset, so this run" \
+      "would share the derbynet-dev image, volumes and names with every other" \
+      "unprefixed run (D115, #554 retro): export DERBYNET_TEST_PREFIX=<a name of" \
+      "this worktree's own> and run it again"
+fi
 PREFIX="${DERBYNET_TEST_PREFIX:-derbynet}"
 NAME="${DETACH:-$PREFIX-dev-$$}"
 NETWORK="${JOIN:-$NAME}"
@@ -137,11 +153,21 @@ STARTED=
 # cleanup removes only that one, never another container named NAME.
 CIDFILE="$(mktemp -u "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$PREFIX-dev-cid.XXXXXX")"
 
+# Set by a signal's trap, so cleanup stops the command before removing it.
+SIGNALLED=
+# Under the default KILL_WAIT of the pre-push hook and pr-merge, 10 s, after
+# which they KILL this script and its cleanup with it
+# (tests/test_dev_wrapper.py::test_the_stop_ends_inside_the_callers_kill_wait).
+STOP_WAIT=5
+
 # Removes what the run made, by name, whatever exists of it; a second
 # signal during it is ignored.
 cleanup() {
   trap '' TERM INT HUP
   local gone=("$NAME" "$PG")
+  if [ -n "$SIGNALLED" ] && [ -z "$DETACH" ]; then
+    docker stop -t "$STOP_WAIT" "$NAME" >/dev/null 2>&1 || true
+  fi
   if [ -n "$DETACH" ]; then
     gone=("$PG")
     [ -n "$STARTED" ] || [ ! -s "$CIDFILE" ] || gone+=("$(cat "$CIDFILE")")
@@ -151,9 +177,9 @@ cleanup() {
   rm -rf -- "$GH_DIR" "$CIDFILE"
 }
 trap cleanup EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
-trap 'exit 129' HUP
+trap 'SIGNALLED=1; exit 143' TERM
+trap 'SIGNALLED=1; exit 130' INT
+trap 'SIGNALLED=1; exit 129' HUP
 
 PLAYWRIGHT="$(awk '/^name = "playwright"$/ {f = 1; next}
   f && /^version = / {gsub(/"/, "", $3); print $3; exit}' "$ROOT/server/uv.lock")"
@@ -230,8 +256,16 @@ if [ -n "$GH_WANTED" ]; then
   ENV+=(-e GH_CONFIG_DIR=/run/dev-gh)
 fi
 
-[ -n "$JOIN" ] || docker network create "${LABELS[@]}" "$NETWORK" >/dev/null ||
-  die "cannot create the network $NETWORK"
+if [ -z "$JOIN" ] && ! docker network create "${LABELS[@]}" "$NETWORK" >/dev/null; then
+  # Docker's error above says why. Two #554 reviewers met `all predefined
+  # address pools have been fully subnetted`, every pool taken by some 30
+  # networks, and one retried for 75 s without knowing why (#554 retro).
+  die "cannot create the network $NETWORK. When docker's error above names" \
+      "the address pools, every pool is taken until a network goes:" \
+      "\`docker network ls\` lists who holds them; remove your own that no run" \
+      "uses (a SIGKILL leaves $PREFIX-dev-*). The host's fix, default-address-pools" \
+      "in /etc/docker/daemon.json, is the owner's call"
+fi
 if [ ${#LABELS[@]} -gt 0 ]; then
   # A volume `docker run -v` makes carries no label; create names an
   # existing volume again and leaves it as it is.
