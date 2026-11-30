@@ -135,7 +135,7 @@ def drag_by_steps(page, handle, row):
     moves, and drop it on the middle of `row`, so the dragged row takes
     its place: Sortable swaps the two once the dragged row covers it, from
     above or below alike (a drop a quarter of the row's height from either
-    edge gave the same order, #553 review's mutation). Playwright's
+    edge gave the same order in #553's mutate.py round). Playwright's
     `drag_to` makes one move, on which WebKit's Sortable left the groups
     list as it was (`test_groups.py`), and one step fails here too, where
     these reach the drop point's order in both engines (#553)."""
