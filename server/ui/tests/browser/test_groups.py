@@ -392,13 +392,12 @@ def row_of(handle):
 
 
 def drag_to_top(page, scope, name, first):
-    """Drag `name`'s row past the middle of `first`'s, the list's top row,
-    in many mouse moves (`drag_by_steps`)."""
+    """Drag `name`'s row onto `first`'s, the list's top row, in many mouse
+    moves (`drag_by_steps`)."""
     drag_by_steps(
         page,
         scope.get_by_role("button", name=f"Drag to reorder {name}"),
         row_of(scope.get_by_role("button", name=f"Drag to reorder {first}")),
-        past="top",
     )
 
 

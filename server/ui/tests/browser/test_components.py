@@ -186,7 +186,7 @@ def test_the_sortable_list_moves_by_drag(gallery):
 )
 def test_the_sortable_list_moves_by_a_stepped_drag(gallery):
     """The drag of `test_the_sortable_list_moves_by_drag` in many mouse
-    moves, dropped past Fastest Car's middle, which reorders in WebKit too
+    moves, dropped on Fastest Car's row, which reorders in WebKit too
     (#553)."""
     rows = gallery.get_by_role("list", name="Awards in presentation order")
     gallery.wait_for_function("window.Sortable !== undefined")
@@ -195,7 +195,6 @@ def test_the_sortable_list_moves_by_a_stepped_drag(gallery):
         gallery,
         gallery.get_by_role("button", name="Drag to reorder Best Design"),
         rows.locator("li", has_text="Fastest Car"),
-        past="bottom",
     )
 
     expect(rows.locator("li > span")).to_have_text(

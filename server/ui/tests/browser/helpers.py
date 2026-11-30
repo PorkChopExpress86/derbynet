@@ -130,11 +130,12 @@ def post_message(page, message):
 DRAG_STEPS = 20
 
 
-def drag_by_steps(page, handle, row, past: str):
+def drag_by_steps(page, handle, row):
     """Drag `handle` with the mouse, as a person does, in `DRAG_STEPS`
-    moves, and drop it a quarter of `row`'s height from its top
-    (`past="top"`) or from its bottom (`past="bottom"`), past the row's
-    middle, so the dragged row lands before or after it. Playwright's
+    moves, and drop it on the middle of `row`, so the dragged row takes
+    its place: Sortable swaps the two once the dragged row covers it, from
+    above or below alike (a drop a quarter of the row's height from either
+    edge gave the same order, #553 review's mutation). Playwright's
     `drag_to` makes one move, on which WebKit's Sortable left the groups
     list as it was (`test_groups.py`), and one step fails here too, where
     these reach the drop point's order in both engines (#553)."""
@@ -143,8 +144,7 @@ def drag_by_steps(page, handle, row, past: str):
     # Both rows are in view now, and nothing moves them before the press.
     start = handle.bounding_box()  # one read: the press point, in view
     box = row.bounding_box()  # one read: the drop point, in view
-    quarter = box["height"] / 4
-    y = box["y"] + quarter if past == "top" else box["y"] + box["height"] - quarter
+    y = box["y"] + box["height"] / 2
     x = start["x"] + start["width"] / 2
     y0 = start["y"] + start["height"] / 2
     page.mouse.move(x, y0)
