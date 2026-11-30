@@ -880,8 +880,7 @@ def _webkit_barrier(page):
     page.on("framenavigated", committed)
     try:
         page.barrier_sent = True
-        sent_on = None
-        give_up = time.monotonic() + BARRIER_TIMEOUT_MS / 1000
+        sent_on, give_up = None, time.monotonic() + BARRIER_TIMEOUT_MS / 1000
         while not ended and time.monotonic() < give_up and not page.is_closed():
             if sent_on != documents[0]:
                 document = documents[0]

@@ -165,7 +165,7 @@ def test_a_partition_named_like_another_shows_name_taken(login, event):
 
 
 # Runs the page's animation frames by hand: `frame()` runs the ones asked
-# for so far. The first one asked for comes by itself: with `early`, in the
+# for so far. The first frame asked for comes by itself: with `early`, in the
 # task that asked for it, before Alpine's `$nextTick` timer; without, after
 # a timer that a timer set, which is after it.
 HAND_FRAMES = """(early) => {
@@ -187,7 +187,7 @@ def test_a_field_clicked_as_its_sheet_shows_keeps_the_typing(login, event, early
     """Alpine shows a sheet on an animation frame, and the sheet then moves
     the focus to its close button. Asked for from `$nextTick`, a timer, that
     focus came a frame after the show whenever a frame came before the
-    timer, and a field clicked between the two lost the focus and what was
+    timer, and a field clicked between them lost the focus and what was
     typed next: `test_partition_add_rename_delete_and_ranges` added a den
     with no name under WebKit (#553). The sheet now asks for its frame as it
     opens, so the focus moves on the frame that shows it. Here the first

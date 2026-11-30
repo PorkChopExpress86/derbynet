@@ -1663,7 +1663,7 @@ def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
     counted, so the wait outran BARRIER_TIMEOUT_MS several times over (#553
     review). It is now by the clock. Here the wait is SHORT_BARRIER_MS, each
     send takes SEND_MS, and the page has nothing else to load. The barrier
-    gives up no sooner than the wait, and at most one pass after it:
+    gives up no sooner than the wait, and at most a pass after it:
     BARRIER_SLACK_S less that pass is the slack, and BARRIER_SLACK_S is
     twice FAKE_CLOCK_SETTLE_S, the settle's other bound. Counting sleeps,
     the wait took the sends of all its passes longer, which is more."""
