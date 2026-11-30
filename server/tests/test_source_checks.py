@@ -137,9 +137,10 @@ def test_both_halves_run_whatever_the_first_says(
 
 @pytest.mark.parametrize("args", [[], ["-x"]])
 def test_quick_runs_the_pytest_half_alone_on_xdist(tmp_path, args):
-    """--quick leaves out plan/tests and the under-load script's tests, and
-    spreads the rest over xdist: #373's hook found a made-up path read as a
-    cite late in its run, a push round later (#373 retro)."""
+    """--quick leaves out plan/tests but test_doc_commands.py, and the
+    under-load script's tests, and spreads the rest over xdist: #373's hook
+    found a made-up path read as a cite late in its run, a push round later
+    (#373 retro)."""
     script = tmp_path / "server" / "tools" / "source-checks.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)

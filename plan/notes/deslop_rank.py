@@ -12,8 +12,8 @@ functions and one-caller wrappers together, then unreached statements.
 
 `--self-check` runs the classifier and the wrapper finder on FIXTURE, a
 small tree held below, and exits 1 on any answer that differs from
-EXPECTED. D148 keeps tests out of this ticket, so the self-check stands in
-for them, and the note runs it before the ranking.
+EXPECTED. plan/tests/test_deslop_rank.py runs the self-check, which stands in
+for unit tests, and the note runs it before the ranking.
 """
 
 import ast
