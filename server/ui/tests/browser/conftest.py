@@ -55,6 +55,7 @@ from importlib import import_module  # noqa: E402
 from django.apps import apps  # noqa: E402
 from django.conf import settings  # noqa: E402
 from django.db import connection  # noqa: E402
+from playwright.sync_api import Error as PlaywrightError  # noqa: E402
 
 from accounts.models import Role  # noqa: E402
 from awards.models import AwardType  # noqa: E402
@@ -858,7 +859,8 @@ def _webkit_barrier(page):
     the page has committed a document since the barrier went, it goes
     again, from that document, whose fetch and XMLHttpRequest it also stops
     (`test_the_settle_sees_every_request_of_a_page_that_commits_as_it_starts`,
-    #553)."""
+    #553). A commit during the send itself ends the send with `CONTEXT_GONE`,
+    and the barrier then goes again from the document that committed."""
     page.route(f"**{SETTLE_BARRIER}", lambda route: route.fulfill(status=204))
     ended, documents = [], [0]
 
@@ -878,7 +880,12 @@ def _webkit_barrier(page):
         while not ended and waited < BARRIER_TIMEOUT_MS and not page.is_closed():
             if sent_on != documents[0]:
                 sent_on = documents[0]
-                page.evaluate(STOP_SENDING, SETTLE_BARRIER)
+                try:
+                    page.evaluate(STOP_SENDING, SETTLE_BARRIER)
+                except PlaywrightError as error:
+                    if CONTEXT_GONE not in error.message:
+                        raise
+                    sent_on = None
             page.wait_for_timeout(20)
             waited += 20
     finally:
@@ -887,6 +894,9 @@ def _webkit_barrier(page):
     if not ended:
         raise AssertionError(f"the barrier did not end within {BARRIER_TIMEOUT_MS} ms")
 
+
+# Playwright's error for an evaluate whose document a commit replaced (#553).
+CONTEXT_GONE = "Execution context was destroyed"
 
 # WebKit's page error for the barrier a replaced document sent (#553).
 WEBKIT_REFUSED = re.compile(rf"\S+{SETTLE_BARRIER} due to access control checks\.")
