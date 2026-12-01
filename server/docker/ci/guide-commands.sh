@@ -42,9 +42,9 @@
 #                    through the dev wrapper (uv sync, migrate)
 #   dev-browser      its one-file browser run, from server/, through the dev
 #                    wrapper: the image's Chromium is there
-#   dev-shell-suite  its shell-suite block from the repository root: a
-#                    development server in the background, and
-#                    testing/reset-database.sh against it
+#   dev-shell-suite  its shell-suite block from the repository root:
+#                    testing/reset-database.sh beside a development server,
+#                    both in the dev image through tools/with-server.sh
 #
 # What differs from a reader's computer, and why the commands stay as written:
 # - The guides name `derbynet`, `derbynet_data` and port 80, which no prefix
@@ -428,19 +428,10 @@ with sync_playwright() as p:
         || fail "Playwright has no Chromium after the install"
 }
 
-wait_for_server() { # wait_for_server <where> <command>: a command ending in & starts a server
-    case "$2" in
-        *"&") wait_for "the development server" http_ok http://127.0.0.1:8000/index.php ;;
-    esac
-}
-
 stage_dev_shell_suite() {
     export DERBYNET_DATA_DIR="$DEV_DATA"
     cd "$ROOT"
-    set -m
-    run_guide dev-shell-suite wait_for_server
-    for pid in $(jobs -p); do kill -TERM -- "-$pid"; done
-    set +m
+    run_guide dev-shell-suite
 }
 
 [ $# -gt 0 ] || { sed -n '/^# Stages:/,/^# What differs/p' "$0" >&2; exit 2; }

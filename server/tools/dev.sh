@@ -4,7 +4,7 @@
 # Django check runs with only docker, bash, git and gh on the host and each
 # test gets the outcome CI gets at the same head (D146).
 #
-# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [--network NET [--detach NAME]] [-p SPEC]... [--label KEY=VALUE]... [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
+# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [--network NET [--detach NAME]] [-p SPEC]... [-v HOST:PATH[:ro]]... [--label KEY=VALUE]... [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
 #
 #   cd server && tools/dev.sh uv run pytest -n auto
 #   cd server && tools/dev.sh --pg uv run pytest -n auto
@@ -55,6 +55,10 @@
 #                remove.  A container this call made but docker could not
 #                start is removed by its id; one already named NAME is left.
 #   -p SPEC      publishes a port of the container as `docker run -p` does.
+#   -v HOST:PATH[:ro]  mounts the host folder HOST, an absolute path, at
+#                PATH, as parity-django.sh mounts a data folder outside the
+#                checkout (#561).  It takes no named volume, whose name
+#                would carry no prefix (D115).
 #   --label KEY=VALUE  labels the containers, the network dev.sh makes, and
 #                the venv and cache volumes, which it then creates with the
 #                label when they are new, so a caller removes its own
@@ -88,7 +92,7 @@ die() {
 # The first gh with `gh auth status --json`, which --gh reads (its 2.81.0
 # release notes).
 GH_MIN=2.81.0
-PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=() JOIN= DETACH= PUBLISH=() LABELS=()
+PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=() JOIN= DETACH= PUBLISH=() BINDS=() LABELS=()
 # `takes OPTION VALUE`: VALUE is a word, not missing or the next option.
 takes() {
   [[ -n "${2:-}" && "$2" != -* ]] || die "$1 takes a value, not '${2:-}'"
@@ -102,6 +106,10 @@ while [ $# -gt 0 ]; do
     --network) takes "$1" "${2:-}"; JOIN="$2"; shift 2 ;;
     --detach) takes "$1" "${2:-}"; DETACH="$2"; shift 2 ;;
     -p) takes "$1" "${2:-}"; PUBLISH+=(-p "$2"); shift 2 ;;
+    -v)
+      [[ "${2:-}" =~ ^/[^:]*:/[^:]*(:ro)?$ ]] ||
+        die "-v takes HOST:PATH or HOST:PATH:ro, both absolute, not '${2:-}'"
+      BINDS+=(-v "$2"); shift 2 ;;
     --label)
       [[ "${2:-}" == [A-Za-z0-9]*=* ]] || die "--label takes KEY=VALUE, not '${2:-}'"
       LABELS+=(--label "$2"); shift 2 ;;
@@ -301,7 +309,7 @@ fi
 if [ -n "$DETACH" ]; then
   # No --rm: the volumes are named (D115), and the image declares no VOLUME.
   docker run -d --init --cidfile "$CIDFILE" --name "$NAME" --network "$NETWORK" \
-    --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
+    --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${BINDS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
     "$IMAGE" "$@" >/dev/null || die "docker could not start $NAME"
   STARTED=1
   exit 0
@@ -312,7 +320,7 @@ if [ -t 0 ] && [ -t 1 ]; then TTY=(-t); fi
 # In the background, so a signal reaches the traps at once; `<&0` keeps
 # this script's stdin, which bash gives a background command as /dev/null.
 docker run --rm -i "${TTY[@]}" --init --name "$NAME" --network "$NETWORK" \
-  --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${ENV[@]}" "${EXTRA[@]}" \
+  --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${BINDS[@]}" "${ENV[@]}" "${EXTRA[@]}" \
   -w "$WORKDIR" \
   "$IMAGE" "$@" <&0 &
 status=0

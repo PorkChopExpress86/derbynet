@@ -30,11 +30,7 @@ developer-guide.md	Run the tests	1	tools/dev.sh uv run python manage.py makemigr
 developer-guide.md	The browser tests	1	tools/dev.sh uv run pytest -m browser ui	reason runs the whole browser suite; in its place server.yml's ui job runs `uv run pytest -v -rs -n auto -m browser ui` on the runner
 developer-guide.md	The browser tests	1	tools/dev.sh uv run pytest -m browser ui/tests/browser/test_harness.py	stage dev-browser
 developer-guide.md	Run the shell suite against Django	1	cd server	stage dev-shell-suite
-developer-guide.md	Run the shell suite against Django	1	export DERBYNET_ENABLE_TEST_ENDPOINTS=1	stage dev-shell-suite
-developer-guide.md	Run the shell suite against Django	1	uv run python manage.py migrate	stage dev-shell-suite
-developer-guide.md	Run the shell suite against Django	1	uv run python manage.py create_test_event	stage dev-shell-suite
-developer-guide.md	Run the shell suite against Django	1	uv run python manage.py runserver 127.0.0.1:8000 &	stage dev-shell-suite
-developer-guide.md	Run the shell suite against Django	1	../testing/reset-database.sh http://127.0.0.1:8000	stage dev-shell-suite
+developer-guide.md	Run the shell suite against Django	1	DERBYNET_ENABLE_TEST_ENDPOINTS=1 tools/with-server.sh ../testing/reset-database.sh http://127.0.0.1:8000	stage dev-shell-suite
 install-docker.md	Start DerbyNet	1	echo "DERBYNET_UID=$(id -u)" >> .env	stage compose-env
 install-docker.md	Start DerbyNet	1	echo "DERBYNET_GID=$(id -g)" >> .env	stage compose-env
 install-docker.md	Start DerbyNet	1	echo "DERBYNET_ADDRESS=$(hostname -I | cut -d' ' -f1)" >> .env	stage compose-env

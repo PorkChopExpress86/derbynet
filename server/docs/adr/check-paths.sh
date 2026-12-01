@@ -141,16 +141,22 @@ done < <(grep -oh '`[^`]*`' "${files[@]}" | tr -d '`' | sort -u)
 # A guide's anchors are the ids the docs build gives its headings, which the
 # build reports itself (`server/ui/docs/build.py --anchors`), so the check
 # never keeps a copy of its rule.  CHECK_PATHS_PYTHON names a Python with the
-# markdown package; by default the server's uv environment runs it.
+# markdown package; by default the server's uv environment runs it, right
+# here where DERBYNET_DEV_TOOLS says uv is at hand (the dev image, a CI job
+# that installs it), and in the dev image through server/tools/dev.sh
+# elsewhere, so the host needs no uv (D146, #561).
 guide_ids=""
 if (( docs )); then
   check_dir_real="$(cd "$check_dir" && pwd -P)"
   build_py="$adr_dir/../../ui/docs/build.py"
   if [[ -n "${CHECK_PATHS_PYTHON:-}" ]]; then
     guide_ids="$("$CHECK_PATHS_PYTHON" -I "$build_py" --anchors "${files[@]}")"
-  else
+  elif [[ -n "${DERBYNET_DEV_TOOLS:-}" ]]; then
     guide_ids="$(uv run --project "$adr_dir/../.." --frozen --no-dev --quiet \
                    python -I "$build_py" --anchors "${files[@]}")"
+  else
+    guide_ids="$(cd "$adr_dir/../.." && tools/dev.sh uv run --frozen --no-dev --quiet \
+                   python -I "$build_py" --anchors "${files[@]}" </dev/null)"
   fi
 fi
 

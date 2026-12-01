@@ -1,7 +1,7 @@
 """Record which version of the shell suite the HTTP golden fixtures came from.
 
-    uv run python tools/golden_inputs.py            # write tests/golden/inputs.sha256
-    uv run python tools/golden_inputs.py --check    # exit 1 if it is out of date
+    tools/dev.sh python3 -I tools/golden_inputs.py           # write inputs.sha256
+    tools/dev.sh python3 -I tools/golden_inputs.py --check   # exit 1 if stale
 
 `tests/golden/capture/capture-http.sh` runs scripts of `testing/` and records
 what they send and get back, so editing one of them, or a file one of them

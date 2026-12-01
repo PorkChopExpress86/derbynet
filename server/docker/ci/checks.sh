@@ -1043,9 +1043,11 @@ legacy_folder() { # legacy_folder <dir>
     local fixtures="$ROOT/server/transfer/tests/fixtures/legacy"
     rm -rf "$1" && mkdir -p "$1"
     cp -r "$fixtures/v10-photos/." "$1/"
-    python3 -I -c 'import sqlite3, sys
+    # In the dev image's base, so the host needs no Python (D146, #561).
+    timeout 60 docker run --rm --user "$(id -u):$(id -g)" -v "$1:/d" -v "$fixtures:/f:ro" \
+        python:3.14-slim-trixie python3 -I -c 'import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2]).read()); c.commit()' \
-        "$1/derbynet.sqlite3" "$fixtures/v10.sql"
+        /d/derbynet.sqlite3 /f/v10.sql
     chmod -R a+rX "$1"
 }
 

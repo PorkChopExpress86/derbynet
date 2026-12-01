@@ -219,3 +219,40 @@ def test_an_adr_path_with_a_space_is_still_checked(tmp_path):
 def test_the_repository_guides_pass():
     result = run("--docs", str(REPO / "docs"))
     assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize(
+    "dev_tools, runs", [("1", "uv"), ("", "docker")], ids=["uv-at-hand", "host"]
+)
+def test_the_anchors_run_through_dev_sh_unless_uv_is_at_hand(tmp_path, dev_tools, runs):
+    """With no CHECK_PATHS_PYTHON, the build's anchors run under uv right
+    there where DERBYNET_DEV_TOOLS is set, and in the dev image through
+    tools/dev.sh elsewhere, so the host needs no uv (D146, #561). Stand-ins
+    for `uv` and `docker` log their arguments and fail."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name in ("uv", "docker"):
+        (stubs / name).write_text(
+            f'#! /bin/bash\necho "{name} $*" >> "$STUB_LOG"\nexit 1\n'
+        )
+        (stubs / name).chmod(0o755)
+    log = tmp_path / "log"
+    log.touch()
+    subprocess.run(
+        ["bash", str(SCRIPT), "--docs", str(REPO / "docs")],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{stubs}:/usr/bin:/bin",
+            "STUB_LOG": str(log),
+            "DERBYNET_DEV_TOOLS": dev_tools,
+            "DERBYNET_TEST_PREFIX": "check-paths-test",
+        },
+        check=False,
+    )
+    calls = log.read_text().splitlines()
+    assert calls and {c.split()[0] for c in calls} == {runs}, calls
+    if runs == "uv":
+        assert "--anchors" in calls[0]
+    else:
+        assert calls[0].startswith("docker image inspect check-paths-test-dev:")

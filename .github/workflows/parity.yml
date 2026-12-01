@@ -151,6 +151,8 @@ jobs:
       - name: Run the suite, step by step
         env:
           DERBYNET_PARITY_DATA_DIR: /var/lib/derbynet
+          # uv runs the server here, not through server/tools/dev.sh.
+          DERBYNET_DEV_TOOLS: '1'
         run: |
           sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/derbynet
           server/tools/parity-django.sh "$RUNNER_TEMP/leg" 8080

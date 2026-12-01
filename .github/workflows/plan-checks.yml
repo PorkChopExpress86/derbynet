@@ -61,8 +61,11 @@ jobs:
       # backticked paths, no remote image, no long dash, and no instruction
       # from a PHP install. It runs after uv is set up: a guide's anchors are
       # the ids the docs build gives its headings (server/ui/docs/build.py).
+      # DERBYNET_DEV_TOOLS: uv runs here, not through server/tools/dev.sh.
       - name: Check the guides in docs/
         if: github.event_name != 'issues'
+        env:
+          DERBYNET_DEV_TOOLS: '1'
         run: bash server/docs/adr/check-paths.sh --docs docs
 
       # DERBYNET_DEV_TOOLS: a plan tool a test runs by its path runs on this

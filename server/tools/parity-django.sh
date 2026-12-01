@@ -16,6 +16,12 @@
 # it; testing/README.md says how to run the legs locally.
 # The harness image must be built (run-suite.sh harness), with the same
 # DERBYNET_TEST_PREFIX.  The server's log is <leg-dir>/server.log.
+#
+# Where DERBYNET_DEV_TOOLS says uv is at hand (parity.yml sets it), uv runs
+# the server right here.  Elsewhere it runs in the dev image through
+# tools/dev.sh, on the host's network so the harness reaches it at
+# 127.0.0.1, with the leg and data folders mounted at their host paths when
+# they lie outside the checkout, so the host needs no uv (D146, #561).
 
 set -e -o pipefail
 
@@ -33,16 +39,37 @@ mkdir -p "$DERBYNET_DATA_DIR" "$DERBYNET_CONFIG_DIR"
 find "$DERBYNET_DATA_DIR" "$DERBYNET_CONFIG_DIR" -mindepth 1 -delete
 
 cd "$SERVER_DIR"
-uv run python manage.py migrate --verbosity 0
-uv run python manage.py runserver "127.0.0.1:$PORT" --noreload \
-    > "$LEG/server.log" 2>&1 &
+SERVE=(bash -c 'uv run python manage.py migrate --verbosity 0 &&
+    exec uv run python manage.py runserver "127.0.0.1:$1" --noreload' serve "$PORT")
+if [ -z "${DERBYNET_DEV_TOOLS:-}" ]; then
+    ROOT="$(cd "$SERVER_DIR/.." && pwd -P)"
+    MOUNTS=() MOUNTED=("$ROOT")
+    for dir in "$LEG" "$DERBYNET_DATA_DIR"; do
+        real="$(cd "$dir" && pwd -P)"
+        inside=
+        for top in "${MOUNTED[@]}"; do
+            [[ "$real/" != "$top"/* ]] || inside=1
+        done
+        [ -n "$inside" ] || { MOUNTS+=(-v "$real:$dir"); MOUNTED+=("$real"); }
+    done
+    SERVE=(tools/dev.sh --network host "${MOUNTS[@]}" "${SERVE[@]}")
+fi
+"${SERVE[@]}" </dev/null > "$LEG/server.log" 2>&1 &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 
-for _ in $(seq 60); do
+# Up to 10 minutes, the dev image's first build included, or until the
+# server's command ends.
+for _ in $(seq 600); do
     curl -sf -o /dev/null "http://127.0.0.1:$PORT/health/" && break
+    kill -0 "$SERVER_PID" 2>/dev/null || break
     sleep 1
 done
+curl -sf -o /dev/null "http://127.0.0.1:$PORT/health/" || {
+    echo "parity-django.sh: the server never answered on port $PORT; the end of $LEG/server.log:" >&2
+    tail -n 20 "$LEG/server.log" >&2
+    exit 1
+}
 
 # run-suite.sh parity replaces the leg's steps and copy of testing/ only.
 DERBYNET_BACKEND=django DERBYNET_PARITY_DIR="$LEG/suite" \

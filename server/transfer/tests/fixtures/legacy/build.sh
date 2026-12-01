@@ -2,7 +2,7 @@
 #
 # Regenerates the legacy DerbyNet fixtures that the importer tests read, from
 # the PHP server.  Run it from a regular clone (not a git worktree), on a
-# machine with docker, bash and python3:
+# machine with docker and bash:
 #
 #   server/transfer/tests/fixtures/legacy/build.sh [--keep-server]
 #
@@ -113,8 +113,9 @@ for name in v10 v9 v7 v5 v1; do
 done
 docker cp "$SERVER:$DATA/fixtures/v7.sqlite3" "$WORK/v7-upgraded.sqlite3"
 
+# In the dev image's base, so the host needs no Python (D146, #561).
 for name in v10 v9 v7 v7-upgraded v5 v1; do
-  python3 -c '
+  docker run --rm --user "$(id -u):$(id -g)" -v "$HERE:$HERE" python:3.14-slim-trixie python3 -I -c '
 import sqlite3, sys
 with open(sys.argv[2], "w") as out:
     for line in sqlite3.connect(sys.argv[1]).iterdump():
