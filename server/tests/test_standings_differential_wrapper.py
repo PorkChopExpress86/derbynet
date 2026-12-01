@@ -112,8 +112,10 @@ def test_no_more_containers_than_jobs_run_at_once(run):
     assert max(most) == 2
 
 
-def test_a_failed_container_stops_with_1_before_the_comparison(run):
-    result, calls, _ = run("an-image", *SMALL, "--jobs", "1", STUB_FAIL="random-1")
+@pytest.mark.parametrize("chunk", ["random-1", "random-3"], ids=["mid-run", "last"])
+def test_a_failed_container_stops_with_1_before_the_comparison(run, chunk):
+    """The last of the 4 chunks is waited for after the loop that starts them."""
+    result, calls, _ = run("an-image", *SMALL, "--jobs", "1", STUB_FAIL=chunk)
 
     assert result.returncode == 1
     assert "a PHP container failed" in result.stderr
