@@ -1777,6 +1777,21 @@ def test_listed_refuses_each_mutant_with_one_unmutated_run(project, outside):
     assert outside_process.alive(outside)
 
 
+def test_a_kill_from_below_the_rootdir_reruns_its_test_by_the_summary_s_name(project):
+    """The summary names a test from the working folder, and its node id
+    from the rootdir above it, as `../plan/tests/...` from server/ does."""
+    (project / "pytest.ini").write_text("[pytest]\n")
+    sub = project / "sub"
+    sub.mkdir()
+    (sub / "mod.py").write_text(MODULE)
+    subprocess.run([*GIT, "add", "."], cwd=project, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "sub"], cwd=project, check=True)
+    counted(sub, "bound(1, 2) and not bound(3, 3) and bound(4, 4)")
+    run = mutate(sub, "a < b", "a > b", "test_counted.py::test_counted")
+    assert run.stdout.splitlines()[-1].startswith("REFUSED"), run.stdout + run.stderr
+    assert (sub / "runs").read_text() == "False\nTrue\n"
+
+
 def summary(*lines):
     return "=== short test summary info ===\n" + "".join(f"{line}\n" for line in lines)
 
@@ -1789,6 +1804,8 @@ def summary(*lines):
         # The rerun found no test by the node id, so it shows nothing.
         (summary("FAILED t.py::a - assert 0"), 5, False),
         (summary("ERROR t.py::a - RuntimeError"), 1, False),
+        # None: the rerun ran past its bound.
+        (summary("FAILED t.py::a - assert 0"), None, False),
     ],
 )
 def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
@@ -1800,6 +1817,8 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
 
     def rerun(pytest_args, timeout, only=""):
         reruns.append(only)
+        if clean_status is None:
+            return None, ""
         return subprocess.CompletedProcess([], clean_status), ""
 
     monkeypatch.setattr(tool, "_pytest_once", rerun)

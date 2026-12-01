@@ -460,15 +460,24 @@ ONLY = "DERBYNET_MUTATE_ONLY"
 ONLY_PLUGIN_NAME = "mutate_only"
 # A pytest plugin, written beside the guard's copy, that deselects every
 # test but ONLY's: the arguments, so the collection and the node ids, stay
-# the mutant's run's.
+# the mutant's run's. The short summary names a test from the working
+# folder, which differs from its node id, from the rootdir, when the
+# rootdir is above it, as server/'s is above plan/tests.
 ONLY_PLUGIN = f"""\
 import os
 
 
+def named(config, nodeid):
+    path, sep, rest = nodeid.partition("::")
+    rel = os.path.relpath(config.rootpath / path, config.invocation_params.dir)
+    return rel.replace(os.sep, "/") + sep + rest
+
+
 def pytest_collection_modifyitems(config, items):
     only = os.environ[{ONLY!r}]
-    config.hook.pytest_deselected(items=[i for i in items if i.nodeid != only])
-    items[:] = [i for i in items if i.nodeid == only]
+    kept = [i for i in items if named(config, i.nodeid) == only]
+    config.hook.pytest_deselected(items=[i for i in items if i not in kept])
+    items[:] = kept
 """
 # Whether each test a mutant's run failed fails on the restored file too.
 _fails_unmutated: dict[str, bool] = {}
