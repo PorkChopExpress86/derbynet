@@ -20,7 +20,7 @@ SCRIPT = SERVER / "tools" / "standings-differential.sh"
 DEV = """#! /bin/bash
 # tools/dev.sh uv run python -m tools.standings_differential ...
 echo "dev.sh $*" >> "$STUB_LOG"
-while [ "$1" = -v ]; do shift 2; done
+while [ $# -gt 0 ] && [ "$1" = -v ]; do shift 2; done
 exec "$STUB_PYTHON" "${@:4}"
 """
 
