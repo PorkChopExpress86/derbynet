@@ -63,10 +63,6 @@ def run(tmp_path):
     return go
 
 
-def server_call(calls):
-    return next(c for c in calls if not c.startswith("run-suite.sh"))
-
-
 def test_a_leg_outside_the_checkout_is_mounted_and_its_data_folder_with_it(
     run, tmp_path
 ):
@@ -74,10 +70,8 @@ def test_a_leg_outside_the_checkout_is_mounted_and_its_data_folder_with_it(
     result, calls = run(leg)
 
     assert result.returncode == 0, result.stderr
-    assert server_call(calls).startswith(
-        f"dev.sh --network host -v {leg}:{leg} bash -c "
-    )
-    assert server_call(calls).endswith(" serve 8765")
+    assert calls[0].startswith(f"dev.sh --network host -v {leg}:{leg} bash -c ")
+    assert calls[0].endswith(" serve 8765")
     assert calls[-1] == f"run-suite.sh parity http://127.0.0.1:8765 {leg}/suite"
 
 
@@ -86,7 +80,7 @@ def test_a_data_folder_outside_the_leg_is_mounted_too(run, tmp_path):
     result, calls = run(leg, DERBYNET_PARITY_DATA_DIR=str(data))
 
     assert result.returncode == 0, result.stderr
-    assert server_call(calls).startswith(
+    assert calls[0].startswith(
         f"dev.sh --network host -v {leg}:{leg} -v {data}:{data} bash -c "
     )
 
@@ -95,7 +89,7 @@ def test_a_leg_inside_the_checkout_mounts_nothing(run, tmp_path):
     result, calls = run(tmp_path / "repo" / "server" / "var" / "leg")
 
     assert result.returncode == 0, result.stderr
-    assert server_call(calls).startswith("dev.sh --network host bash -c ")
+    assert calls[0].startswith("dev.sh --network host bash -c ")
 
 
 def test_where_uv_is_at_hand_it_runs_the_server_right_there(run, tmp_path):

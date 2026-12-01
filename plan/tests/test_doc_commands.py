@@ -40,11 +40,12 @@ def tracked(pattern):
 
 def code(text):
     """The script's lines without their comments, a line continued with a
-    backslash joined to the next, and with what a `docker` call runs cut,
-    since it runs in a container (#561)."""
+    backslash joined to the next, and with a `docker run` call's own
+    arguments cut, up to the next `;`, `&` or `|`, since what it runs runs
+    in a container (#561)."""
     lines = [line.split('#', 1)[0] for line in text.splitlines()]
     joined = re.sub(r'\\\n', ' ', '\n'.join(lines))
-    return '\n'.join(re.sub(r'\bdocker\b.*', '', line) for line in joined.splitlines())
+    return re.sub(r'\bdocker\s+run\b[^;&|\n]*', '', joined)
 
 
 def needs_host(text):
@@ -139,6 +140,10 @@ class DocCommands(unittest.TestCase):
         self.assertFalse(needs_host('docker run --rm \\\n    python:3.14 python3 -I -c x\n'))
         self.assertTrue(needs_host('docker ps\npython3 -I -c x\n'))
         self.assertTrue(needs_host('python3 -I -c x; docker ps\n'))
+        self.assertTrue(needs_host('docker ps; python3 -I -c x\n'))
+        self.assertTrue(needs_host('docker ps && uv run pytest\n'))
+        self.assertTrue(needs_host('cd server/docker && python3 x\n'))
+        self.assertTrue(needs_host('docker run --rm img true; python3 x\n'))
 
     def test_prose_says_which_spans_are_commands(self):
         text = ('Run `tools/x.sh --quick`, and its lines through `uv run pytest`;\n'

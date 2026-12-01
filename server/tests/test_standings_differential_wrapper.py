@@ -20,6 +20,7 @@ SCRIPT = SERVER / "tools" / "standings-differential.sh"
 DEV = """#! /bin/bash
 # tools/dev.sh uv run python -m tools.standings_differential ...
 echo "dev.sh $*" >> "$STUB_LOG"
+while [ "$1" = -v ]; do shift 2; done
 exec "$STUB_PYTHON" "${@:4}"
 """
 
@@ -146,4 +147,30 @@ def test_help_prints_the_module_s_options_and_runs_no_php(run):
 
     assert result.returncode == 0, result.stderr
     assert "--controls" in result.stdout
+    # The two the wrapper gives itself are left out.
+    assert "--stage" not in result.stdout and "--work" not in result.stdout
     assert calls == ["dev.sh uv run python -m tools.standings_differential --help"]
+
+
+@pytest.mark.parametrize("form", ["--keep DIR", "--keep=DIR"])
+def test_keep_outside_the_checkout_is_mounted_in_the_dev_image(
+    run, tmp_path_factory, form
+):
+    # The stand-in checkout is the run's tmp_path; this folder is beside it.
+    keep = tmp_path_factory.mktemp("kept") / "here"
+    args = form.replace("DIR", str(keep)).split()
+    result, calls, _ = run("an-image", *SMALL, *args)
+
+    assert result.returncode == 0, result.stderr
+    dev = [c for c in calls if c.startswith("dev.sh")]
+    assert len(dev) == 2
+    assert all(c.startswith(f"dev.sh -v {keep}:{keep} uv run ") for c in dev)
+    assert (keep / "random-0.out.jsonl").exists()
+
+
+def test_keep_inside_the_checkout_mounts_nothing(run, tmp_path):
+    keep = tmp_path / "server" / "var" / "kept"
+    result, calls, _ = run("an-image", *SMALL, "--keep", str(keep))
+
+    assert result.returncode == 0, result.stderr
+    assert not any(" -v " in c for c in calls if c.startswith("dev.sh"))

@@ -19,8 +19,9 @@ comment.
 
 The inputs are every file under `tests/golden/capture/` except the engine
 capture, the `testing/` scripts and files they run or read, and what those
-read beside themselves (`dirname $0`/...), followed transitively. Stdlib only,
-so `capture.sh` can run it with the host's python3.
+read beside themselves (`dirname $0`/...), followed transitively.
+`capture.sh` runs it in the dev image through `tools/dev.sh`, which has the
+git it reads (D146, #561).
 """
 
 import argparse

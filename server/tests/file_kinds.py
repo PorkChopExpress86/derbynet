@@ -2,9 +2,9 @@
 rather than naming one, for the checks that import a package and so can't
 be loaded by their path. plan/bin/affected-tests lists the same files
 (KIND_READERS), so a new shell script maps to the pipe linters without
-naming them (#431). Stdlib only, no import of the tests package, and syntax
-python 3.12 parses: affected-tests loads this file by its path with the
-host's python3.
+naming them (#431). Stdlib only and no import of the tests package:
+affected-tests loads this file by its path, under the python3 that
+plan/bin/dev-python gives it (the dev image's, or a CI job's 3.14, #551).
 """
 
 import re

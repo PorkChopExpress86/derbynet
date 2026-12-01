@@ -330,14 +330,15 @@ with the images built (`run-suite.sh harness assets`), the Django server needs
 `/var/lib/derbynet`, PHP's data folder, since the gate compares the data folder
 in front of an event's (`server/tools/transcript_diff.py`).  Making it needs
 root once; `parity-django.sh` mounts it into the dev image, where its server
-runs.  The legs go under `server/var/`, which the dev image sees, and the
-Django server listens on port 8765 of the host, since CI's 8080 is often taken:
+runs.  The legs go under `server/var/`, which the dev image sees.  The Django
+server listens on the host's network, so give it a port no other program holds
+(18080 below; `ss -ltn` lists the taken ones):
 
     sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/derbynet
     DERBYNET_PARITY_DIR="$PWD/server/var/leg-php" \
         testing/docker/run-suite.sh server timeout parity
     DERBYNET_PARITY_DATA_DIR=/var/lib/derbynet \
-        server/tools/parity-django.sh server/var/leg-django 8765
+        server/tools/parity-django.sh server/var/leg-django 18080
     cd server && tools/dev.sh uv run python -m tools.parity_gate \
         var/leg-php/steps var/leg-django/suite/steps
 

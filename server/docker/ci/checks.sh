@@ -1043,7 +1043,10 @@ legacy_folder() { # legacy_folder <dir>
     local fixtures="$ROOT/server/transfer/tests/fixtures/legacy"
     rm -rf "$1" && mkdir -p "$1"
     cp -r "$fixtures/v10-photos/." "$1/"
-    # In the dev image's base, so the host needs no Python (D146, #561).
+    # In the dev image's base, so the host needs no Python (D146, #561);
+    # pulled first, so the 60 s bound the run alone.
+    docker image inspect python:3.14-slim-trixie >/dev/null 2>&1 ||
+        timeout 600 docker pull -q python:3.14-slim-trixie >/dev/null
     timeout 60 docker run --rm --user "$(id -u):$(id -g)" -v "$1:/d" -v "$fixtures:/f:ro" \
         python:3.14-slim-trixie python3 -I -c 'import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2]).read()); c.commit()' \

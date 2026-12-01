@@ -68,8 +68,12 @@ def main(argv=None) -> int:
         action="store_true",
         help="also run each seeded engine fault and check the comparison reports it",
     )
-    parser.add_argument("--stage", choices=["generate", "compare"], required=True)
-    parser.add_argument("--work", type=Path, required=True)
+    # The wrapper gives these itself, so its --help leaves them out.
+    hidden = argparse.SUPPRESS
+    parser.add_argument(
+        "--stage", choices=["generate", "compare"], required=True, help=hidden
+    )
+    parser.add_argument("--work", type=Path, required=True, help=hidden)
     args = parser.parse_args(argv)
 
     workdir = (args.keep or args.work).resolve()
