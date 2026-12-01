@@ -38,7 +38,9 @@
 # slowest parts, and runs the rest on xdist: run it before each push.  Of
 # plan/tests it keeps test_doc_commands.py, which reads the Markdown files
 # in 0.1 s: #555's prose "through `uv run --with`" failed it only in the
-# hook's whole run, at the push (#555 retro).  #373's
+# hook's whole run, at the push (#555 retro), and test_stub_loops.py, which
+# reads every test's stand-in scripts in about 2 s: #561's unbounded stand-in
+# loop passed --quick and failed the push hook (#561 retro).  #373's
 # push ran the whole script in the hook, which found a made-up path in a
 # test string that read as a cite (test_php_cite_lines.py) after about 15
 # min, and the fix needed a second push (#373 retro).  It refuses a tree
@@ -80,7 +82,8 @@ if [ "${1:-}" = --quick ]; then
       exit 2
     fi
   fi
-  echo "source-checks.sh --quick: skips plan/tests (but test_doc_commands.py) and" \
+  echo "source-checks.sh --quick: skips plan/tests (but test_doc_commands.py and" \
+       "test_stub_loops.py) and" \
        "tests/test_pytest_under_load.py; the pre-push hook runs the whole" \
        "script, so a green --quick run is not a green push." >&2
 fi
@@ -95,11 +98,12 @@ if [ "${#quick[@]}" -eq 0 ]; then
   python3 -I -m unittest discover -s ../plan/tests </dev/null || status=$?
 else
   # A copy of this script with no such test (the hook's tests') runs none.
-  doc_test=test_doc_commands.py
-  if [ -f "../plan/tests/$doc_test" ]; then
-    python3 -I -m unittest discover -s ../plan/tests -p "$doc_test" </dev/null ||
-      status=$?
-  fi
+  for source_test in test_doc_commands.py test_stub_loops.py; do
+    if [ -f "../plan/tests/$source_test" ]; then
+      python3 -I -m unittest discover -s ../plan/tests -p "$source_test" </dev/null ||
+        status=$?
+    fi
+  done
 fi
 env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider "${quick[@]}" \
   tests/test_php_claims.py \

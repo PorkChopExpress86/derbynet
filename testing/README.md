@@ -336,7 +336,7 @@ server listens on the host's network, so give it a port no other program holds
 
     sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/derbynet
     DERBYNET_PARITY_DIR="$PWD/server/var/leg-php" \
-        testing/docker/run-suite.sh server timeout parity
+        testing/docker/run-suite.sh server timeout autoincrement parity
     DERBYNET_PARITY_DATA_DIR=/var/lib/derbynet \
         server/tools/parity-django.sh server/var/leg-django 18080
     cd server && tools/dev.sh uv run python -m tools.parity_gate \

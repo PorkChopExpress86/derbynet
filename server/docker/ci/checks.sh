@@ -122,6 +122,16 @@ TESTING="$ROOT/testing"
 fail() { echo "FAILED: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 
+# cleanup removes every container, volume and network named PREFIX-*, so a
+# container running under PREFIX belongs to another run: server/tools/dev.sh
+# names its own PREFIX-dev-*.  #561's checks.sh shared its pre-push hook's
+# prefix, removed the hook's dev.sh container and volumes mid-run, and the
+# push failed with no message (#561 retro).  Checked before the trap is set.
+running="$(docker ps --format '{{.Names}}' --filter "name=^$PREFIX-")"
+[ -z "$running" ] || fail "containers named $PREFIX-* are running, and this" \
+    "run's cleanup would remove them: ${running//$'\n'/ }.  Give checks.sh a" \
+    "DERBYNET_TEST_PREFIX that no other run uses"
+
 cleanup() {
     # The bind-mount and backup checks leave files owned by other uids.
     [ -d "${RUNNER_TEMP_DIR:-}" ] && docker run --rm -v "$RUNNER_TEMP_DIR:/t" \
