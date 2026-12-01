@@ -44,7 +44,10 @@ def plan(args) -> list[tuple[str, str | None, list[int]]]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # No abbreviations: the wrapper finds --keep, to mount it, by its name.
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], allow_abbrev=False
+    )
     parser.add_argument("image", nargs="?", default="derbynet-local")
     parser.add_argument("--events", type=int, default=2000, help="random events")
     parser.add_argument(

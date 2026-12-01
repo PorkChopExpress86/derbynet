@@ -9,9 +9,9 @@
 #
 # The options are the module's (`--help`).  The events and PHP's answers go
 # to a folder under server/var/, removed at the end, or to --keep's folder,
-# which stays: one outside the checkout is made here and mounted at its host
-# path in the dev image (`tools/dev.sh -v`).  It exits 1 when the comparison
-# does, or when a PHP container fails.
+# which stays: it is made here, and one outside the checkout is mounted at
+# its resolved path in the dev image (`tools/dev.sh -v`).  It exits 1 when
+# the comparison does, or when a PHP container fails.
 
 set -e -o pipefail
 
@@ -22,9 +22,12 @@ mkdir -p var
 WORK="$(mktemp -d "$SERVER_DIR/var/standings-differential.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# --keep's folder, `--keep DIR` or `--keep=DIR`, mounted when it lies
-# outside the checkout, which is all dev.sh mounts besides.
-MOUNT=() keep= prev=
+# --keep's folder, `--keep DIR` or `--keep=DIR`.  Of the host, the dev image
+# has only the checkout, which dev.sh mounts at its resolved path, and what
+# -v mounts, so the module gets the folder with its symlinks resolved, as a
+# last --keep, the one argparse takes, and one outside the checkout is
+# mounted at that same path.
+MOUNT=() KEEP=() keep= prev=
 for arg in "$@"; do
   case "$prev,$arg" in
     --keep,*) keep="$arg" ;;
@@ -34,15 +37,16 @@ for arg in "$@"; do
 done
 if [ -n "$keep" ]; then
   mkdir -p "$keep"
-  real="$(cd "$keep" && pwd -P)"
+  real="$(cd -P "$keep" && pwd)"
+  KEEP=(--keep "$real")
   case "$real/" in
     "$(cd "$SERVER_DIR/.." && pwd -P)"/*) ;;
-    *) MOUNT=(-v "$real:$(cd "$keep" && pwd)") ;;
+    *) MOUNT=(-v "$real:$real") ;;
   esac
 fi
 
 module() {
-  tools/dev.sh "${MOUNT[@]}" uv run python -m tools.standings_differential "$@" </dev/null
+  tools/dev.sh "${MOUNT[@]}" uv run python -m tools.standings_differential "$@" "${KEEP[@]}" </dev/null
 }
 
 case " $* " in

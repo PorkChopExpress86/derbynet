@@ -649,9 +649,12 @@ class TestingReaders(unittest.TestCase):
         self.assertEqual(got, {case: message for case, (_module, message) in cases.items()})
 
     def test_each_rows_module_parses_on_python_3_12(self):
-        """affected-tests loads each row's module with the host's python3,
-        which plan-checks.yml says is older than the server's on CI's
-        runner. At 3.12, `except A, B:` is a SyntaxError (#431 review)."""
+        """affected-tests loads each row's module with the python3 it runs
+        on, which is now 3.14 everywhere: plan/bin/dev-python runs it in the
+        dev image, or under DERBYNET_DEV_TOOLS on the 3.14 that plan-checks.yml
+        installs (D146). The pin from #431's review, from when it ran on the
+        host's older python3, stays: at 3.12, `except A, B:` is a
+        SyntaxError."""
         parsed = [module for module in sorted({row.module for row in TOOL.KIND_READERS})
                   if ast.parse((REPO / 'server' / module).read_text(), module,
                                feature_version=(3, 12))]

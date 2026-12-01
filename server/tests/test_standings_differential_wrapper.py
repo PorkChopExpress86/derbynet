@@ -174,3 +174,64 @@ def test_keep_inside_the_checkout_mounts_nothing(run, tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert not any(" -v " in c for c in calls if c.startswith("dev.sh"))
+
+
+def module_calls(run, keep):
+    """What comes before ` uv run ` in the two module calls of a run with
+    `--keep keep`, and the --keep each call ends with."""
+    result, calls, _ = run("an-image", *SMALL, "--keep", str(keep))
+    assert result.returncode == 0, result.stderr
+    dev = [c for c in calls if c.startswith("dev.sh")]
+    mounts = [c.split(" uv run ")[0] for c in dev]
+    return mounts, [c.rsplit(" --keep ", 1)[1] for c in dev]
+
+
+def test_keep_through_a_symlink_outside_the_checkout_is_mounted_where_it_lies(
+    run, tmp_path_factory
+):
+    """The dev image has no symlink, so the module gets the folder it points
+    at, mounted at that same path."""
+    real = tmp_path_factory.mktemp("kept").resolve()
+    link = tmp_path_factory.mktemp("links") / "kept"
+    link.symlink_to(real)
+    mounts, keeps = module_calls(run, link / "here")
+
+    assert mounts == [f"dev.sh -v {real}/here:{real}/here"] * 2
+    assert keeps == [f"{real}/here"] * 2
+    assert (real / "here" / "random-0.out.jsonl").exists()
+
+
+def test_keep_through_a_symlink_into_the_checkout_mounts_nothing(
+    run, tmp_path, tmp_path_factory
+):
+    """dev.sh mounts the checkout, so the module gets the folder's path in it."""
+    link = tmp_path_factory.mktemp("links") / "var"
+    link.symlink_to(tmp_path / "server" / "var")
+    mounts, keeps = module_calls(run, link / "here")
+
+    assert mounts == ["dev.sh"] * 2
+    assert keeps == [f"{(tmp_path / 'server' / 'var').resolve()}/here"] * 2
+
+
+def test_keep_through_a_symlink_in_the_checkout_to_outside_is_mounted(
+    run, tmp_path, tmp_path_factory
+):
+    real = tmp_path_factory.mktemp("kept").resolve()
+    link = tmp_path / "server" / "var" / "out"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    mounts, keeps = module_calls(run, link / "here")
+
+    assert mounts == [f"dev.sh -v {real}/here:{real}/here"] * 2
+    assert keeps == [f"{real}/here"] * 2
+
+
+def test_an_abbreviated_option_stops_with_2_before_php(run, tmp_path_factory):
+    """The wrapper looks for --keep by its whole name, so the module takes no
+    abbreviation such as --kee, which would keep a folder nothing mounts."""
+    keep = tmp_path_factory.mktemp("kept") / "here"
+    result, calls, _ = run("an-image", *SMALL, "--kee", str(keep))
+
+    assert result.returncode == 2
+    assert "unrecognized arguments: --kee" in result.stderr
+    assert not any(c.startswith("docker") for c in calls)
