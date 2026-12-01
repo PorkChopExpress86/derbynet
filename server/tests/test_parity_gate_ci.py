@@ -167,3 +167,54 @@ def test_nothing_waits_while_server_yml_runs_the_whole_suite_against_django():
         WORKFLOW.read_text(),
     ), "server.yml no longer runs testing/exercise-one-database.sh on Django"
     assert WAITING == {}
+
+
+# ----- testing/README.md's local PHP leg runs parity.yml's steps (#561) -------
+
+PARITY = ROOT / ".github" / "workflows" / "parity.yml"
+README = ROOT / "testing" / "README.md"
+# `testing/docker/run-suite.sh STEP ...` on a line: its steps.
+SUITE_STEPS = re.compile(r"testing/docker/run-suite\.sh((?: [a-z]+)+)")
+
+
+def php_leg_steps(workflow: str) -> list[str]:
+    """The run-suite.sh steps parity.yml's php job runs, in order, from the
+    server's start through the parity step."""
+    job = workflow[workflow.index("\n  php:\n") : workflow.index("\n  django:\n")]
+    steps = [
+        step
+        for line in job.splitlines()
+        if line.strip().startswith("run: ")
+        for found in SUITE_STEPS.findall(line)
+        for step in found.split()
+    ]
+    return steps[steps.index("server") : steps.index("parity") + 1]
+
+
+def readme_leg_steps(readme: str) -> list[str]:
+    """The steps of the README's local PHP leg: its run-suite.sh line that
+    runs the parity step."""
+    [steps] = [s.split() for s in SUITE_STEPS.findall(readme) if "parity" in s.split()]
+    return steps
+
+
+def test_it_reads_the_php_jobs_leg_steps():
+    workflow = (
+        "jobs:\n  php:\n    steps:\n"
+        "      - name: a\n        run: testing/docker/run-suite.sh assets\n"
+        "      - name: b\n        run: testing/docker/run-suite.sh server\n"
+        "      # testing/docker/run-suite.sh harness, in a comment\n"
+        "      - name: c\n        run: testing/docker/run-suite.sh autoincrement\n"
+        "      - name: d\n        run: testing/docker/run-suite.sh parity\n"
+        "      - name: e\n        run: testing/docker/run-suite.sh logs > x\n"
+        "  django:\n    steps:\n"
+        "      - name: f\n        run: testing/docker/run-suite.sh suite\n"
+    )
+    assert php_leg_steps(workflow) == ["server", "autoincrement", "parity"]
+
+
+def test_the_readmes_local_php_leg_runs_the_steps_parity_yml_runs():
+    """The README's leg skipped `autoincrement`, so PHP's SQLite tables
+    could reuse a deleted row's id where Django's never do (ADR-12), and a
+    local gate part on ids where CI's does not (#561 retro)."""
+    assert readme_leg_steps(README.read_text()) == php_leg_steps(PARITY.read_text())

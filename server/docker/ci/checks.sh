@@ -109,8 +109,10 @@
 #
 # IMAGE names the image (default derbynet_server:dev).  DERBYNET_TEST_PREFIX
 # (default derbynet-checks) prefixes every container and volume, and each
-# check removes its own.  Each check prints what it saw, and the script exits
-# non-zero at the first that fails.
+# check removes its own.  The script refuses to start while a container
+# named $PREFIX-* runs, since its cleanup would remove it; the cleanup
+# spares server/tools/dev.sh's $PREFIX-dev-*.  Each check prints what it
+# saw, and the script exits non-zero at the first that fails.
 
 set -e -E -u -o pipefail
 
@@ -122,14 +124,28 @@ TESTING="$ROOT/testing"
 fail() { echo "FAILED: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 
+# cleanup removes the containers, volumes and networks named PREFIX-*, so a
+# container already running under PREFIX belongs to another run.  #561's
+# checks.sh shared its pre-push hook's prefix, removed the hook's dev.sh
+# container and volumes mid-run, and the push failed with no message (#561
+# retro).  Checked before the trap is set; cleanup also spares
+# server/tools/dev.sh's PREFIX-dev-*, which no check names, for a dev.sh run
+# that starts after this one.
+running="$(docker ps --format '{{.Names}}' --filter "name=^$PREFIX-")"
+[ -z "$running" ] || fail "containers named $PREFIX-* are running, and this" \
+    "run's cleanup would remove them: ${running//$'\n'/ }.  Give checks.sh a" \
+    "DERBYNET_TEST_PREFIX that no other run uses"
+
 cleanup() {
     # The bind-mount and backup checks leave files owned by other uids.
     [ -d "${RUNNER_TEMP_DIR:-}" ] && docker run --rm -v "$RUNNER_TEMP_DIR:/t" \
         --entrypoint sh "$IMAGE" -c 'rm -rf /t/bind /t/backup' >/dev/null 2>&1 || true
-    docker ps -aq --filter "name=^$PREFIX-" | xargs -r docker rm -f >/dev/null
-    docker volume ls -q --filter "name=^$PREFIX-" | xargs -r docker volume rm >/dev/null
-    docker network ls -q --filter "name=^$PREFIX-" | xargs -r docker network rm >/dev/null
+    docker ps -a --format '{{.Names}}' --filter "name=^$PREFIX-" | own | xargs -r docker rm -f >/dev/null
+    docker volume ls -q --filter "name=^$PREFIX-" | own | xargs -r docker volume rm >/dev/null
+    docker network ls --format '{{.Name}}' --filter "name=^$PREFIX-" | own | xargs -r docker network rm >/dev/null
 }
+# The names read on stdin but server/tools/dev.sh's, PREFIX-dev-*.
+own() { grep -v "^$PREFIX-dev-" || true; }
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 

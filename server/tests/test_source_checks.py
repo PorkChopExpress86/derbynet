@@ -137,10 +137,10 @@ def test_both_halves_run_whatever_the_first_says(
 
 @pytest.mark.parametrize("args", [[], ["-x"]])
 def test_quick_runs_the_pytest_half_alone_on_xdist(tmp_path, args):
-    """--quick leaves out plan/tests but test_doc_commands.py, and the
-    under-load script's tests, and spreads the rest over xdist: #373's hook
-    found a made-up path read as a cite late in its run, a push round later
-    (#373 retro)."""
+    """--quick leaves out plan/tests but test_doc_commands.py and
+    test_stub_loops.py, and the under-load script's tests, and spreads the
+    rest over xdist: #373's hook found a made-up path read as a cite late in
+    its run, a push round later (#373 retro)."""
     script = tmp_path / "server" / "tools" / "source-checks.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
@@ -179,28 +179,40 @@ def test_quick_runs_the_pytest_half_alone_on_xdist(tmp_path, args):
     ]
     assert "--quick" not in words
     [notice] = result.stderr.splitlines()
-    assert "skips plan/tests (but test_doc_commands.py) and" in notice
+    assert (
+        "skips plan/tests (but test_doc_commands.py and test_stub_loops.py)" in notice
+    )
     assert "tests/test_pytest_under_load.py" in notice
     assert "pre-push hook runs the whole script" in notice
 
 
-@pytest.mark.parametrize(("doc_status", "status"), [(0, 0), (1, 1)])
-def test_quick_runs_the_plan_test_of_the_docs_commands(tmp_path, doc_status, status):
-    """--quick runs plan/tests/test_doc_commands.py, then the pytest half
-    whatever it says: #555's prose "through `uv run --with`" failed it only
-    in the hook's whole run (#555 retro)."""
-    assert (SERVER.parent / "plan/tests/test_doc_commands.py").is_file()
+QUICK_PLAN_TESTS = ("test_doc_commands.py", "test_stub_loops.py")
+
+
+@pytest.mark.parametrize(
+    ("failing", "status"),
+    [(None, 0), ("test_doc_commands.py", 1), ("test_stub_loops.py", 1)],
+)
+def test_quick_runs_the_plan_tests_that_read_the_source(tmp_path, failing, status):
+    """--quick runs plan/tests/test_doc_commands.py and test_stub_loops.py,
+    then the pytest half whatever they say: #555's prose "through `uv run
+    --with`" failed the first only in the hook's whole run (#555 retro), and
+    #561's unbounded stand-in loop the second (#561 retro)."""
     script = tmp_path / "server" / "tools" / "source-checks.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
-    doc_test = tmp_path / "plan/tests/test_doc_commands.py"
-    doc_test.parent.mkdir(parents=True)
-    doc_test.write_text("")
+    (tmp_path / "plan/tests").mkdir(parents=True)
+    for name in QUICK_PLAN_TESTS:
+        assert (SERVER.parent / "plan/tests" / name).is_file()
+        (tmp_path / "plan/tests" / name).write_text("")
     stubs = tmp_path / "bin"
     stubs.mkdir()
-    for name, code in (("python3", doc_status), ("uv", 0)):
-        stub = stubs / name
-        stub.write_text(f'#! /bin/sh\necho {name} "$@" >> "$RAN"\nexit {code}\n')
+    (stubs / "python3").write_text(
+        '#! /bin/sh\necho python3 "$@" >> "$RAN"\n'
+        f'case "$*" in *" {failing}") exit 1 ;; esac\n'
+    )
+    (stubs / "uv").write_text('#! /bin/sh\necho uv "$@" >> "$RAN"\n')
+    for stub in stubs.iterdir():
         stub.chmod(0o755)
     ran = tmp_path / "ran"
     result = subprocess.run(
@@ -212,10 +224,11 @@ def test_quick_runs_the_plan_test_of_the_docs_commands(tmp_path, doc_status, sta
         env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "RAN": str(ran)},
     )
     assert result.returncode == status, result.stderr
-    doc, pytest_half = ran.read_text().splitlines()
-    assert doc == (
-        "python3 -I -m unittest discover -s ../plan/tests -p test_doc_commands.py"
-    )
+    *plan_half, pytest_half = ran.read_text().splitlines()
+    assert plan_half == [
+        f"python3 -I -m unittest discover -s ../plan/tests -p {name}"
+        for name in QUICK_PLAN_TESTS
+    ]
     assert pytest_half.startswith("uv run --locked pytest")
 
 

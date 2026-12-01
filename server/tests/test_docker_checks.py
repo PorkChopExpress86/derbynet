@@ -731,8 +731,14 @@ def run_checks(tmp_path: Path, *args: str, **env: str) -> subprocess.CompletedPr
     docker.log, so its cleanup runs here (#530 retro)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
+    # `docker ps --format` lists DOCKER_PS_NAMES as the running containers,
+    # and each listing cleanup reads lists DOCKER_LEFT_NAMES.
     (bin_dir / "docker").write_text(
-        f'#!/bin/sh\necho "$*" >> {tmp_path / "docker.log"}\nexit 0\n'
+        f'#!/bin/sh\necho "$*" >> {tmp_path / "docker.log"}\n'
+        'case "$*" in "ps --format "*) printf %s "${DOCKER_PS_NAMES:-}" ;;\n'
+        '  "ps -a "*|"volume ls "*|"network ls "*)\n'
+        '    printf %s "${DOCKER_LEFT_NAMES:-}" ;;\n'
+        "esac\nexit 0\n"
     )
     (bin_dir / "docker").chmod(0o755)
     env = {
@@ -757,6 +763,49 @@ def test_an_unknown_name_says_only_that(tmp_path):
     done = run_checks(tmp_path, "quick")
     assert done.returncode == 1
     assert done.stderr == "FAILED: no check named quick\n"
+
+
+def test_a_container_running_under_the_prefix_is_refused_before_any_cleanup(tmp_path):
+    """#561's checks.sh shared its pre-push hook's prefix, and its cleanup
+    removed the hook's dev.sh container mid-run (#561 retro)."""
+    done = run_checks(
+        tmp_path,
+        "tls",
+        DERBYNET_TEST_PREFIX="t561a",
+        DOCKER_PS_NAMES="t561a-dev-1234\nt561a-dev-pg-1234\n",
+    )
+    assert done.returncode == 1
+    assert done.stderr.startswith(
+        "FAILED: containers named t561a-* are running, and this run's cleanup"
+        " would remove them: t561a-dev-1234 t561a-dev-pg-1234."
+    ), done.stderr
+    assert docker_calls(tmp_path) == ["ps --format {{.Names}} --filter name=^t561a-"]
+
+
+def test_cleanup_spares_what_a_dev_sh_run_under_the_prefix_made(tmp_path):
+    """A dev.sh run that starts after checks.sh, under its prefix, keeps its
+    container, volumes and network through checks.sh's cleanup (#561 retro)."""
+    done = run_checks(
+        tmp_path,
+        "nosuch",
+        DERBYNET_TEST_PREFIX="t561a",
+        DOCKER_LEFT_NAMES="t561a-dev-1234\nt561a-dev-venv\nt561a-tls1\n",
+    )
+    assert done.stderr == "FAILED: no check named nosuch\n"
+    removals = [c for c in docker_calls(tmp_path) if c.split()[:2] != ["run", "--rm"]]
+    removals = [c for c in removals if c.startswith(("rm ", "volume rm", "network rm"))]
+    assert removals == [
+        "rm -f t561a-tls1",
+        "volume rm t561a-tls1",
+        "network rm t561a-tls1",
+    ], docker_calls(tmp_path)
+
+
+def test_nothing_running_under_the_prefix_goes_on_to_the_checks(tmp_path):
+    done = run_checks(
+        tmp_path, "nosuch", DERBYNET_TEST_PREFIX="t561a", DOCKER_PS_NAMES=""
+    )
+    assert done.stderr == "FAILED: no check named nosuch\n"
 
 
 def docker_calls(tmp_path: Path) -> list[str]:

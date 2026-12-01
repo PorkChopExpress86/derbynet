@@ -38,7 +38,13 @@ unless the tests, run again on the restored file, are refused a signal too:
 then every mutant would read KILLED, and the result is `REFUSED`, naming the
 refusal. #549's fixture killed a process group its stand-in had started in
 a session of its own, and six hand mutants read KILLED on that teardown
-error alone (#549 retro).
+error alone (#549 retro). A kill's first failed test runs once more, alone,
+on the restored file, and when it fails there too the result is `REFUSED`:
+#561's round 2 ran its mutants against tests that failed with no mutant in,
+and each read KILLED, one by a test its mutant cannot reach (#561 retro).
+Alone, a test that needs an earlier test in the run to pass fails too, and
+its kill is refused though the mutant may have caused it: run such a test
+by hand.
 Each pytest run gets a token of its own in its environment
 (`DERBYNET_MUTATE_RUN`), and every process still carrying it when the run
 ends is killed with SIGKILL and named on the result line (`left N
@@ -314,8 +320,9 @@ def _pythonpath() -> list[str]:
     return [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []
 
 
-def _pytest_once(pytest_args: list[str], timeout: float):
-    """pytest's run, or None and what it printed when it passes `timeout`."""
+def _pytest_once(pytest_args: list[str], timeout: float, only: str = ""):
+    """pytest's run, or None and what it printed when it passes `timeout`;
+    with `only`, a test's node id, of that test alone (ONLY_PLUGIN)."""
     # A mutant's .pyc goes with each write (_drop_bytecode). An empty
     # pycache prefix, tried first, recompiled every module each run, and the
     # tool's timing tests missed their bounds (#370 review round).
@@ -330,6 +337,9 @@ def _pytest_once(pytest_args: list[str], timeout: float):
         "PYTHONPATH": os.pathsep.join([_guard_folder, *_pythonpath()]),
         RUN_MARK: token,
     }
+    if only:
+        env[ONLY] = only
+        pytest_args = ["-p", ONLY_PLUGIN_NAME, *pytest_args]
     try:
         return _with_strays(_run_pytest(pytest_args, env, timeout), token)
     finally:
@@ -448,6 +458,53 @@ def _result(run, output: str, expect: str) -> tuple[str, str]:
     return outcome, "; ".join(w for w in why if w)
 
 
+# The node id of the one test a run of ONLY_PLUGIN keeps, in its environment.
+ONLY = "DERBYNET_MUTATE_ONLY"
+ONLY_PLUGIN_NAME = "mutate_only"
+# A pytest plugin, written beside the guard's copy, that deselects every
+# test but ONLY's: the arguments, so the collection and the node ids, stay
+# the mutant's run's. The short summary names a test from the working
+# folder, which differs from its node id, from the rootdir, when the
+# rootdir is above it, as server/'s is above plan/tests.
+ONLY_PLUGIN = f"""\
+import os
+
+
+def named(config, nodeid):
+    path, sep, rest = nodeid.partition("::")
+    rel = os.path.relpath(config.rootpath / path, config.invocation_params.dir)
+    return rel.replace(os.sep, "/") + sep + rest
+
+
+def pytest_collection_modifyitems(config, items):
+    only = os.environ[{ONLY!r}]
+    kept = [i for i in items if named(config, i.nodeid) == only]
+    config.hook.pytest_deselected(items=[i for i in items if i not in kept])
+    items[:] = kept
+"""
+# Whether each test a mutant's run failed fails on the restored file too.
+_fails_unmutated: dict[str, bool] = {}
+
+
+def _failed_unmutated(output: str, args) -> str | None:
+    """Why a run's kill shows nothing about its mutant, or None: its first
+    failed test fails alone on the restored file too. One run per test, and
+    none for a run with no failed test."""
+    failed = summary_lines(output, "FAILED ")
+    if not failed:
+        return None
+    node = summary_node(failed[0].removeprefix("FAILED "))
+    if node not in _fails_unmutated:
+        clean, _ = _pytest_once(args.pytest_args, args.timeout, only=node)
+        _fails_unmutated[node] = clean is not None and clean.returncode == 1
+    if not _fails_unmutated[node]:
+        return None
+    return (
+        f"{node} fails without the mutant too when run alone, so its kill shows"
+        " nothing: make it pass first"
+    )
+
+
 # Each unmutated run's first guard refusal, or None, by its pytest arguments.
 _unmutated: dict[tuple[str, ...], str | None] = {}
 
@@ -475,12 +532,26 @@ def _refused_unmutated(run, output: str, args) -> str | None:
     )
 
 
+# A short summary line's node id: a name up to its first "[", and its
+# parametrize id up to the first "]" that ends the line or comes before the
+# message's " - ".
+SUMMARY_NODE = re.compile(r"[^\[]*?(?:\[.*?\])?(?= - |$)")
+
+
+def summary_node(text: str) -> str:
+    """The node id that starts a short summary line's text after its FAILED
+    or ERROR. A parametrize id may hold " - " too, which also starts the
+    message (PR 582's review); an id that holds "] - " reads cut short
+    there."""
+    return SUMMARY_NODE.match(text).group(0)
+
+
 def killing_test(output: str) -> str:
     """`by NODE` for the first test pytest's short summary names as failed,
     `by an error in NODE` for an error, or empty."""
     for line in killed_by(output):
         kind, _, rest = line.partition(" ")
-        node = rest.split(" - ", 1)[0]
+        node = summary_node(rest)
         return f"by {node}" if kind == "FAILED" else f"by an error in {node}"
     return ""
 
@@ -740,7 +811,7 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
         _swap(path, mutated, data)
     if run is None:
         return "ERROR", f"timed out after {args.timeout:g} s", output
-    if why := _refused_unmutated(run, output, args):
+    if why := _refused_unmutated(run, output, args) or _failed_unmutated(output, args):
         return "REFUSED", why, output
     return (*_result(run, output, "fail"), output)
 
@@ -897,6 +968,7 @@ def main(argv: list[str] | None = None) -> int:
         with _held():
             _guard_folder = tempfile.mkdtemp(prefix="mutate-guard-")
         shutil.copy(GUARD, Path(_guard_folder) / "kill_guard.py")
+        (Path(_guard_folder) / f"{ONLY_PLUGIN_NAME}.py").write_text(ONLY_PLUGIN)
         return _main(argv)
     finally:
         with _held():
@@ -974,7 +1046,9 @@ def _main(argv: list[str] | None) -> int:
         finally:
             _swap(path, mutated, saved)
         # While the lock is held, so the rerun reads the file as it is.
-        unmutated = _refused_unmutated(run, output, args)
+        unmutated = _refused_unmutated(run, output, args) or _failed_unmutated(
+            output, args
+        )
     except Refused as why:
         print(f"mutate.py: refused: {why}", file=sys.stderr)
         return REFUSED

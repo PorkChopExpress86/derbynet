@@ -1705,18 +1705,81 @@ def test_a_refusal_without_the_mutant_too_is_refused(project, outside):
     assert outside_process.alive(outside)
 
 
-def test_a_kill_with_no_refusal_runs_the_tests_once(project):
-    (project / "test_counted.py").write_text(
-        "from pathlib import Path\n"
-        "from mod import bound\n\n\n"
-        "def test_counted():\n"
-        "    with open(Path('runs'), 'a') as runs:\n"
-        "        runs.write('run\\n')\n"
-        "    assert not bound(2, 2)\n"
-    )
+# A test that notes, at each run, whether mod.py is the original, then
+# asserts ASSERT.
+COUNTED_TESTS = """\
+from pathlib import Path
+
+from mod import bound
+
+
+def test_counted():
+    with open("runs", "a") as runs:
+        runs.write(f"{Path('mod.py').read_text() == Path('original').read_text()}\\n")
+    assert ASSERT
+"""
+
+
+def counted(project, check):
+    (project / "test_counted.py").write_text(COUNTED_TESTS.replace("ASSERT", check))
+    (project / "original").write_text((project / "mod.py").read_text())
+
+
+def test_a_kill_runs_the_tests_once_more_on_the_restored_file(project):
+    counted(project, "not bound(2, 2)")
     run = mutate(project, "a < b", "a <= b", "test_counted.py::test_counted")
+    assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout
-    assert (project / "runs").read_text() == "run\n"
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
+def test_a_kill_reruns_its_failed_test_alone(project):
+    """Another test of the run that fails without the mutant does not
+    refuse the kill."""
+    counted(project, "not bound(2, 2)")
+    with (project / "test_counted.py").open("a") as tests:
+        tests.write("\n\ndef test_broken():\n    assert False\n")
+    run = mutate(
+        project,
+        "a < b",
+        "a <= b",
+        "test_counted.py::test_counted",
+        "test_counted.py::test_broken",
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1].startswith(
+        "KILLED  mod.py: 'a < b' -> 'a <= b'  (by test_counted.py::test_counted"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
+def test_a_survivor_runs_the_tests_once(project):
+    counted(project, "bound(1, 2)")
+    run = mutate(project, "a < b", "a <= b", "test_counted.py::test_counted")
+    assert run.stdout.splitlines()[-1].startswith("SURVIVED"), run.stdout
+    assert (project / "runs").read_text() == "False\n"
+
+
+@pytest.mark.parametrize("expect, word", [("fail", "KILLED"), ("pass", "BROKE")])
+def test_a_failure_of_tests_that_fail_without_the_mutant_too_is_refused(
+    project, expect, word
+):
+    """#561's round 2 read the first --keep of a line where it meant the
+    last, so some of its tests failed on the real code, and every mutant of
+    its round read KILLED (#561 retro)."""
+    counted(project, "bound(1, 2) and bound(2, 3) and not bound(3, 3) and bound(4, 4)")
+    run = mutate(
+        project, "a < b", "a > b", "test_counted.py::test_counted", expect=expect
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1] == (
+        "REFUSED  mod.py: 'a < b' -> 'a > b'  (test_counted.py::test_counted fails"
+        " without the mutant too when run alone, so its kill shows nothing: make it"
+        " pass first)"
+    ), run.stdout
+    assert word not in run.stdout.splitlines()[-1]
+    assert (project / "runs").read_text() == "False\nTrue\n"
+    assert (project / "mod.py").read_text() == MODULE
 
 
 def test_listed_refuses_each_mutant_with_one_unmutated_run(project, outside):
@@ -1733,6 +1796,141 @@ def test_listed_refuses_each_mutant_with_one_unmutated_run(project, outside):
     assert run.returncode == 2
     assert (project / "runs").read_text().count("True") == 1, "one unmutated run"
     assert outside_process.alive(outside)
+
+
+def test_a_kill_from_below_the_rootdir_reruns_its_test_by_the_summary_s_name(project):
+    """The summary names a test from the working folder, and its node id
+    from the rootdir above it, as `../plan/tests/...` from server/ does."""
+    (project / "pytest.ini").write_text("[pytest]\n")
+    sub = project / "sub"
+    sub.mkdir()
+    (sub / "mod.py").write_text(MODULE)
+    subprocess.run([*GIT, "add", "."], cwd=project, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "sub"], cwd=project, check=True)
+    counted(sub, "bound(1, 2) and not bound(3, 3) and bound(4, 4)")
+    run = mutate(sub, "a < b", "a > b", "test_counted.py::test_counted")
+    assert run.stdout.splitlines()[-1].startswith("REFUSED"), run.stdout + run.stderr
+    assert (sub / "runs").read_text() == "False\nTrue\n"
+
+
+def test_a_kill_by_a_case_whose_id_holds_the_message_dash_reruns_that_case(project):
+    """A parametrize id may hold " - ", which also starts the short
+    summary's message (PR 582's review)."""
+    counted(project, "bound(1, 2) and not bound(3, 3) and bound(4, 4)")
+    tests = project / "test_counted.py"
+    tests.write_text(
+        "import pytest\n"
+        + tests.read_text().replace(
+            "def test_counted():",
+            "@pytest.mark.parametrize('n', [pytest.param(1, id='a - b')])\n"
+            "def test_counted(n):",
+        )
+    )
+    run = mutate(project, "a < b", "a > b", "test_counted.py::test_counted")
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1] == (
+        "REFUSED  mod.py: 'a < b' -> 'a > b'  (test_counted.py::test_counted[a - b]"
+        " fails without the mutant too when run alone, so its kill shows nothing:"
+        " make it pass first)"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
+def summary(*lines):
+    return "=== short test summary info ===\n" + "".join(f"{line}\n" for line in lines)
+
+
+@pytest.mark.parametrize(
+    "output, clean_status, refused",
+    [
+        (summary("FAILED t.py::a - assert 0"), 1, True),
+        (summary("FAILED t.py::a - assert 0"), 0, False),
+        # The rerun found no test by the node id, so it shows nothing.
+        (summary("FAILED t.py::a - assert 0"), 5, False),
+        (summary("ERROR t.py::a - RuntimeError"), 1, False),
+        # None: the rerun ran past its bound.
+        (summary("FAILED t.py::a - assert 0"), None, False),
+    ],
+)
+def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
+    monkeypatch, output, clean_status, refused
+):
+    from tools import mutate as tool
+
+    reruns = []
+
+    def rerun(pytest_args, timeout, only=""):
+        reruns.append(only)
+        if clean_status is None:
+            return None, ""
+        return subprocess.CompletedProcess([], clean_status), ""
+
+    monkeypatch.setattr(tool, "_pytest_once", rerun)
+    monkeypatch.setattr(tool, "_fails_unmutated", {})
+    args = type("Args", (), {"pytest_args": ["t.py"], "timeout": 5})
+    why = tool._failed_unmutated(output, args)
+    assert (why is not None) is refused, why
+    assert reruns == (["t.py::a"] if output.count("FAILED") else [])
+
+
+def test_a_kill_whose_rerun_alone_runs_past_its_bound_stands(project):
+    """The rerun on the restored file sleeps past --timeout, so it shows
+    nothing about the test, and the kill stands."""
+    counted(project, 'bound(1, 2) and __import__("time").sleep(60)')
+    run = mutate(
+        project,
+        "a < b",
+        "a > b",
+        "test_counted.py::test_counted",
+        tool=("--timeout", "3"),
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1] == (
+        "KILLED  mod.py: 'a < b' -> 'a > b'  (by test_counted.py::test_counted)"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
+@pytest.mark.parametrize(
+    "text, node",
+    [
+        ("t.py::a - assert 0", "t.py::a"),
+        ("t.py::a", "t.py::a"),
+        ("t.py::a[a - b] - assert 0", "t.py::a[a - b]"),
+        ("t.py::a[a - b]", "t.py::a[a - b]"),
+        ("t.py::a - assert [1] - 2", "t.py::a"),
+        ("t.py::a[x] - assert [1] - 2", "t.py::a[x]"),
+    ],
+)
+def test_a_summary_line_names_its_whole_node_id(text, node):
+    from tools import mutate as tool
+
+    assert tool.summary_node(text) == node
+    assert tool.killing_test(summary(f"FAILED {text}")) == f"by {node}"
+    assert tool.killing_test(summary(f"ERROR {text}")) == f"by an error in {node}"
+
+
+def test_listed_refuses_each_kill_by_tests_that_fail_without_it_with_one_run(project):
+    commit(project, MODULE + PICK)
+    (project / "test_counted.py").write_text(
+        COUNTED_TESTS.replace("from mod import bound", "from mod import pick").replace(
+            "ASSERT", "pick(1, 1) == 1 and pick(0, 1) == 0 and pick(1, 1) == 0"
+        )
+    )
+    (project / "original").write_text(MODULE + PICK)
+    run = listed(project, "test_counted.py::test_counted")
+    listed_rows = [r for r in rows(run) if r[:8].strip() in ("KILLED", "REFUSED")]
+    assert len(listed_rows) == 6, run.stdout
+    assert all(
+        r.startswith("REFUSED")
+        and r.endswith(
+            "(test_counted.py::test_counted fails without the mutant too when run"
+            " alone, so its kill shows nothing: make it pass first)"
+        )
+        for r in listed_rows
+    ), run.stdout
+    assert run.returncode == 2
+    assert (project / "runs").read_text().count("True") == 1, "one unmutated run"
 
 
 def test_listed_runs_each_mutant_under_the_guard(project, outside):
@@ -1973,7 +2171,8 @@ from mod import twice
 
 def test_leaves_a_sleep():
     sleep = subprocess.Popen(["sleep", "1000"], start_new_session=True)
-    Path("stray").write_text(str(sleep.pid))
+    with open("stray", "a") as stray:
+        stray.write(f"{sleep.pid}\\n")
     assert twice() == 2
 """
 
@@ -1985,14 +2184,16 @@ def test_a_process_the_run_left_running_is_named_and_killed(project):
     subprocess.run([*GIT, "add", "."], cwd=project, check=True)
     subprocess.run([*GIT, "commit", "-qm", "stray"], cwd=project, check=True)
     run = mutate(project, "1 + 1", "1 + 2", "test_stray.py::test_leaves_a_sleep")
-    pid = int((project / "stray").read_text())
+    # The mutant's run, then the killing test's alone on the restored file.
+    pid, clean_pid = map(int, (project / "stray").read_text().split())
     last = run.stdout.splitlines()[-1]
     assert last.startswith("KILLED  mod.py"), run.stdout + run.stderr
     assert last.endswith(f"; left 1 processes running, now killed: {pid} sleep)")
-    assert (
-        not Path(f"/proc/{pid}").exists()
-        or "Z" in (Path(f"/proc/{pid}/stat").read_text().split()[2])
-    )
+    for each in (pid, clean_pid):
+        assert (
+            not Path(f"/proc/{each}").exists()
+            or "Z" in (Path(f"/proc/{each}/stat").read_text().split()[2])
+        )
 
 
 def test_a_run_that_leaves_nothing_names_nothing(project):
@@ -2149,4 +2350,8 @@ def test_a_shell_script_that_did_not_parse_is_not_refused_for_it(project):
         file="tool",
     )
     assert "does not parse as shell" not in run.stderr, run.stderr
-    assert run.stdout.splitlines()[-1].startswith("KILLED"), run.stdout
+    # Refused for the test the unmutated script fails, not for the parse.
+    assert run.stdout.splitlines()[-1].endswith(
+        "(test_tool.py::test_a_bad_argument_exits_3 fails without the mutant too"
+        " when run alone, so its kill shows nothing: make it pass first)"
+    ), run.stdout
