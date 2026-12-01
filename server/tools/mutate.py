@@ -42,6 +42,9 @@ error alone (#549 retro). A kill's first failed test runs once more, alone,
 on the restored file, and when it fails there too the result is `REFUSED`:
 #561's round 2 ran its mutants against tests that failed with no mutant in,
 and each read KILLED, one by a test its mutant cannot reach (#561 retro).
+Alone, a test that needs an earlier test in the run to pass fails too, and
+its kill is refused though the mutant may have caused it: run such a test
+by hand.
 Each pytest run gets a token of its own in its environment
 (`DERBYNET_MUTATE_RUN`), and every process still carrying it when the run
 ends is killed with SIGKILL and named on the result line (`left N
@@ -490,15 +493,15 @@ def _failed_unmutated(output: str, args) -> str | None:
     failed = summary_lines(output, "FAILED ")
     if not failed:
         return None
-    node = failed[0].removeprefix("FAILED ").split(" - ", 1)[0]
+    node = summary_node(failed[0].removeprefix("FAILED "))
     if node not in _fails_unmutated:
         clean, _ = _pytest_once(args.pytest_args, args.timeout, only=node)
         _fails_unmutated[node] = clean is not None and clean.returncode == 1
     if not _fails_unmutated[node]:
         return None
     return (
-        f"{node} fails without the mutant too, so its kill shows nothing:"
-        " make it pass first"
+        f"{node} fails without the mutant too when run alone, so its kill shows"
+        " nothing: make it pass first"
     )
 
 
@@ -529,12 +532,26 @@ def _refused_unmutated(run, output: str, args) -> str | None:
     )
 
 
+# A short summary line's node id: a name up to its first "[", and its
+# parametrize id up to the first "]" that ends the line or comes before the
+# message's " - ".
+SUMMARY_NODE = re.compile(r"[^\[]*?(?:\[.*?\])?(?= - |$)")
+
+
+def summary_node(text: str) -> str:
+    """The node id that starts a short summary line's text after its FAILED
+    or ERROR. A parametrize id may hold " - " too, which also starts the
+    message (PR 582's review); an id that holds "] - " reads cut short
+    there."""
+    return SUMMARY_NODE.match(text).group(0)
+
+
 def killing_test(output: str) -> str:
     """`by NODE` for the first test pytest's short summary names as failed,
     `by an error in NODE` for an error, or empty."""
     for line in killed_by(output):
         kind, _, rest = line.partition(" ")
-        node = rest.split(" - ", 1)[0]
+        node = summary_node(rest)
         return f"by {node}" if kind == "FAILED" else f"by an error in {node}"
     return ""
 

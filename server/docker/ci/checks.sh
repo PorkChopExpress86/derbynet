@@ -109,8 +109,10 @@
 #
 # IMAGE names the image (default derbynet_server:dev).  DERBYNET_TEST_PREFIX
 # (default derbynet-checks) prefixes every container and volume, and each
-# check removes its own.  Each check prints what it saw, and the script exits
-# non-zero at the first that fails.
+# check removes its own.  The script refuses to start while a container
+# named $PREFIX-* runs, since its cleanup would remove it; the cleanup
+# spares server/tools/dev.sh's $PREFIX-dev-*.  Each check prints what it
+# saw, and the script exits non-zero at the first that fails.
 
 set -e -E -u -o pipefail
 

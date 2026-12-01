@@ -1733,6 +1733,26 @@ def test_a_kill_runs_the_tests_once_more_on_the_restored_file(project):
     assert (project / "runs").read_text() == "False\nTrue\n"
 
 
+def test_a_kill_reruns_its_failed_test_alone(project):
+    """Another test of the run that fails without the mutant does not
+    refuse the kill."""
+    counted(project, "not bound(2, 2)")
+    with (project / "test_counted.py").open("a") as tests:
+        tests.write("\n\ndef test_broken():\n    assert False\n")
+    run = mutate(
+        project,
+        "a < b",
+        "a <= b",
+        "test_counted.py::test_counted",
+        "test_counted.py::test_broken",
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1].startswith(
+        "KILLED  mod.py: 'a < b' -> 'a <= b'  (by test_counted.py::test_counted"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
 def test_a_survivor_runs_the_tests_once(project):
     counted(project, "bound(1, 2)")
     run = mutate(project, "a < b", "a <= b", "test_counted.py::test_counted")
@@ -1754,7 +1774,8 @@ def test_a_failure_of_tests_that_fail_without_the_mutant_too_is_refused(
     assert run.returncode == 2, run.stdout + run.stderr
     assert run.stdout.splitlines()[-1] == (
         "REFUSED  mod.py: 'a < b' -> 'a > b'  (test_counted.py::test_counted fails"
-        " without the mutant too, so its kill shows nothing: make it pass first)"
+        " without the mutant too when run alone, so its kill shows nothing: make it"
+        " pass first)"
     ), run.stdout
     assert word not in run.stdout.splitlines()[-1]
     assert (project / "runs").read_text() == "False\nTrue\n"
@@ -1790,6 +1811,29 @@ def test_a_kill_from_below_the_rootdir_reruns_its_test_by_the_summary_s_name(pro
     run = mutate(sub, "a < b", "a > b", "test_counted.py::test_counted")
     assert run.stdout.splitlines()[-1].startswith("REFUSED"), run.stdout + run.stderr
     assert (sub / "runs").read_text() == "False\nTrue\n"
+
+
+def test_a_kill_by_a_case_whose_id_holds_the_message_dash_reruns_that_case(project):
+    """A parametrize id may hold " - ", which also starts the short
+    summary's message (PR 582's review)."""
+    counted(project, "bound(1, 2) and not bound(3, 3) and bound(4, 4)")
+    tests = project / "test_counted.py"
+    tests.write_text(
+        "import pytest\n"
+        + tests.read_text().replace(
+            "def test_counted():",
+            "@pytest.mark.parametrize('n', [pytest.param(1, id='a - b')])\n"
+            "def test_counted(n):",
+        )
+    )
+    run = mutate(project, "a < b", "a > b", "test_counted.py::test_counted")
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1] == (
+        "REFUSED  mod.py: 'a < b' -> 'a > b'  (test_counted.py::test_counted[a - b]"
+        " fails without the mutant too when run alone, so its kill shows nothing:"
+        " make it pass first)"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
 
 
 def summary(*lines):
@@ -1829,6 +1873,43 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
     assert reruns == (["t.py::a"] if output.count("FAILED") else [])
 
 
+def test_a_kill_whose_rerun_alone_runs_past_its_bound_stands(project):
+    """The rerun on the restored file sleeps past --timeout, so it shows
+    nothing about the test, and the kill stands."""
+    counted(project, 'bound(1, 2) and __import__("time").sleep(60)')
+    run = mutate(
+        project,
+        "a < b",
+        "a > b",
+        "test_counted.py::test_counted",
+        tool=("--timeout", "3"),
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1] == (
+        "KILLED  mod.py: 'a < b' -> 'a > b'  (by test_counted.py::test_counted)"
+    ), run.stdout
+    assert (project / "runs").read_text() == "False\nTrue\n"
+
+
+@pytest.mark.parametrize(
+    "text, node",
+    [
+        ("t.py::a - assert 0", "t.py::a"),
+        ("t.py::a", "t.py::a"),
+        ("t.py::a[a - b] - assert 0", "t.py::a[a - b]"),
+        ("t.py::a[a - b]", "t.py::a[a - b]"),
+        ("t.py::a - assert [1] - 2", "t.py::a"),
+        ("t.py::a[x] - assert [1] - 2", "t.py::a[x]"),
+    ],
+)
+def test_a_summary_line_names_its_whole_node_id(text, node):
+    from tools import mutate as tool
+
+    assert tool.summary_node(text) == node
+    assert tool.killing_test(summary(f"FAILED {text}")) == f"by {node}"
+    assert tool.killing_test(summary(f"ERROR {text}")) == f"by an error in {node}"
+
+
 def test_listed_refuses_each_kill_by_tests_that_fail_without_it_with_one_run(project):
     commit(project, MODULE + PICK)
     (project / "test_counted.py").write_text(
@@ -1843,8 +1924,8 @@ def test_listed_refuses_each_kill_by_tests_that_fail_without_it_with_one_run(pro
     assert all(
         r.startswith("REFUSED")
         and r.endswith(
-            "(test_counted.py::test_counted fails without the mutant too, so its"
-            " kill shows nothing: make it pass first)"
+            "(test_counted.py::test_counted fails without the mutant too when run"
+            " alone, so its kill shows nothing: make it pass first)"
         )
         for r in listed_rows
     ), run.stdout
@@ -2271,6 +2352,6 @@ def test_a_shell_script_that_did_not_parse_is_not_refused_for_it(project):
     assert "does not parse as shell" not in run.stderr, run.stderr
     # Refused for the test the unmutated script fails, not for the parse.
     assert run.stdout.splitlines()[-1].endswith(
-        "(test_tool.py::test_a_bad_argument_exits_3 fails without the mutant too,"
-        " so its kill shows nothing: make it pass first)"
+        "(test_tool.py::test_a_bad_argument_exits_3 fails without the mutant too"
+        " when run alone, so its kill shows nothing: make it pass first)"
     ), run.stdout
