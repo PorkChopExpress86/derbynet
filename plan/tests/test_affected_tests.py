@@ -650,9 +650,9 @@ class TestingReaders(unittest.TestCase):
 
     def test_each_rows_module_parses_on_python_3_12(self):
         """affected-tests loads each row's module with the python3 it runs
-        on, which is now 3.14 everywhere: plan/bin/dev-python runs it in the
-        dev image, or under DERBYNET_DEV_TOOLS on the 3.14 that plan-checks.yml
-        installs (D146). The pin from #431's review, from when it ran on the
+        on, which is now the server's everywhere: plan/bin/dev-python runs it
+        in the dev image, or under DERBYNET_DEV_TOOLS on the one that
+        plan-checks.yml installs (D146). The pin from #431's review, from when it ran on the
         host's older python3, stays: at 3.12, `except A, B:` is a
         SyntaxError."""
         parsed = [module for module in sorted({row.module for row in TOOL.KIND_READERS})
