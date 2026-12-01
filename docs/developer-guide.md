@@ -73,18 +73,14 @@ Each test runs twice: on a phone, at 390x844 with touch, and on a desktop, at 12
 
 ## Run the shell suite against Django
 
-The scripts in `testing/` drive a server over HTTP, the same way for PHP and for Django. Point one at a Django server that has the test endpoints on. These commands run on the computer itself, with uv installed (<https://docs.astral.sh/uv/>): the scripts reach the server at `127.0.0.1`, which a run in the dev image does not publish.
+The scripts in `testing/` drive a server over HTTP, the same way for PHP and for Django. Point one at a Django server that has the test endpoints on. `server/tools/with-server.sh` starts one from this checkout and runs the script beside it, both in the dev image, which has the `curl`, `jq` and `xmllint` the scripts need, so the computer needs only Docker:
 
 ```sh
 cd server
-export DERBYNET_ENABLE_TEST_ENDPOINTS=1
-uv run python manage.py migrate
-uv run python manage.py create_test_event
-uv run python manage.py runserver 127.0.0.1:8000 &
-../testing/reset-database.sh http://127.0.0.1:8000
+DERBYNET_ENABLE_TEST_ENDPOINTS=1 tools/with-server.sh ../testing/reset-database.sh http://127.0.0.1:8000
 ```
 
-The scripts need `curl`, `jq` and `xmllint`. `DERBYNET_ENABLE_TEST_ENDPOINTS` turns on `test.setup`, which no race may have. The `server` workflow in `.github/workflows/server.yml` lists the suites CI runs against Django. A suite joins it once it passes on SQLite and on Postgres.
+It migrates the database, creates an empty event when there is none, and stops the server when the script ends. `DERBYNET_ENABLE_TEST_ENDPOINTS` turns on `test.setup`, which no race may have. The `server` workflow in `.github/workflows/server.yml` lists the suites CI runs against Django. A suite joins it once it passes on SQLite and on Postgres.
 
 To see what PHP does with one script, `testing/docker/php-scratch.sh` runs it against the PHP server in a container. `testing/README.md` explains it.
 

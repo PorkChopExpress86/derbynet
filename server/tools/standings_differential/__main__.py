@@ -1,6 +1,6 @@
 """Differential test of the Django standings engine against real PHP.
 
-    uv run python -m tools.standings_differential [IMAGE] [options]
+    tools/standings-differential.sh [IMAGE] [options]
 
 Run from server/. IMAGE is a Docker image with `php84` and the DerbyNet
 website at /var/www/html; it defaults to `derbynet-local`. The command
@@ -11,51 +11,25 @@ when any comparison differs other than by the deliberate differences that
 `compare.py` counts apart (Q7, Q8, Q22), when a seeded fault goes unreported
 (`--controls`), or when PHP could not run an event. A `current_award_key`
 that makes PHP's `award.current` throw is recorded as naming no award.
+
+The wrapper runs this module twice in the dev image, which has no docker,
+and the PHP containers between the two on the host (D146, #561):
+`--stage generate --work DIR` writes each chunk's events and `php.tsv`, the
+containers the wrapper starts, into DIR (or `--keep`'s folder) and prints
+that folder; `--stage compare` makes the same events again from the same
+seeds, reads PHP's answers and reports.
 """
 
 import argparse
 import json
-import os
-import subprocess
 import sys
-import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tools.standings_differential.compare import CATEGORIES, compare
 from tools.standings_differential.controls import CONTROLS, fault
 from tools.standings_differential.generate import BATCHES, random_event
-
-HERE = Path(__file__).resolve().parent
-
-
-def run_php(image: str, name: str, workdir: Path, chunk: str) -> None:
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--name",
-            name,
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "-v",
-            f"{HERE}:/harness:ro",
-            "-v",
-            f"{workdir}:/work",
-            "-w",
-            "/var/www/html",
-            "--entrypoint",
-            "php84",
-            image,
-            "/harness/harness.php",
-            f"/work/{chunk}.in.jsonl",
-            f"/work/{chunk}.out.jsonl",
-        ],
-        check=True,
-    )
 
 
 def plan(args) -> list[tuple[str, str | None, list[int]]]:
@@ -70,7 +44,10 @@ def plan(args) -> list[tuple[str, str | None, list[int]]]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # No abbreviations: the wrapper finds --keep, to mount it, by its name.
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], allow_abbrev=False
+    )
     parser.add_argument("image", nargs="?", default="derbynet-local")
     parser.add_argument("--events", type=int, default=2000, help="random events")
     parser.add_argument(
@@ -83,7 +60,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--chunk", type=int, default=250, help="random events per container"
     )
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("--jobs", type=int, default=0, help="containers at once")
     parser.add_argument("--name-prefix", default="standings-differential")
     parser.add_argument(
         "--keep", type=Path, help="keep events and PHP results in this directory"
@@ -94,44 +71,53 @@ def main(argv=None) -> int:
         action="store_true",
         help="also run each seeded engine fault and check the comparison reports it",
     )
+    # The wrapper gives these itself, so its --help leaves them out.
+    hidden = argparse.SUPPRESS
+    parser.add_argument(
+        "--stage", choices=["generate", "compare"], required=True, help=hidden
+    )
+    parser.add_argument("--work", type=Path, required=True, help=hidden)
     args = parser.parse_args(argv)
 
-    started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="standings-differential-") as tmp:
-        workdir = (args.keep or Path(tmp)).resolve()
+    workdir = (args.keep or args.work).resolve()
+    chunks = plan(args)
+    if args.stage == "generate":
+        started = time.time()
         workdir.mkdir(parents=True, exist_ok=True)
-        chunks = plan(args)
-        events: dict[str, dict] = {}
         for chunk, batch, seeds in chunks:
             with open(workdir / f"{chunk}.in.jsonl", "w") as f:
                 for seed in seeds:
-                    ev = random_event(seed, batch)
-                    events[ev["id"]] = ev
-                    f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-        generated = time.monotonic()
-        with ThreadPoolExecutor(args.jobs) as pool:
-            list(
-                pool.map(
-                    lambda c: run_php(
-                        args.image,
-                        f"{args.name_prefix}-{c[0]}-{os.getpid()}",
-                        workdir,
-                        c[0],
-                    ),
-                    chunks,
-                )
-            )
-        php_done = time.monotonic()
-        results = []
-        for chunk, _batch, _seeds in chunks:
-            with open(workdir / f"{chunk}.out.jsonl") as f:
-                results += [(chunk, json.loads(line)) for line in f]
-        outcomes = [(chunk, compare(events[php["id"]], php)) for chunk, php in results]
-        compared = time.monotonic()
+                    f.write(
+                        json.dumps(random_event(seed, batch), ensure_ascii=False) + "\n"
+                    )
+        with open(workdir / "php.tsv", "w") as f:
+            f.write(f"image\t{args.image}\njobs\t{args.jobs}\n")
+            f.write(f"times\t{started}\t{time.time()}\n")
+            for chunk, _batch, _seeds in chunks:
+                f.write(f"chunk\t{args.name_prefix}-{chunk}\t{chunk}\n")
+        print(workdir)
+        return 0
+
+    php_done = time.time()
+    rows = [r.split("\t") for r in (workdir / "php.tsv").read_text().splitlines()]
+    started, generated = (
+        float(t) for t in next(r[1:] for r in rows if r[0] == "times")
+    )
+    events = {
+        ev["id"]: ev
+        for _chunk, batch, seeds in chunks
+        for ev in (random_event(seed, batch) for seed in seeds)
+    }
+    results = []
+    for chunk, _batch, _seeds in chunks:
+        with open(workdir / f"{chunk}.out.jsonl") as f:
+            results += [(chunk, json.loads(line)) for line in f]
+    outcomes = [(chunk, compare(events[php["id"]], php)) for chunk, php in results]
+    compared = time.time()
     status = report(args, outcomes, started, generated, php_done, compared)
     if args.controls:
         status |= run_controls(events, results)
-        print(f"\ncontrols {time.monotonic() - compared:.1f}s")
+        print(f"\ncontrols {time.time() - compared:.1f}s")
     return status
 
 

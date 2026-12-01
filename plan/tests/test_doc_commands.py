@@ -20,33 +20,12 @@ HOST_WORDS = re.compile(r'(uvx?|python3?(\.\d+)?|pip3?|pytest)')
 # Scripts that run uv or python3 on the host, by name, with why each is not
 # run through dev.sh.
 HOST_SCRIPTS = {
-    'capture.sh': 'runs PHP in docker, which the image lacks; its python3 is the host\'s',
-    'checks.sh': 'runs docker, which the image lacks; its python3 is the host\'s',
-    'build.sh': 'builds the legacy fixtures in docker, which the image lacks',
     'install.sh': 'runs on the Raspberry Pi it sets up (extras/RaspiWiFi)',
 }
 # Commands, by file and start, that need the host, and why.
 HOST_COMMANDS = {
-    ('docs/developer-guide.md', 'uv run python manage.py'):
-        'the shell suite reaches the server on 127.0.0.1, and dev.sh publishes no port',
-    ('server/README.md', 'uv run python manage.py'):
-        'the shell suite reaches the server on 127.0.0.1, and dev.sh publishes no port',
-    ('server/README.md', 'uv run python -m tools.standings_differential'):
-        'runs PHP in docker, which the image lacks',
-    ('server/README.md', 'uv run python -m tools.load_test'):
-        'plays clients against a server on the host, which it reads by pid',
-    ('server/README.md', 'python -I ui/css_build.py check'):
-        'what the ui CI job runs, in a bare Python container',
     ('server/README.md', 'server/tools/load-run.sh'):
         'measures the desktop server that serves the race (D63), not a container',
-    ('server/docs/adr/README.md', 'server/docs/adr/check-paths.sh'):
-        'with no --docs it runs no uv',
-    ('testing/README.md', 'uv run python -m tools.transcript_diff'):
-        'reads two copies of testing/, outside the checkout dev.sh mounts',
-    ('testing/README.md', 'DERBYNET_PARITY_DATA_DIR=/var/lib/derbynet'):
-        'writes the legs to /var/lib/derbynet, outside the checkout dev.sh mounts',
-    ('testing/README.md', 'cd server && uv run python -m tools.parity_gate'):
-        'reads the legs from /tmp, outside the checkout dev.sh mounts',
 }
 UNREAD = ('plan/owner-decisions.md', 'plan/retros/', 'website/')
 # In prose, a span after one of these words.
@@ -60,8 +39,13 @@ def tracked(pattern):
 
 
 def code(text):
-    """The script's lines without their comments."""
-    return '\n'.join(line.split('#', 1)[0] for line in text.splitlines())
+    """The script's lines without their comments, a line continued with a
+    backslash joined to the next, and with a `docker run` call's own
+    arguments cut, up to the next `;`, `&` or `|`, since what it runs runs
+    in a container (#561)."""
+    lines = [line.split('#', 1)[0] for line in text.splitlines()]
+    joined = re.sub(r'\\\n', ' ', '\n'.join(lines))
+    return re.sub(r'\bdocker\s+run\b[^;&|\n]*', '', joined)
 
 
 def needs_host(text):
@@ -150,6 +134,17 @@ class DocCommands(unittest.TestCase):
         self.assertFalse(needs_host('exec tools/dev.sh uv run pytest\n'))
         self.assertFalse(needs_host('# uv run pytest\n'))
 
+    def test_python_a_docker_call_runs_is_not_the_host_s(self):
+        """As checks.sh's legacy_folder and build.sh's dump run it (#561)."""
+        self.assertFalse(needs_host('docker run --rm python:3.14-slim-trixie python3 -I -c x\n'))
+        self.assertFalse(needs_host('docker run --rm \\\n    python:3.14 python3 -I -c x\n'))
+        self.assertTrue(needs_host('docker ps\npython3 -I -c x\n'))
+        self.assertTrue(needs_host('python3 -I -c x; docker ps\n'))
+        self.assertTrue(needs_host('docker ps; python3 -I -c x\n'))
+        self.assertTrue(needs_host('docker ps && uv run pytest\n'))
+        self.assertTrue(needs_host('cd server/docker && python3 x\n'))
+        self.assertTrue(needs_host('docker run --rm img true; python3 x\n'))
+
     def test_prose_says_which_spans_are_commands(self):
         text = ('Run `tools/x.sh --quick`, and its lines through `uv run pytest`;\n'
                 '`tools/x.sh` names it, it runs through `uv`, such as `pytest (pg)`.\n'
@@ -168,8 +163,8 @@ class DocCommands(unittest.TestCase):
                          ['a', 'b', 'c', 'd', 'e'])
 
     def test_an_exception_names_its_file_and_its_command(self):
-        command = 'uv run python manage.py migrate'
-        self.assertTrue(excepted('docs/developer-guide.md', command))
+        command = 'server/tools/load-run.sh 30'
+        self.assertTrue(excepted('server/README.md', command))
         self.assertFalse(excepted('docs/other.md', command))
-        self.assertFalse(excepted('docs/developer-guide.md', 'uv run pytest'))
+        self.assertFalse(excepted('server/README.md', 'uv run pytest'))
 

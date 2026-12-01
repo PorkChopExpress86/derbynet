@@ -706,6 +706,35 @@ def test_e_passes_a_variable_and_refuses_one_with_no_value(tmp_path):
     assert "-e takes VAR=VALUE, not 'A'" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "spec", ["/data:/var/lib/derbynet", "/data:/var/lib/derbynet:ro"]
+)
+def test_v_mounts_a_host_folder(tmp_path, spec):
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "-v", spec, "true", cwd=clone)
+
+    assert result.returncode == 0, result.stderr
+    assert spec in options(the_run(calls), "-v")
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["data:/var/lib/derbynet", "/data:var", "/data", "/data:/d:rw", "/a:/b:/c"],
+    ids=["named-volume", "relative-path", "no-path", "rw", "three-paths"],
+)
+def test_v_refuses_a_named_volume_or_a_relative_path_before_docker(tmp_path, spec):
+    """A named volume's name would carry no prefix (D115, #561)."""
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "-v", spec, "true", cwd=clone)
+
+    assert result.returncode == 2
+    assert (
+        f"-v takes HOST:PATH or HOST:PATH:ro, both absolute, not '{spec}'"
+        in result.stderr
+    )
+    assert calls == []
+
+
 def test_after_double_dash_a_command_may_start_with_a_dash(tmp_path):
     clone, _ = checkout(tmp_path)
     result, calls = dev(tmp_path, "--", "--pg", "x", cwd=clone)
@@ -1218,3 +1247,17 @@ def test_a_volume_it_cannot_create_stops_before_the_run(tmp_path):
     assert result.returncode == 2
     assert "cannot create the volume r1-dev-venv" in result.stderr
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+def test_the_host_scripts_python_is_the_dev_image_s_base():
+    """checks.sh's legacy_folder and the legacy fixtures' build.sh run their
+    Python in the image the dev image is built from, by the same tag (#561)."""
+    base = re.search(r"^FROM (\S+)", (CONTEXT / "Dockerfile").read_text(), re.M)[1]
+    for script in (
+        "server/docker/ci/checks.sh",
+        "server/transfer/tests/fixtures/legacy/build.sh",
+    ):
+        images = set(
+            re.findall(r"\b(python:\S+) python3 -I", (ROOT / script).read_text())
+        )
+        assert images == {base}, script

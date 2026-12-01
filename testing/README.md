@@ -282,9 +282,10 @@ five minutes and resets the database.  Name cases to run only those:
 
 `common.sh` appends every request and its response to `output.curl`, next to
 the scripts.  Run the same scripts against two servers from two copies of
-`testing/`, then compare the transcripts from `server/`:
+`testing/` under `server/var/`, which the dev image sees, then compare the
+transcripts from `server/`:
 
-    uv run python -m tools.transcript_diff --labels php,django php/testing/output.curl django/testing/output.curl
+    tools/dev.sh uv run python -m tools.transcript_diff --labels php,django var/php/testing/output.curl var/django/testing/output.curl
 
 It pairs the exchanges in order, numbers database ids by first appearance,
 masks clocks, cache breakers and session ids, and prints each difference with
@@ -328,24 +329,27 @@ legs; neither needs root.  To run the legs locally, from a regular checkout
 with the images built (`run-suite.sh harness assets`), the Django server needs
 `/var/lib/derbynet`, PHP's data folder, since the gate compares the data folder
 in front of an event's (`server/tools/transcript_diff.py`).  Making it needs
-root once:
+root once; `parity-django.sh` mounts it into the dev image, where its server
+runs.  The legs go under `server/var/`, which the dev image sees.  The Django
+server listens on the host's network, so give it a port no other program holds
+(18080 below; `ss -ltn` lists the taken ones):
 
     sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/derbynet
-    DERBYNET_PARITY_DIR=/tmp/leg-php \
+    DERBYNET_PARITY_DIR="$PWD/server/var/leg-php" \
         testing/docker/run-suite.sh server timeout parity
     DERBYNET_PARITY_DATA_DIR=/var/lib/derbynet \
-        server/tools/parity-django.sh /tmp/leg-django
-    cd server && uv run python -m tools.parity_gate \
-        /tmp/leg-php/steps /tmp/leg-django/suite/steps
+        server/tools/parity-django.sh server/var/leg-django 18080
+    cd server && tools/dev.sh uv run python -m tools.parity_gate \
+        var/leg-php/steps var/leg-django/suite/steps
 
 To judge the legs of a finished run again, from its `leg-php` and
 `leg-django-<database>` artifacts:
 
     gh run download <run> --repo PorkChopExpress86/derbynet \
-        -n leg-php -D /tmp/php
+        -n leg-php -D server/var/php
     gh run download <run> --repo PorkChopExpress86/derbynet \
-        -n leg-django-sqlite -D /tmp/django
-    cd server && uv run python -m tools.parity_gate /tmp/php /tmp/django
+        -n leg-django-sqlite -D server/var/django
+    cd server && tools/dev.sh uv run python -m tools.parity_gate var/php var/django
 
 A difference that depends on how fast a server answers usually comes from a
 contact window: PHP counts a replay client as connected for 10 s after its

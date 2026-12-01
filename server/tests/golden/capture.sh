@@ -99,7 +99,9 @@ step_http() {
   # `golden_inputs.py --check` compares in pytest and the pre-push hook.  A
   # capture of some scenarios leaves the rest as they were, so it keeps the
   # old file.
-  [ -n "${GOLDEN_SCENARIOS:-}" ] || python3 -I "$ROOT/server/tools/golden_inputs.py"
+  # Through the dev image, which has the git it reads (D146, #561).
+  [ -n "${GOLDEN_SCENARIOS:-}" ] ||
+    (cd "$ROOT" && server/tools/dev.sh python3 -I server/tools/golden_inputs.py </dev/null)
 }
 
 step_clean() {
