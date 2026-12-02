@@ -1413,7 +1413,7 @@ def test_each_tool_of_the_baseline_and_each_shell_word_passes():
     text += "bash -c true; eval true\n"
     text += "[ curl ]\n[[ curl ]]\n"
     text += "if true; then :; elif true; then :; else :; fi\n"
-    text += "while true; do :; done; until true; do :; done\n"
+    text += "while read -r x; do :; done; until [ $i -ge 1 ]; do i=$((i + 1)); done\n"
     text += "! true; { true; }; time true\n"
     text += "case x in x) ;; esac; for x in y; do :; done\n"
     text += "timeout 5 docker ps; xargs -r docker rm; env A=b true; nice true\n"
