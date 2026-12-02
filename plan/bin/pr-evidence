@@ -168,6 +168,22 @@ run's head, is not. So the rule would not have caught the cases that led to
 it: #426 (#407's retro) gave its mutants at 977a8618 and #413 its round-2 hand
 mutants at e51a9c98 in prose, not under a header.
 
+`--check` also runs the docstring claims check on the body (D151):
+`server/tools/docstring_claims.py --check BODY.md --base origin/master`
+over each test file, conftest and test helper the diff from origin/master
+changes, as `plan/bin/affected-tests` lists them for it, and fails with its
+output when it fails. #553's posted body (PR #566) was missing six rows that
+check asks for, since a lead or implementer had to remember to run it
+apart (#553 retro). The check reads the checkout this tool is in, with the
+checkout's own docstring_claims.py and affected-tests: given `--head` or
+`--pr`, that checkout's HEAD must be the head, and no test file or helper
+the check reads may differ from it, uncommitted or untracked, so run the
+tool of the PR's worktree (`../derbynet-wt-N/plan/bin/pr-evidence`).
+Without either it reads the working tree as it is, as docstring_claims.py
+does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
+`GH` stands in for gh: it is run with the body's path and the head (or an
+empty word), and its output and exit code are the check's.
+
 Exits 1 on a key the body gives no evidence for, on a line whose result is
 a run not ended, on a local file the prose cites, on a body that names only
 commits of PR N older than its last that is no merge, on a CI load item not
@@ -175,15 +191,19 @@ accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head, on a placeholder, on a closing
 keyword for another issue, on a body that names <issue> in no closing keyword
-and no "Part of", or when the issue, the PR or a run cannot be read.
+and no "Part of", on a failed claims check, or when the issue, the PR or a
+run cannot be read.
 """
 
 import argparse
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import NamedTuple
 
 ASKS = re.compile(
@@ -292,6 +312,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # Where a code name is assigned. plan/ is left out: it holds this tool, its
 # test and the README rows and notes that quote the drafts' placeholders.
 CODE_DIRS = ("server", "testing")
+# The base of the claims check, as plan/bin/affected-tests takes it by default.
+CLAIMS_BASE = "origin/master"
 
 
 def fold(text: str) -> str:
@@ -719,6 +741,54 @@ def pr_head(number: str) -> str:
                    f"PR #{number}")["headRefOid"]
 
 
+def affected_tests():
+    """plan/bin/affected-tests of this checkout as a module."""
+    path = os.path.join(ROOT, "plan", "bin", "affected-tests")
+    loader = importlib.machinery.SourceFileLoader("affected_tests", path)
+    tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(tool)
+    return tool
+
+
+def claim_files(tool) -> list[str]:
+    """The test files, conftests and test helpers the diff from CLAIMS_BASE
+    changes, working tree included, under server/ (`../plan/...` for
+    plan/'s), as affected-tests (`tool`) lists them for docstring_claims.py."""
+    plan = tool.Plan(root=Path(ROOT), from_git=True, base=CLAIMS_BASE)
+    tree = tool.Tree(Path(ROOT))
+    for changed in tool.changed_files(plan):
+        tool.map_file(plan, tree, changed)
+    return plan.changed_tests + plan.changed_helpers
+
+
+def claims_check(body: str, head: str | None) -> tuple[int, str]:
+    """docstring_claims.py --check of this checkout on the body, over
+    `claim_files`: its exit code and output. Given a head, the checkout must
+    be at it with none of those files edited or untracked, else 1 and why."""
+    tool = affected_tests()
+    try:
+        at = tool.git(ROOT, "rev-parse", "HEAD").strip()
+        if head and not at.startswith(head.casefold()):
+            return 1, (f"the claims check reads {ROOT}, at {at[:8]}, not the head {head}: run "
+                       "the pr-evidence of a checkout of the head, such as the PR's worktree")
+        files = claim_files(tool)
+        if head:
+            dirty = tool.git(ROOT, "diff", "--name-only", "HEAD").splitlines()
+            dirty += tool.git(ROOT, "ls-files", "--others", "--exclude-standard").splitlines()
+            edited = [f for f in files if os.path.normpath(os.path.join("server", f)) in dirty]
+            if edited:
+                return 1, (f"the claims check reads {', '.join(edited)}, which differ from the "
+                           f"head {head} in {ROOT}: commit them, or check without --head or --pr")
+    except subprocess.CalledProcessError as failed:
+        sys.exit(f"pr-evidence: {' '.join(failed.cmd)} failed in {ROOT}:\n{failed.stderr}")
+    with tool.no_git_vars():
+        done = subprocess.run(
+            [sys.executable, "-I", os.path.join(ROOT, "server", "tools", "docstring_claims.py"),
+             "--check", os.path.abspath(body), "--base", CLAIMS_BASE, *files],
+            cwd=os.path.join(ROOT, "server"), capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
 def main(argv: list[str]) -> int:
     parser = Parser(prog="plan/bin/pr-evidence", allow_abbrev=False, add_help=False)
     parser.add_argument("issue", nargs="?")
@@ -793,8 +863,18 @@ def main(argv: list[str]) -> int:
     for line in loads:
         print(line)
     refused = [line for line in loads if line.startswith("not load evidence")]
+    stand_in = os.environ.get("CLAIMS_CHECK")
+    if stand_in:
+        done = subprocess.run([stand_in, args.check, head or ""], capture_output=True, text=True)
+        claims_failed, claims_said = done.returncode, done.stdout + done.stderr
+    else:
+        claims_failed, claims_said = claims_check(args.check, head)
+    if claims_failed:
+        print(f"the docstring claims check failed (D151), docstring_claims.py --check "
+              f"--base {CLAIMS_BASE}:")
+    print(claims_said, end="")
     return 1 if (missing or unfilled or closes or unlinked or running or local or stale
-                 or stale_heads or refused) else 0
+                 or stale_heads or refused or claims_failed) else 0
 
 
 if __name__ == "__main__":
