@@ -18,7 +18,6 @@ from racing.services import heats, schedule
 from roster.models import Group, Partition, Racer
 from roster.services import groups
 
-MODES = ("results", "schedules", "racers", "awards")
 Action = AuditEvent.Action
 
 
