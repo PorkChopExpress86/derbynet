@@ -14,10 +14,9 @@
 # CLI the build ships (D149), and the playwright version server/uv.lock pins,
 # which the build installs the browsers of, so a lock that moves playwright
 # or a new Tailwind pin builds a new image.  COMMAND runs as the host's uid
-# and gid in the current
-# folder, which must be inside this checkout: the checkout is mounted at its
-# host path, and so is a worktree's main .git, which its `.git` file names
-# by absolute path.  That .git is read-only unless --git-write is given, for
+# and gid in the current folder, which must be inside this checkout: the
+# checkout is mounted at its host path, and so is a worktree's main .git,
+# which its `.git` file names by absolute path.  That .git is read-only unless --git-write is given, for
 # a command that writes it, such as `git commit` or tools/mutate.py, whose
 # lock lives there.  The venv (UV_PROJECT_ENVIRONMENT) and the cache folder
 # (XDG_CACHE_HOME, uv's cache in it) are the volumes PREFIX-dev-venv and

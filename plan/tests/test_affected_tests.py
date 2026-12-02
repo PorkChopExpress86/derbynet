@@ -1290,6 +1290,14 @@ class DevImage(unittest.TestCase):
                 self.assertIn('tests/test_docker_entrypoint.py', commands(out))
                 self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
 
+    def test_css_build_runs_the_dev_image_build_too(self):
+        """dev.sh hashes ui/css_build.py into the image's tag, and the image's
+        build runs its fetch (D149, #572)."""
+        out = run('server/ui/css_build.py', tree=self.TREE)
+        self.assertIn('[dev-image]', section(out, 'server/ui/css_build.py'))
+        self.assertIn('tests/test_dev_wrapper.py', commands(out))
+        self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
+
     def test_the_wrapper_build_removes_its_image_and_volumes(self):
         line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
                     if 'tools/dev.sh true' in x)

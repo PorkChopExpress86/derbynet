@@ -1371,7 +1371,9 @@ def cover_docker(plan, tree, path):
 
 
 def match_dev_image(path):
-    return path.startswith(f'{SERVER}/docker/dev/') or path == f'{SERVER}/tools/dev.sh'
+    # dev.sh hashes css_build.py into the tag, and the build runs its fetch (D149).
+    return path.startswith(f'{SERVER}/docker/dev/') or path in (
+        f'{SERVER}/tools/dev.sh', f'{SERVER}/ui/css_build.py')
 
 
 def cover_dev_image(plan, tree, path):
