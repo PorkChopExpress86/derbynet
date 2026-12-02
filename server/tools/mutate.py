@@ -19,6 +19,8 @@ test name, and pytest deselected the test without a word. This refuses:
   the tests by node id (`path::test`, with `[param]` for one case of a
   parametrized test) and give `-m browser` for a browser test, which
   `addopts` deselects;
+- an argument whose `[` and `]` don't pair, a node id split at its space,
+  as `$(cat FILE)` splits `test[--keep DIR]` (#578 retro);
 - xdist (`-n`): its summary leaves out the deselected count, so the run is
   in one process (`-p no:xdist`);
 - a file git doesn't track, or one that differs from the index: a run
@@ -1006,6 +1008,18 @@ def _main(argv: list[str] | None) -> int:
         print(
             "mutate.py: refused: xdist leaves the deselected count out of its"
             " summary; drop -n, and the run is in one process",
+            file=sys.stderr,
+        )
+        return REFUSED
+    # #578's `$(cat nodeids.txt)` split `test[--keep DIR]` at its space, and
+    # each of 11 listed mutants read ERROR on pytest's `file or directory not
+    # found: DIR]` (#578 retro).
+    split = [arg for arg in args.pytest_args if arg.count("[") != arg.count("]")]
+    if split:
+        print(
+            "mutate.py: refused: a node id split at a space: "
+            + ", ".join(repr(arg) for arg in split)
+            + '; read the ids with `mapfile -t IDS <FILE` and pass "${IDS[@]}"',
             file=sys.stderr,
         )
         return REFUSED

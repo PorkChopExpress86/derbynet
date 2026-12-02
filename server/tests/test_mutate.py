@@ -496,6 +496,29 @@ def test_xdist_is_refused(project, workers):
     assert (project / "mod.py").read_text() == MODULE
 
 
+SPLIT_ID = ["test_mod.py::test_the_bound[--keep", "DIR]"]
+
+
+def test_a_node_id_split_at_a_space_is_refused(project):
+    """#578's `$(cat nodeids.txt)` split `test[--keep DIR]` in two, and each
+    of 11 listed mutants read ERROR on pytest's `file or directory not
+    found: DIR]` (#578 retro)."""
+    run = mutate(project, "a < b", "a <= b", *SPLIT_ID)
+    assert run.returncode == 2
+    assert "'test_mod.py::test_the_bound[--keep'" in run.stderr
+    assert "'DIR]'" in run.stderr
+    assert "mapfile" in run.stderr
+    assert run.stdout == ""
+
+
+def test_listed_refuses_a_node_id_split_at_a_space(project):
+    commit(project, MODULE + PICK, PICK_TESTS)
+    run = listed(project, *SPLIT_ID)
+    assert run.returncode == 2
+    assert "'DIR]'" in run.stderr
+    assert run.stdout == ""
+
+
 def test_an_ini_that_starts_xdist_gives_no_result(project):
     (project / "pytest.ini").write_text("[pytest]\naddopts = -n 2\n")
     run = mutate(project, "a < b", "a <= b", "test_mod.py", "-k", "the_bound")

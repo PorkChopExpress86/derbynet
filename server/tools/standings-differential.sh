@@ -12,7 +12,8 @@
 # which stays: it is made here, and one outside the checkout is mounted at
 # its resolved path in the dev image (`tools/dev.sh -v`).  It exits 1 when
 # the comparison does, or when a PHP container fails, and 2 before PHP
-# runs on an empty --keep or a --jobs that is no whole number.
+# runs on an empty --keep, a --jobs that is no whole number, or an IMAGE
+# this host does not have.
 
 set -e -o pipefail
 
@@ -72,7 +73,15 @@ run_php() { # run_php IMAGE NAME CHUNK
 IMAGE= JOBS= failed=0 running=0
 while IFS=$'\t' read -r kind a b; do
   case "$kind" in
-    image) IMAGE="$a" ;;
+    image)
+      IMAGE="$a"
+      # #578's host had no derbynet-local, and nothing said how to build one.
+      if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+        echo "standings-differential.sh: no image '$IMAGE' on this host; build one from a regular clone with" \
+          "'DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh harness assets server'," \
+          "then 'DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh clean', and pass P-server" >&2
+        exit 2
+      fi ;;
     jobs)
       JOBS="$a"
       case "$JOBS" in
