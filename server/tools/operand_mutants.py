@@ -7,9 +7,10 @@ removed whole caps or resized them, and none kept `2.85vw` alone, so the
 `1em` operand went untested until review (#283 retro). This lists those
 mutants, and `tools/mutate.py --listed` runs every one (#336 retro).
 
-    uv run python tools/operand_mutants.py      # from the merge base with origin/master
-    uv run python tools/operand_mutants.py --base REV -- ui/static/ui/kiosk.css
-    git diff A B | uv run python tools/operand_mutants.py --stdin
+    tools/dev.sh uv run python tools/operand_mutants.py   # from the merge base
+    tools/dev.sh uv run python tools/operand_mutants.py --base REV \\
+        -- ui/static/ui/kiosk.css
+    git diff A B | tools/dev.sh uv run python tools/operand_mutants.py --stdin
 
 Each output line is `path:line  kind  old  ->  new`, where `old` occurs on
 that line of the new file. For each added line it lists:

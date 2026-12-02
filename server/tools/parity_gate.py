@@ -1,9 +1,9 @@
 """The parity gate's verdict (#37): compare a PHP leg and a Django leg of the
 shell suite, step by step.
 
-    uv run python -m tools.parity_gate PHP_STEPS DJANGO_STEPS
-    uv run python -m tools.parity_gate --summary "$GITHUB_STEP_SUMMARY" A B
-    uv run python -m tools.parity_gate --failing failing.json A B
+    tools/dev.sh uv run python -m tools.parity_gate PHP_STEPS DJANGO_STEPS
+    tools/dev.sh uv run python -m tools.parity_gate --summary summary.md A B
+    tools/dev.sh uv run python -m tools.parity_gate --failing failing.json A B
 
 Each leg is `testing/exercise-one-database.sh` run with `PARITY_DIR` set
 (`testing/steps.sh`, `testing/docker/run-suite.sh parity`): a `steps.tsv`

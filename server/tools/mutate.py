@@ -19,6 +19,8 @@ test name, and pytest deselected the test without a word. This refuses:
   the tests by node id (`path::test`, with `[param]` for one case of a
   parametrized test) and give `-m browser` for a browser test, which
   `addopts` deselects;
+- an argument whose `[` and `]` don't pair, a node id split at its space,
+  as `$(cat FILE)` splits `test[--keep DIR]` (#578 retro);
 - xdist (`-n`): its summary leaves out the deselected count, so the run is
   in one process (`-p no:xdist`);
 - a file git doesn't track, or one that differs from the index: a run
@@ -56,19 +58,20 @@ The guard covers the Python tests' own calls, not a `kill` a script under
 test runs. To see each refusal of a test run without a mutant, run it with
 `--kill-guard-print`, which sends nothing and lists them:
 
-    PYTHONPATH=tools uv run python -m pytest -p kill_guard --kill-guard-print \\
-        tests/test_detach.py
+    tools/dev.sh -e PYTHONPATH=tools uv run python -m pytest -p kill_guard \\
+        --kill-guard-print tests/test_detach.py
 
 Run it from server/, in the worktree under test, for one mutant:
 
-    uv run python tools/mutate.py --file ui/views.py --old 'a < b' --new 'a <= b' \\
-        -- ui/tests/test_views.py::test_the_bound
+    tools/dev.sh --git-write uv run python tools/mutate.py --file ui/views.py \\
+        --old 'a < b' --new 'a <= b' -- ui/tests/test_views.py::test_the_bound
 
 or, with `--listed`, for every mutant `tools/operand_mutants.py` lists for
 the diff from the merge base with `--base` (origin/master by default),
 narrowed to each `--file` given, one after another against the same tests:
 
-    uv run python tools/mutate.py --listed --file ../plan/bin/affected-tests \\
+    tools/dev.sh --git-write uv run python tools/mutate.py --listed \\
+        --file ../plan/bin/affected-tests \\
         -- ../plan/tests/test_affected_tests.py::ChangedTests
 
 #336's mutants were picked by hand, mostly one way, and 21 of 98 survived
@@ -977,6 +980,19 @@ def main(argv: list[str] | None = None) -> int:
         _guard_folder = None
 
 
+def paired(arg: str) -> bool:
+    """Whether each `]` of `arg` closes an earlier `[` and every `[` closes."""
+    depth = 0
+    for char in arg:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1006,6 +1022,18 @@ def _main(argv: list[str] | None) -> int:
         print(
             "mutate.py: refused: xdist leaves the deselected count out of its"
             " summary; drop -n, and the run is in one process",
+            file=sys.stderr,
+        )
+        return REFUSED
+    # #578's `$(cat nodeids.txt)` split `test[--keep DIR]` at its space, and
+    # each of 11 listed mutants read ERROR on pytest's `file or directory not
+    # found: DIR]` (#578 retro).
+    split = [arg for arg in args.pytest_args if not paired(arg)]
+    if split:
+        print(
+            "mutate.py: refused: a node id split at a space: "
+            + ", ".join(repr(arg) for arg in split)
+            + '; read the ids with `mapfile -t IDS <FILE` and pass "${IDS[@]}"',
             file=sys.stderr,
         )
         return REFUSED

@@ -25,10 +25,10 @@ For the same fixture database on both servers, pass `--fixture`, which runs
 `testing/test-den-changes.sh` against the server first, as `server.yml`
 does. Then, for example:
 
-    uv run python tools/kiosk_screens.py http://127.0.0.1:8000 \
-        --out var/kiosk-django --fixture --video
-    uv run python tools/kiosk_screens.py http://127.0.0.1:8080 \
-        --out var/kiosk-php --fixture
+    tools/dev.sh --network host uv run python tools/kiosk_screens.py \
+        http://127.0.0.1:8000 --out var/kiosk-django --fixture --video
+    tools/dev.sh --network host uv run python tools/kiosk_screens.py \
+        http://127.0.0.1:8080 --out var/kiosk-php --fixture
 
 Django serves its static files itself only with DERBYNET_DEBUG=1.
 

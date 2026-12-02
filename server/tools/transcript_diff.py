@@ -1,7 +1,8 @@
 """Diff two runs of the `testing/` shell suite for the parity gate (#37).
 
-    uv run python -m tools.transcript_diff php/output.curl django/output.curl
-    uv run python -m tools.transcript_diff --labels php,django A B
+    tools/dev.sh uv run python -m tools.transcript_diff \\
+        php/output.curl django/output.curl
+    tools/dev.sh uv run python -m tools.transcript_diff --labels php,django A B
 
 `testing/common.sh` appends each exchange to `output.curl` as a blank line,
 the request line, a blank line and the response body. This tool splits both
