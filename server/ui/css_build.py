@@ -75,7 +75,8 @@ def binary_path(platform_name: str | None = None) -> Path:
     if override := os.environ.get("DERBYNET_TAILWIND"):
         return Path(override)
     name = f"tailwindcss-{TAILWIND_VERSION}-{platform_name or _platform()}"
-    if (shipped := SHIPPED / name).exists():
+    shipped = SHIPPED / name
+    if shipped.exists():
         return shipped
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return cache / "derbynet" / name
