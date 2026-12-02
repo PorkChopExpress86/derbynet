@@ -1068,8 +1068,8 @@ LANES_ROW = '| test_lanes.py:5 `test_four_lanes` | 4 | L6 |'
 
 class ClaimsCheck(unittest.TestCase):
     """`--check` runs docstring_claims.py --check --base origin/master on the
-    body over the test files the diff changes (D151, #574): #553's posted
-    body was missing six rows. main() runs in process against a repo whose
+    body over the test files the diff changes (D151, #574), which #553's
+    posted body failed. main() runs in process against a repo whose
     branch adds LANES_TEST, with this checkout's affected-tests and
     docstring_claims.py, the tools the check runs."""
 
