@@ -14,6 +14,7 @@ import ast
 import functools
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,15 @@ HOST_WORDS = re.compile(r'(uvx?|python3?(\.\d+)?|pip3?|pytest)')
 HOST_SCRIPTS = {
     'install.sh': 'runs on the Raspberry Pi it sets up (extras/RaspiWiFi)',
     'guide-commands.sh': "runs in CI's runner, as image.yml and server.yml run it",
+}
+# Scripts that run uv or python3 only where DERBYNET_DEV_TOOLS says the dev
+# image (server/docker/dev/Dockerfile) or a CI job gives it, and through
+# dev.sh elsewhere, by name (#580's review).
+IMAGE_SCRIPTS = {
+    'with-server.sh': 'runs itself through dev.sh where the variable is unset',
+    'parity-django.sh': 'serves through dev.sh --network host where it is unset',
+    'pytest-postgres.sh': 'runs itself through dev.sh --pg where it is unset',
+    'check-paths.sh': "runs the docs build's anchors through dev.sh where it is unset",
 }
 # Commands, by file and start, that need the host, and why.
 HOST_COMMANDS = {
@@ -76,13 +86,9 @@ def code(text):
 
 
 def needs_host(text):
-    """A line of the script runs uv or python3, not through dev.sh (#580),
-    and the script never reads DERBYNET_DEV_TOOLS, which says the dev image
-    or a CI job gives it uv (server/docker/dev/Dockerfile)."""
-    body = code(text)
-    return ('DERBYNET_DEV_TOOLS' not in body
-            and any('dev.sh' not in line and HOST_RUN.search(line)
-                    for line in body.splitlines()))
+    """A line of the script runs uv or python3, not through dev.sh (#580)."""
+    return any('dev.sh' not in line and HOST_RUN.search(line)
+               for line in code(text).splitlines())
 
 
 def commands(text):
@@ -136,7 +142,8 @@ def command_needs_host(command, scripts):
     if command.startswith('docker '):
         return any(command_needs_host(part, scripts) for part in substitutions(command))
     return any(HOST_WORDS.fullmatch(p) or (Path(p).name in scripts
-                                           and Path(p).name not in HOST_SCRIPTS)
+                                           and Path(p).name not in HOST_SCRIPTS
+                                           and Path(p).name not in IMAGE_SCRIPTS)
                for p in programs(command))
 
 
@@ -170,9 +177,9 @@ def host_phrases(root=ROOT):
     a line that HOST_RUNS matches, or that ends where it could go on."""
     run = subprocess.run(['git', 'grep', '-lIiP', r"host('s)?(\s+(#\s*)?(python|uv)|\s*$)",
                           '--', '.', *(f':!{path}' for path in UNREAD),
-                          f':!{Path(__file__).resolve().relative_to(root)}'],
+                          f':!{Path(__file__).resolve().relative_to(ROOT)}'],
                          cwd=root, capture_output=True, text=True)
-    if run.returncode > 1:
+    if run.returncode not in (0, 1):
         raise RuntimeError(run.stderr)
     return [(name, n, words) for name in run.stdout.splitlines()
             for n, words in says_host_runs((root / name).read_text(errors='replace'))]
@@ -196,6 +203,12 @@ class DocCommands(unittest.TestCase):
         """Outside a checkout git grep fails, and the scan raises."""
         with self.assertRaises(RuntimeError):
             host_phrases(Path('/'))
+
+    def test_a_git_grep_with_no_match_is_a_clean_pass(self):
+        """git grep exits 1 when no file matches (#580's review)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['git', 'init', '-q', tmp], check=True)
+            self.assertEqual(host_phrases(Path(tmp)), [])
 
     def test_each_exception_still_names_a_command(self):
         found = host_commands()
@@ -233,13 +246,24 @@ class DocCommands(unittest.TestCase):
         self.assertTrue(needs_host('tools/dev.sh uv run pytest\nuv run --locked python -m x\n'))
         self.assertFalse(needs_host('tools/dev.sh uv run pytest\ntools/dev.sh python3 -I x\n'))
 
-    def test_a_script_that_runs_uv_only_in_the_dev_image_does_not_count(self):
-        """As with-server.sh does: where DERBYNET_DEV_TOOLS is unset it runs
-        itself through dev.sh, whose image sets it (#580)."""
-        self.assertFalse(needs_host('[ -n "$DERBYNET_DEV_TOOLS" ] || exec tools/dev.sh "$0"\n'
-                                    'uv run python manage.py migrate\n'))
-        self.assertTrue(needs_host('[ -n "$DERBYNET_DEV" ] || exec tools/dev.sh "$0"\n'
+    def test_naming_derbynet_dev_tools_exempts_no_line(self):
+        """#580's review: a script that names the variable still counts for
+        a host line; each script that gates its uv on it is listed instead."""
+        self.assertTrue(needs_host('echo "$DERBYNET_DEV_TOOLS"\nuv run --locked python -m x\n'))
+        self.assertTrue(needs_host('[ -n "$DERBYNET_DEV_TOOLS" ] || exec tools/dev.sh "$0"\n'
                                    'uv run python manage.py migrate\n'))
+
+    def test_each_image_script_still_gates_its_uv(self):
+        names = {Path(name).name: name for name in tracked('*.sh')}
+        for script in IMAGE_SCRIPTS:
+            with self.subTest(script):
+                text = (ROOT / names[script]).read_text()
+                self.assertTrue(needs_host(text))
+                self.assertIn('DERBYNET_DEV_TOOLS', text)
+
+    def test_a_script_listed_as_the_image_s_is_no_host_command(self):
+        self.assertFalse(command_needs_host('server/tools/with-server.sh x', {'with-server.sh'}))
+        self.assertTrue(command_needs_host('server/tools/with-server2.sh x', {'with-server2.sh'}))
 
     def test_python_a_docker_run_argument_runs_is_the_host_s(self):
         """`$(...)` and backticks in a docker call's arguments run on the
