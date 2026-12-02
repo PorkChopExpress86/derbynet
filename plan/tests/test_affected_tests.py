@@ -1300,6 +1300,26 @@ class DevImage(unittest.TestCase):
         near = 'server/ui/css_build_command.py'
         self.assertNotIn('[dev-image]', section(run(near, tree=self.TREE), near))
 
+    def test_each_file_the_image_build_reads_runs_the_dev_image_build(self):
+        """Read from dev.sh's tag hash and the Dockerfile's COPY lines, so a
+        file a later build reads can't be left unmapped: #572 added
+        css_build.py to both and to match_dev_image only after review."""
+        dev_sh = (REPO / 'server' / 'tools' / 'dev.sh').read_text()
+        dirs = {'$CONTEXT': 'server/docker/dev', '$UI': 'server/ui'}
+        hashed = re.search(r'TAG="\$\(\{ cat ([^\n]*)', dev_sh).group(1).split()
+        read = {p.strip('"').replace(v, d) for p in hashed for v, d in dirs.items() if v in p}
+        self.assertEqual(len(read), len(hashed), f'a hashed path under no known dir: {hashed}')
+        dockerfile = (REPO / 'server' / 'docker' / 'dev' / 'Dockerfile').read_text()
+        contexts = {'': 'server/docker/dev', 'ui': 'server/ui'}  # the rest are images
+        for context, source in re.findall(r'^COPY (?:--from=(\S+) )?(\S+) ', dockerfile, re.M):
+            if context in contexts:
+                read.add(f'{contexts[context]}/{source}')
+        self.assertIn('server/ui/css_build.py', read)
+        tree = {**self.TREE, **{path: '' for path in read}}
+        for path in sorted(read):
+            with self.subTest(path):
+                self.assertIn('[dev-image]', section(run(path, tree=tree), path))
+
     def test_the_wrapper_build_removes_its_image_and_volumes(self):
         line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
                     if 'tools/dev.sh true' in x)

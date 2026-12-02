@@ -274,8 +274,9 @@ if [ -z "$JOIN" ] && ! docker network create "${LABELS[@]}" "$NETWORK" >/dev/nul
   die "cannot create the network $NETWORK. When docker's error above names" \
       "the address pools, every pool is taken until a network goes:" \
       "\`docker network ls\` lists who holds them; remove your own that no run" \
-      "uses (a SIGKILL leaves $PREFIX-dev-*). The host's fix, default-address-pools" \
-      "in /etc/docker/daemon.json, is the owner's call"
+      "uses (a SIGKILL leaves $PREFIX-dev-*). A command that takes no --pg runs" \
+      "now with --network host, which makes no network (#572 retro). The host's" \
+      "fix, default-address-pools in /etc/docker/daemon.json, is the owner's call"
 fi
 if [ ${#LABELS[@]} -gt 0 ]; then
   # A volume `docker run -v` makes carries no label; create names an
