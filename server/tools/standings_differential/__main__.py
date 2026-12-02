@@ -9,7 +9,10 @@ throwaway `docker run --rm` containers (`harness.php`), runs the Django
 engine on the same events (`compare.py`), and prints the counts. It exits 1
 when any comparison differs other than by the deliberate differences that
 `compare.py` counts apart (Q7, Q8, Q22), when a seeded fault goes unreported
-(`--controls`), or when PHP could not run an event. A `current_award_key`
+(`--controls`), or when PHP could not run an event. It exits 1 with no report
+when a chunk has fewer answers than events, naming the chunk and both counts
+(#578): harness.php writes one answer for each event, one PHP could not run
+included. A `current_award_key`
 that makes PHP's `award.current` throw is recorded as naming no award.
 
 The wrapper runs this module twice in the dev image, which has no docker,
@@ -108,10 +111,20 @@ def main(argv=None) -> int:
         for _chunk, batch, seeds in chunks
         for ev in (random_event(seed, batch) for seed in seeds)
     }
-    results = []
-    for chunk, _batch, _seeds in chunks:
+    results, short = [], 0
+    for chunk, _batch, seeds in chunks:
         with open(workdir / f"{chunk}.out.jsonl") as f:
-            results += [(chunk, json.loads(line)) for line in f]
+            answers = [(chunk, json.loads(line)) for line in f]
+        if len(answers) < len(seeds):
+            print(
+                f"standings-differential: PHP answered {len(answers)} of the "
+                f"{len(seeds)} events in {chunk}",
+                file=sys.stderr,
+            )
+            short += 1
+        results += answers
+    if short:
+        return 1
     outcomes = [(chunk, compare(events[php["id"]], php)) for chunk, php in results]
     compared = time.time()
     status = report(args, outcomes, started, generated, php_done, compared)
