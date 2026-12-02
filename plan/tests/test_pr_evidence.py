@@ -2,8 +2,10 @@
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -105,7 +107,12 @@ class IssueStandIn:
                       f'assert sys.argv[1:4] == ["issue", "view", "61"], sys.argv\n'
                       f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
         gh.chmod(0o755)
-        self.env = {**os.environ, 'GH': str(gh)}
+        # The claims check reads this checkout's diff (ClaimsCheck tests it):
+        # a stand-in that passes keeps these tests on the checks they name.
+        claims = self.tmp / 'claims'
+        claims.write_text('#!/bin/sh\nexit 0\n')
+        claims.chmod(0o755)
+        self.env = {**os.environ, 'GH': str(gh), 'CLAIMS_CHECK': str(claims)}
 
     def run_tool(self, *argv):
         return subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '61', *argv],
@@ -1043,6 +1050,127 @@ HEADER_SHAPES = {
 
 def fenced(header, caption='Hand-off, committed head:'):
     return f'{caption}\n\n```\n{header}\n== uv run pytest\n3 passed\n```\n'
+
+
+AFFECTED_TESTS = PR_EVIDENCE.parent / 'affected-tests'
+DOCSTRING_CLAIMS = PR_EVIDENCE.parents[2] / 'server' / 'tools' / 'docstring_claims.py'
+# A test file a branch adds, with one claim: the 4 of its docstring.
+LANES_TEST = textwrap.dedent('''\
+    """The lanes of a track."""
+
+
+    def test_four_lanes():
+        """A track has 4 lanes."""
+        assert len(['a', 'b', 'c', 'd']) == 4
+    ''')
+LANES_ROW = '| test_lanes.py:5 `test_four_lanes` | 4 | L6 |'
+
+
+class ClaimsCheck(unittest.TestCase):
+    """`--check` runs docstring_claims.py --check --base origin/master on the
+    body over the test files the diff changes (D151, #574): #553's posted
+    body was missing six rows. main() runs in process against a repo whose
+    branch adds LANES_TEST, with this checkout's affected-tests and
+    docstring_claims.py, the tools the check runs."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / 'repo'
+        for tool, rel in ((AFFECTED_TESTS, 'plan/bin/affected-tests'),
+                          (DOCSTRING_CLAIMS, 'server/tools/docstring_claims.py')):
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(tool, self.repo / rel)
+        (self.repo / '.gitignore').write_text('__pycache__/\n')
+        self.git('init', '-q', '-b', 'master')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'base')
+        self.git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+        self.git('checkout', '-q', '-b', 'issue-1-lanes')
+        self.lanes = self.repo / 'server' / 'racing' / 'tests' / 'test_lanes.py'
+        self.lanes.parent.mkdir(parents=True)
+        self.lanes.write_text(LANES_TEST)
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'Lanes (#1)')
+        self.head = self.git('rev-parse', 'HEAD')
+        # Under a hook GIT_DIR names another repository.
+        patched = unittest.mock.patch.dict(os.environ, {'GIT_DIR': str(self.tmp / 'hook.git')})
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def git(self, *argv):
+        # No GIT_DIR from a pre-push hook, and no global git config.
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.tmp)}
+        return subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c',
+                               'user.email=t@example.com', '-c', 'commit.gpgsign=false', *argv],
+                              check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+    def check(self, rows, *argv):
+        """main()'s exit code and output on a body whose <details> holds `rows`."""
+        body = self.tmp / 'body.md'
+        body.write_text('## Claims\n\n<details>\n\n' + ''.join(f'{r}\n' for r in rows)
+                        + '\n</details>\n')
+        out = io.StringIO()
+        with unittest.mock.patch.object(TOOL, 'ROOT', str(self.repo)), \
+                contextlib.redirect_stdout(out):
+            code = TOOL.main(['--check', str(body), *argv])
+        return code, out.getvalue()
+
+    def test_a_body_missing_a_row_fails_and_one_with_every_row_passes(self):
+        for argv in ([], ['--head', self.head]):
+            with self.subTest(argv=argv):
+                code, out = self.check([], *argv)
+                self.assertEqual(code, 1, out)
+                self.assertIn('the docstring claims check failed (D151)', out)
+                self.assertIn('racing/tests/test_lanes.py:5: test_four_lanes: 4 is in no '
+                              '<details> block', out)
+                code, out = self.check([LANES_ROW], *argv)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn('claims check failed', out)
+
+    def test_a_checkout_at_another_commit_than_the_head_is_refused(self):
+        """The check reads this checkout, so it must hold the head."""
+        self.git('checkout', '-q', 'master')
+        code, out = self.check([LANES_ROW], '--head', self.head[:8])
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'not the head {self.head[:8]}: run the pr-evidence of a checkout of '
+                      'the head', out)
+
+    def test_an_edited_or_untracked_test_file_is_refused_at_a_head(self):
+        """With no head the working tree is what the check reads, as
+        docstring_claims.py reads it: the untracked file's claim counts."""
+        self.lanes.write_text(LANES_TEST.replace('4 lanes', '5 lanes'))
+        code, out = self.check([LANES_ROW], '--head', self.head)
+        self.assertEqual(code, 1, out)
+        self.assertIn('the claims check reads racing/tests/test_lanes.py, which differ from '
+                      f'the head {self.head}', out)
+        self.git('checkout', '--', '.')
+        new = self.lanes.with_name('test_wide.py')
+        new.write_text(LANES_TEST.replace('test_four_lanes', 'test_wide_lanes'))
+        code, out = self.check([LANES_ROW], '--head', self.head)
+        self.assertEqual(code, 1, out)
+        self.assertIn('the claims check reads racing/tests/test_wide.py, which differ', out)
+        code, out = self.check([LANES_ROW])
+        self.assertEqual(code, 1, out)
+        self.assertIn('racing/tests/test_wide.py:5: test_wide_lanes: 4 is in no', out)
+
+    def test_an_edit_the_check_does_not_read_passes_at_the_head(self):
+        """Such as a tool copied in to run against an older head, as the
+        PR's runs on #553's body did."""
+        (self.repo / 'notes.md').write_text('A note.\n')
+        (self.repo / 'plan' / 'bin' / 'affected-tests').write_text(
+            AFFECTED_TESTS.read_text() + '\n')
+        code, out = self.check([LANES_ROW], '--head', self.head)
+        self.assertEqual(code, 0, out)
+
+    def test_the_stand_in_s_failure_fails_the_check_with_its_output(self):
+        stand_in = self.tmp / 'claims'
+        stand_in.write_text('#!/bin/sh\necho "body $1 head $2"\nexit 1\n')
+        stand_in.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {'CLAIMS_CHECK': str(stand_in)}):
+            code, out = self.check([LANES_ROW], '--head', self.head)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'body {self.tmp / "body.md"} head {self.head}\n', out)
 
 
 class HandOffHeads(IssueStandIn, unittest.TestCase):
