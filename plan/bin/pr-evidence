@@ -7,8 +7,9 @@ Usage: plan/bin/pr-evidence <issue> [--check BODY.md [--head SHA] [--pr N] [--fl
 
 A line asks for evidence in the PR when it says so: "Evidence is ... in the
 PR" (or "in each PR", as a ticket split over several PRs says: #556
-retro), "The PR lists", "Record the size in the PR", "Attach" (but not
-"attached to this issue"), "Link the run", "PR description". Its key is its
+retro), "Evidence is the PR's" (#580's "Evidence is the PR's list" was
+listed by none: #580 retro), "The PR lists", "Record the size in the PR",
+"Attach" (but not "attached to this issue"), "Link the run", "PR description". Its key is its
 first sentence, or its first two when another line starts the same way. The
 body gives each key a list item, `- <key>: <evidence>` (the key's closing
 stop may go), or a list item under
@@ -208,7 +209,7 @@ from typing import NamedTuple
 
 ASKS = re.compile(
     r"\b(?:in|to) (?:the|each|every) PR\b|\bthe PR (?:lists|names|says|records|shows|explains)\b"
-    r"|\bPR (?:description|body)\b|\battach|\blink the run\b",
+    r"|\bPR (?:description|body)\b|\battach|\blink the run\b|\bevidence is the PR's\b",
     re.IGNORECASE,
 )
 ELSEWHERE = re.compile(r"\b(?:to|on|in) this issue\b", re.IGNORECASE)

@@ -841,10 +841,12 @@ def test_a_mutant_of_a_file_that_is_no_python_or_never_parsed_runs(project):
 
 
 # --listed (#336 retro): every mutant tools/operand_mutants.py lists.
+# Its literals sit on the left, so operand_mutants.py lists no `bound` rows:
+# six mutants, two conditions and four operands.
 PICK = """
 
 def pick(a, b):
-    if a > 0 and b > 0:
+    if 0 < a and 0 < b:
         return 1
     return 0
 """
@@ -880,21 +882,21 @@ def commit(project, module, tests=""):
 
 
 def test_listed_runs_each_mutant_and_names_each_survivor(project):
-    """`pick(1, 1)` and `pick(0, 1)` leave `b > 0` made true alive: no case
+    """`pick(1, 1)` and `pick(0, 1)` leave `0 < b` made true alive: no case
     has b at 0 or below."""
     commit(project, MODULE + PICK, PICK_TESTS)
     run = listed(project, "test_mod.py::test_pick")
     assert rows(run)[:6] == [
-        "KILLED    mod.py:10  condition  a > 0 and b > 0  ->  True",
-        "KILLED    mod.py:10  condition  a > 0 and b > 0  ->  False",
-        "KILLED    mod.py:10  operand  a > 0  ->  True",
-        "KILLED    mod.py:10  operand  a > 0  ->  False",
-        "SURVIVED  mod.py:10  operand  b > 0  ->  True",
-        "KILLED    mod.py:10  operand  b > 0  ->  False",
+        "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  True",
+        "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  False",
+        "KILLED    mod.py:10  operand  0 < a  ->  True",
+        "KILLED    mod.py:10  operand  0 < a  ->  False",
+        "SURVIVED  mod.py:10  operand  0 < b  ->  True",
+        "KILLED    mod.py:10  operand  0 < b  ->  False",
     ], run.stdout
     assert "6 listed: 5 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR\n" in run.stdout
     assert (
-        run.stdout.splitlines()[-1] == "  SURVIVED  mod.py:10  operand  b > 0  ->  True"
+        run.stdout.splitlines()[-1] == "  SURVIVED  mod.py:10  operand  0 < b  ->  True"
     )
     assert run.returncode == 1
     assert (project / "mod.py").read_text() == MODULE + PICK
@@ -909,14 +911,14 @@ def test_listed_names_the_test_and_error_under_each_killed_row(project):
     run = listed(project, "test_mod.py::test_pick")
     lines = run.stdout.splitlines()
     assert lines[:2] == [
-        "KILLED    mod.py:10  condition  a > 0 and b > 0  ->  True",
+        "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  True",
         "    FAILED test_mod.py::test_pick - assert 1 == 0",
     ], run.stdout
     assert lines[2:4] == [
-        "KILLED    mod.py:10  condition  a > 0 and b > 0  ->  False",
+        "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  False",
         "    FAILED test_mod.py::test_pick - assert 0 == 1",
     ], run.stdout
-    survivor = lines.index("SURVIVED  mod.py:10  operand  b > 0  ->  True")
+    survivor = lines.index("SURVIVED  mod.py:10  operand  0 < b  ->  True")
     assert not lines[survivor + 1].startswith(" "), run.stdout
 
 
@@ -1213,6 +1215,42 @@ def test_a_listed_mutant_past_its_bound_is_an_error(project):
     assert "0 KILLED, 0 SURVIVED, 0 REFUSED, 2 ERROR" in run.stdout
     assert run.returncode == 2
     assert (project / "mod.py").read_text().endswith("return min(a, b)\n")
+
+
+@pytest.mark.parametrize(
+    "mode, given, bound",
+    [
+        (["--listed"], (), 120),
+        (["--listed"], ("--timeout", "900"), 900),
+        (["--file", "m.py", "--old", "a", "--new", "b"], (), 900),
+        (["--file", "m.py", "--old", "a", "--new", "b"], ("--timeout", "5"), 5),
+    ],
+)
+def test_a_listed_mutant_s_bound_is_two_minutes_unless_given(
+    monkeypatch, mode, given, bound
+):
+    """#580's reviewer ran a round with no --timeout, its first mutant hung
+    a loop, and the round was stopped with all 44 not run (#580 retro). One
+    mutant run by hand keeps 900 s."""
+    import argparse
+
+    from tools import mutate as tool
+
+    parsed = []
+    parse = argparse.ArgumentParser.parse_args
+
+    def keep(self, args=None, namespace=None):
+        parsed.append(parse(self, args, namespace))
+        return parsed[-1]
+
+    def stop(path):
+        raise tool.Refused("stopped before any run")
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", keep)
+    monkeypatch.setattr(tool, "listed", lambda args: 0)
+    monkeypatch.setattr(tool, "_check_tracked", stop)
+    tool._main([*mode, *given, "--", "t.py::a"])
+    assert [args.timeout for args in parsed] == [bound]
 
 
 def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
@@ -1890,7 +1928,9 @@ def summary(*lines):
         # The rerun found no test by the node id, so it shows nothing.
         (summary("FAILED t.py::a - assert 0"), 5, False),
         (summary("ERROR t.py::a - RuntimeError"), 1, False),
-        # None: the rerun ran past its bound.
+        # None: the rerun ran past its bound. A run of the tool for this case
+        # failed at load 14 and 20, its mutant's own run past a 3 s bound,
+        # in #572's and #580's hand-offs (#580 retro).
         (summary("FAILED t.py::a - assert 0"), None, False),
     ],
 )
@@ -1913,24 +1953,6 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
     why = tool._failed_unmutated(output, args)
     assert (why is not None) is refused, why
     assert reruns == (["t.py::a"] if output.count("FAILED") else [])
-
-
-def test_a_kill_whose_rerun_alone_runs_past_its_bound_stands(project):
-    """The rerun on the restored file sleeps past --timeout, so it shows
-    nothing about the test, and the kill stands."""
-    counted(project, 'bound(1, 2) and __import__("time").sleep(60)')
-    run = mutate(
-        project,
-        "a < b",
-        "a > b",
-        "test_counted.py::test_counted",
-        tool=("--timeout", "3"),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.splitlines()[-1] == (
-        "KILLED  mod.py: 'a < b' -> 'a > b'  (by test_counted.py::test_counted)"
-    ), run.stdout
-    assert (project / "runs").read_text() == "False\nTrue\n"
 
 
 @pytest.mark.parametrize(

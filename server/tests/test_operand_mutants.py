@@ -797,6 +797,41 @@ def test_each_member_of_a_set_and_of_an_in_tuple_is_taken_away(tmp_path):
         compile(mutated, "t.py", "exec")
 
 
+def test_an_ordering_against_a_whole_number_is_moved_each_way(tmp_path):
+    """#580's `run.returncode > 1` survived review's `> 5`: its test exited
+    128, so only a test at 1 and one at 2 hold the bound (#580 retro). A
+    chain's each ordering, a literal in parentheses, and one past a line
+    break count; `==`, a float, a bool, a name, a literal on the left and
+    an unchanged line list none."""
+    text = (
+        "def f(run, n, x):\n"
+        "    if run.returncode > 1:\n"
+        "        return 0 <= n < 10\n"
+        "    return (n >= (2), x <=\n"
+        "            0x10)\n"
+        "SKIP = n == 1, n > 1.5, n > True, n > x, 0 < n\n"
+        "OLD = n > 1\n"
+    )
+    (tmp_path / "t.py").write_text(text)
+    diff = "+++ b/t.py\n@@ -0,0 +1,6 @@\n" + "".join(
+        f"+{x}\n" for x in text.splitlines()[:6]
+    )
+    found = [m for m in om.mutants(diff, tmp_path) if m.kind == "bound"]
+    assert [(m.line, m.old, m.new) for m in found] == [
+        (2, "> 1", ">= 1"),
+        (2, "> 1", "> 2"),
+        (3, "< 10", "<= 10"),
+        (3, "< 10", "< 9"),
+        (4, ">= (2", "> (2"),
+        (4, ">= (2", ">= (1"),
+        (5, "<=\n            0x10", "<\n            0x10"),
+        (5, "<=\n            0x10", "<=\n            17"),
+    ]
+    for m in found:
+        assert text[m.span[0] : m.span[1]] == m.old, m
+        compile(text[: m.span[0]] + m.new + text[m.span[1] :], "t.py", "exec")
+
+
 @pytest.mark.parametrize(
     "collection",
     ['("values_list", "values")', '("a", "b",)', '("a", "b", "c")', '["a", "b"]'],
