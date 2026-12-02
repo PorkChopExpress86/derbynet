@@ -63,9 +63,10 @@ targets, then:
 - before the commands, `tools/docstring_claims.py` on each changed test file
   and conftest (#347 retro),
   then with `--check` on the PR body draft over every one of them, since a
-  catch-all row fails (#341 retro), with `--base BASE`, so that it asks only
+  catch-all row fails (#341 retro); from git, as `plan/bin/pr-evidence N
+  --check`, which runs it with `--base origin/master`, so that it asks only
   for the claims of the tests the diff adds or changes and of those that
-  read a helper it adds or changes (D123; not under `--stdin`), and
+  read a helper it adds or changes (D123, D151; #574 retro), and
   `tools/operand_mutants.py` when a changed hand-written source file can
   hold a condition (not a migration or vendored code), plan/'s Python
   tools and tests among them, with `tools/mutate.py --listed`, which runs
@@ -2782,8 +2783,13 @@ def report(plan, tree):
             # #341 checked two of its four changed test files, and a
             # catch-all row for the rest failed review (#341 retro); --base
             # asks only for the claims the diff adds or changes (D123).
-            say(f'  {DEV} uv run python tools/docstring_claims.py --check <the PR body draft>{base} '
-                + ' '.join(claimed))
+            # From git, pr-evidence --check runs that check (D151, #574 retro).
+            if plan.from_git:
+                say('  ../plan/bin/pr-evidence N --check <the PR body draft>, '
+                    'which runs the claims check (D151)')
+            else:
+                say(f'  {DEV} uv run python tools/docstring_claims.py --check <the PR body draft> '
+                    + ' '.join(claimed))
         if plan.changed_source:
             say(f'  {DEV} uv run python tools/operand_mutants.py{base}')
             # #336 picked its mutants by hand, mostly one way, and 21 of 98
