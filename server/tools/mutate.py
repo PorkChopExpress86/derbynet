@@ -979,6 +979,19 @@ def main(argv: list[str] | None = None) -> int:
         _guard_folder = None
 
 
+def paired(arg: str) -> bool:
+    """Whether each `]` of `arg` closes an earlier `[` and every `[` closes."""
+    depth = 0
+    for char in arg:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1014,7 +1027,7 @@ def _main(argv: list[str] | None) -> int:
     # #578's `$(cat nodeids.txt)` split `test[--keep DIR]` at its space, and
     # each of 11 listed mutants read ERROR on pytest's `file or directory not
     # found: DIR]` (#578 retro).
-    split = [arg for arg in args.pytest_args if arg.count("[") != arg.count("]")]
+    split = [arg for arg in args.pytest_args if not paired(arg)]
     if split:
         print(
             "mutate.py: refused: a node id split at a space: "

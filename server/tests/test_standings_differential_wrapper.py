@@ -140,7 +140,7 @@ def test_a_missing_image_stops_with_2_before_php_and_names_how_to_build_one(run)
 
     assert result.returncode == 2
     assert "no image 'no-such-image'" in result.stderr
-    assert "testing/docker/run-suite.sh harness assets server" in result.stderr
+    assert "P ../testing/docker/run-suite.sh harness assets server" in result.stderr
     assert [c.split()[0] for c in calls] == ["dev.sh"]
 
 

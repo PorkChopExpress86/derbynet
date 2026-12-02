@@ -17,6 +17,7 @@ from tools.mutate import (
     failed_in_helper,
     killed_by,
     main,
+    paired,
     refusal,
     stopped_on_error,
 )
@@ -497,6 +498,24 @@ def test_xdist_is_refused(project, workers):
 
 
 SPLIT_ID = ["test_mod.py::test_the_bound[--keep", "DIR]"]
+
+
+@pytest.mark.parametrize(
+    "arg", ["test_mod.py::test_the_bound]a[", "test_mod.py::test_the_bound[a]]["]
+)
+def test_brackets_out_of_order_are_refused(project, arg):
+    """Equal counts of `[` and `]` don't pair them."""
+    run = mutate(project, "a < b", "a <= b", arg)
+    assert run.returncode == 2
+    assert repr(arg) in run.stderr
+    assert run.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "arg", ["t.py::test", "t.py::test[a-b]", "t.py::test[a[0]]", "-k", "not slow"]
+)
+def test_a_whole_node_id_or_option_pairs(arg):
+    assert paired(arg)
 
 
 def test_a_node_id_split_at_a_space_is_refused(project):

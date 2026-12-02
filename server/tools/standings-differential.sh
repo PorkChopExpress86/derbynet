@@ -77,9 +77,9 @@ while IFS=$'\t' read -r kind a b; do
       IMAGE="$a"
       # #578's host had no derbynet-local, and nothing said how to build one.
       if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        echo "standings-differential.sh: no image '$IMAGE' on this host; build one from a regular clone with" \
-          "'DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh harness assets server'," \
-          "then 'DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh clean', and pass P-server" >&2
+        echo "standings-differential.sh: no image '$IMAGE' on this host; build one from server/ in a regular clone with" \
+          "'DERBYNET_TEST_PREFIX=P ../testing/docker/run-suite.sh harness assets server'," \
+          "then 'DERBYNET_TEST_PREFIX=P ../testing/docker/run-suite.sh clean', and pass P-server" >&2
         exit 2
       fi ;;
     jobs)
