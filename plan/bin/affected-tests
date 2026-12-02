@@ -1192,10 +1192,8 @@ def match_shared_ui(path):
 
 
 def css_check(plan):
-    """The CSS build check, after the fetch server.yml runs before it: a
-    prefix's new dev cache volume holds no Tailwind CLI, and #553's check
-    failed on it twice (#553 retro). The fetch skips a binary it has."""
-    plan.command(f'{DEV} python3 -I ui/css_build.py fetch')
+    """The CSS build check, with no fetch first: the dev image ships the
+    pinned Tailwind CLI outside the cache volume (D149, #572)."""
     plan.command(f'{DEV} python3 -I ui/css_build.py check')
 
 
