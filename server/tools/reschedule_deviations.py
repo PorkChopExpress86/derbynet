@@ -1,7 +1,7 @@
 """Write the Q3, Q20, Q21 and Q25 deviation entries for the reschedule transcripts.
 
-    uv run python tools/reschedule_deviations.py            # write them
-    uv run python tools/reschedule_deviations.py --check    # fail if they differ
+    tools/dev.sh uv run python tools/reschedule_deviations.py          # write them
+    tools/dev.sh uv run python tools/reschedule_deviations.py --check  # fail if stale
 
 The engine replay in `racing/engine/tests/reschedule_replay.py` gives the
 chart Django replies with for every recorded `schedule.reschedule`. Each

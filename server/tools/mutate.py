@@ -56,19 +56,20 @@ The guard covers the Python tests' own calls, not a `kill` a script under
 test runs. To see each refusal of a test run without a mutant, run it with
 `--kill-guard-print`, which sends nothing and lists them:
 
-    PYTHONPATH=tools uv run python -m pytest -p kill_guard --kill-guard-print \\
-        tests/test_detach.py
+    tools/dev.sh -e PYTHONPATH=tools uv run python -m pytest -p kill_guard \\
+        --kill-guard-print tests/test_detach.py
 
 Run it from server/, in the worktree under test, for one mutant:
 
-    uv run python tools/mutate.py --file ui/views.py --old 'a < b' --new 'a <= b' \\
-        -- ui/tests/test_views.py::test_the_bound
+    tools/dev.sh --git-write uv run python tools/mutate.py --file ui/views.py \\
+        --old 'a < b' --new 'a <= b' -- ui/tests/test_views.py::test_the_bound
 
 or, with `--listed`, for every mutant `tools/operand_mutants.py` lists for
 the diff from the merge base with `--base` (origin/master by default),
 narrowed to each `--file` given, one after another against the same tests:
 
-    uv run python tools/mutate.py --listed --file ../plan/bin/affected-tests \\
+    tools/dev.sh --git-write uv run python tools/mutate.py --listed \\
+        --file ../plan/bin/affected-tests \\
         -- ../plan/tests/test_affected_tests.py::ChangedTests
 
 #336's mutants were picked by hand, mostly one way, and 21 of 98 survived

@@ -35,7 +35,8 @@ day's. From the repository root:
         -v derbynet-docs:/var/lib/derbynet -e TZ=America/Chicago \
         -e DERBYNET_ALLOWED_HOSTS=derbynet.local \
         derbynet-docs
-    (cd server && uv run python tools/race_day_screens.py http://derbynet.local)
+    (cd server && tools/dev.sh --network host \
+        uv run python tools/race_day_screens.py http://derbynet.local)
     docker rm -f derbynet-docs && docker volume rm derbynet-docs
 
 Any other server with no event works too, such as `runserver` at

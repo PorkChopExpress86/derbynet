@@ -2,9 +2,10 @@
 gate (#218), so that a new failure shows on the day it appears instead of
 behind the gate's expected red.
 
-    uv run python -m tools.parity_tracking --run-url URL --sha SHA \\
-        sqlite=failing-sqlite.json postgres=failing-postgres.json
-    uv run python -m tools.parity_tracking --dry-run [--issue-body FILE] ...
+    tools/dev.sh --gh uv run python -m tools.parity_tracking --run-url URL \\
+        --sha SHA sqlite=failing-sqlite.json postgres=failing-postgres.json
+    tools/dev.sh --gh uv run python -m tools.parity_tracking --dry-run \\
+        [--issue-body FILE] ...
 
 Each `<database>=<path>` is one gate job's `parity_gate.py --failing` file.
 A gate job that died before writing it counts as one failing entry, `(the

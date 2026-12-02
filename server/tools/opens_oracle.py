@@ -7,8 +7,9 @@ oracle, rebuilt and kept.
 
 Usage, from server/, in a clean worktree, on the load lock for a long run:
 
-    ORACLE_DIR=DIR PYTHONPATH=tools uv run pytest -p opens_oracle -n auto -m browser
-    python3 -I tools/opens_oracle.py DIR
+    tools/dev.sh -e ORACLE_DIR=DIR -e PYTHONPATH=tools \\
+        uv run pytest -p opens_oracle -n auto -m browser
+    tools/dev.sh python3 -I tools/opens_oracle.py DIR
 
 The plugin installs `sys.addaudithook` in each pytest process, and each
 process writes `DIR/<pid>.jsonl`. It records `open` of a tracked path under

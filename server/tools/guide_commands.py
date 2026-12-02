@@ -9,12 +9,12 @@ module), a `workflow` (a live step of that workflow's file holds the command
 as a line) or a `reason`. The line is no part of the key, so an edit above a
 command moves nothing; only the error names it.
 
-    python -m tools.guide_commands            the check: exit 1 and name each
-                                              command with no entry, each entry
-                                              with no command
-    python -m tools.guide_commands stage NAME the commands registered to
-                                              stage NAME, in guide order, as
-                                              NUL-separated `guide:line`, text
+    tools/dev.sh uv run python -m tools.guide_commands
+    tools/dev.sh uv run python -m tools.guide_commands stage NAME
+
+The first is the check: it exits 1 and names each command with no entry and
+each entry with no command. The second prints the commands registered to
+stage NAME, in guide order, as NUL-separated `guide:line`, text.
 
 Fences are the ones the docs build finds (`ui.docs.build.fenced_blocks`), so
 this check keeps no copy of that rule. A command is one non-blank line that is

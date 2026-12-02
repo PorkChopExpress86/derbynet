@@ -1,6 +1,7 @@
 """Race-day load on a DerbyNet server (#37).
 
-    uv run python -m tools.load_test --url http://127.0.0.1:8000 --setup --duration 300
+    tools/dev.sh --network host uv run python -m tools.load_test \\
+        --url http://127.0.0.1:8000 --setup --duration 300
 
 It plays a race day's clients, 10 kiosks, one timer, the coordinator page,
 the replay station and the kiosk dashboard, each at its real rate with its
