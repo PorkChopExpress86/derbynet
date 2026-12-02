@@ -1531,10 +1531,12 @@ class GitDiff(unittest.TestCase):
                           before_hand_off(out))
             self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --base HEAD~1 -- ',
                           before_hand_off(out))
-            # D123: from git, --check asks only for the claims the diff adds
-            # or changes (#374); --stdin keeps every claim (BeforeTheHandOff).
-            self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py --check '
-                          '<the PR body draft> --base HEAD~1 ', before_hand_off(out))
+            # D151: from git, pr-evidence --check runs the claims check with
+            # --base (D123), so no separate --check line is printed (#574
+            # retro); --stdin keeps it, over every claim (BeforeTheHandOff).
+            self.assertIn('  ../plan/bin/pr-evidence N --check <the PR body draft>, '
+                          'which runs the claims check (D151)\n', before_hand_off(out))
+            self.assertNotIn('docstring_claims.py --check', out)
             editing.write_text('Award.objects.all()\n\n\nNAME = Award.objects.get()\n')
             out = affected()
             self.assertIn('Postgres: needed', out)
