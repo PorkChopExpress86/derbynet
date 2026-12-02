@@ -4,7 +4,9 @@ wrapper runs in a stand-in checkout whose `tools/dev.sh` runs the module
 with this Python, and whose `docker` answers each chunk with the engine's
 own answers in harness.php's shape (`as_php` of
 racing/engine/tests/test_differential_controls.py), so every comparison
-agrees unless the stand-in is told to fail."""
+agrees unless the stand-in is told to fail (`STUB_FAIL`) or to answer only
+the first `STUB_ANSWERS` events of the chunk `STUB_SHORT`, or of every chunk
+when `STUB_SHORT` is unset."""
 
 import os
 import shutil
@@ -43,8 +45,12 @@ if chunk == os.environ.get("STUB_FAIL"):
     sys.exit(1)
 from racing.engine.tests.test_differential_controls import as_php
 answers = Path(work) / f"{chunk}.out.jsonl"
-with open(Path(work) / f"{chunk}.in.jsonl") as f, open(answers, "w") as out:
-    for line in f:
+with open(Path(work) / f"{chunk}.in.jsonl") as f:
+    lines = f.readlines()
+if chunk == os.environ.get("STUB_SHORT", chunk) and "STUB_ANSWERS" in os.environ:
+    lines = lines[: int(os.environ["STUB_ANSWERS"])]
+with open(answers, "w") as out:
+    for line in lines:
         out.write(json.dumps(as_php(json.loads(line))) + "\\n")
 """
 
@@ -235,3 +241,39 @@ def test_an_abbreviated_option_stops_with_2_before_php(run, tmp_path_factory):
     assert result.returncode == 2
     assert "unrecognized arguments: --kee" in result.stderr
     assert not any(c.startswith("docker") for c in calls)
+
+
+def test_php_that_answers_no_events_fails_and_names_each_chunk(run):
+    """#578: an empty answer file in every chunk compared nothing."""
+    result, _, _ = run("an-image", *SMALL, STUB_ANSWERS="0")
+
+    assert result.returncode == 1, result.stdout
+    assert result.stderr.splitlines()[-4:] == [
+        f"standings-differential: PHP answered 0 of the 2 events in random-{i}"
+        for i in range(4)
+    ]
+    assert "events;" not in result.stdout
+
+
+def test_php_that_answers_part_of_a_chunk_fails_and_names_that_chunk(run):
+    result, _, _ = run("an-image", *SMALL, STUB_SHORT="random-2", STUB_ANSWERS="1")
+
+    assert result.returncode == 1, result.stdout
+    assert result.stderr.splitlines()[-1:] == [
+        "standings-differential: PHP answered 1 of the 2 events in random-2"
+    ]
+    assert "random-0" not in result.stderr and "random-3" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "form", [("--keep", ""), ("--keep=",)], ids=["--keep ''", "--keep="]
+)
+def test_an_empty_keep_stops_with_2_and_writes_nothing(run, tmp_path, form):
+    """#578: `--keep ""` named the working directory, server/, and left the
+    events and php.tsv there."""
+    result, calls, _ = run("an-image", *SMALL, *form)
+
+    assert result.returncode == 2
+    assert "--keep takes a folder, not ''" in result.stderr
+    assert calls == []
+    assert sorted(p.name for p in (tmp_path / "server").iterdir()) == ["tools"]

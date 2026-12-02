@@ -11,30 +11,39 @@
 # to a folder under server/var/, removed at the end, or to --keep's folder,
 # which stays: it is made here, and one outside the checkout is mounted at
 # its resolved path in the dev image (`tools/dev.sh -v`).  It exits 1 when
-# the comparison does, or when a PHP container fails.
+# the comparison does, or when a PHP container fails, and 2 before PHP
+# runs on an empty --keep or a --jobs that is no whole number.
 
 set -e -o pipefail
 
 SERVER_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
-HARNESS="$SERVER_DIR/tools/standings_differential"
-cd "$SERVER_DIR"
-mkdir -p var
-WORK="$(mktemp -d "$SERVER_DIR/var/standings-differential.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
 
 # --keep's folder, `--keep DIR` or `--keep=DIR`.  Of the host, the dev image
 # has only the checkout, which dev.sh mounts at its resolved path, and what
 # -v mounts, so the module gets the folder with its symlinks resolved, as a
 # last --keep, the one argparse takes, and one outside the checkout is
 # mounted at that same path.
-MOUNT=() KEEP=() keep= prev=
+MOUNT=() KEEP=() keep= given= prev=
 for arg in "$@"; do
   case "$prev,$arg" in
-    --keep,*) keep="$arg" ;;
-    *,--keep=*) keep="${arg#--keep=}" ;;
+    --keep,*) keep="$arg" given=1 ;;
+    *,--keep=*) keep="${arg#--keep=}" given=1 ;;
   esac
   prev="$arg"
 done
+# An empty one would name server/ itself, where the run would leave its
+# events and php.tsv (#578).
+if [ -n "$given" ] && [ -z "$keep" ]; then
+  echo "standings-differential.sh: --keep takes a folder, not ''" >&2
+  exit 2
+fi
+
+HARNESS="$SERVER_DIR/tools/standings_differential"
+cd "$SERVER_DIR"
+mkdir -p var
+WORK="$(mktemp -d "$SERVER_DIR/var/standings-differential.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
 if [ -n "$keep" ]; then
   mkdir -p "$keep"
   real="$(cd -P "$keep" && pwd)"
