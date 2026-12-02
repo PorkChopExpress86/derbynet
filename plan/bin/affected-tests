@@ -1193,10 +1193,8 @@ def match_shared_ui(path):
 
 
 def css_check(plan):
-    """The CSS build check, after the fetch server.yml runs before it: a
-    prefix's new dev cache volume holds no Tailwind CLI, and #553's check
-    failed on it twice (#553 retro). The fetch skips a binary it has."""
-    plan.command(f'{DEV} python3 -I ui/css_build.py fetch')
+    """The CSS build check, with no fetch first: the dev image ships the
+    pinned Tailwind CLI outside the cache volume (D149, #572)."""
     plan.command(f'{DEV} python3 -I ui/css_build.py check')
 
 
@@ -1373,7 +1371,9 @@ def cover_docker(plan, tree, path):
 
 
 def match_dev_image(path):
-    return path.startswith(f'{SERVER}/docker/dev/') or path == f'{SERVER}/tools/dev.sh'
+    # dev.sh hashes css_build.py into the tag, and the build runs its fetch (D149).
+    return path.startswith(f'{SERVER}/docker/dev/') or path in (
+        f'{SERVER}/tools/dev.sh', f'{SERVER}/ui/css_build.py')
 
 
 def cover_dev_image(plan, tree, path):

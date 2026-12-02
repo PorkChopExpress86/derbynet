@@ -10,12 +10,13 @@
 #   cd server && tools/dev.sh --pg uv run pytest -n auto
 #
 # It builds the image when its tag is missing.  The tag is a hash of the
-# Dockerfile, the entrypoint and the playwright version server/uv.lock pins,
+# Dockerfile, the entrypoint, server/ui/css_build.py, whose pinned Tailwind
+# CLI the build ships (D149), and the playwright version server/uv.lock pins,
 # which the build installs the browsers of, so a lock that moves playwright
-# builds a new image.  COMMAND runs as the host's uid and gid in the current
-# folder, which must be inside this checkout: the checkout is mounted at its
-# host path, and so is a worktree's main .git, which its `.git` file names
-# by absolute path.  That .git is read-only unless --git-write is given, for
+# or a new Tailwind pin builds a new image.  COMMAND runs as the host's uid
+# and gid in the current folder, which must be inside this checkout: the
+# checkout is mounted at its host path, and so is a worktree's main .git,
+# which its `.git` file names by absolute path.  That .git is read-only unless --git-write is given, for
 # a command that writes it, such as `git commit` or tools/mutate.py, whose
 # lock lives there.  The venv (UV_PROJECT_ENVIRONMENT) and the cache folder
 # (XDG_CACHE_HOME, uv's cache in it) are the volumes PREFIX-dev-venv and
@@ -192,12 +193,14 @@ trap 'SIGNALLED=1; exit 129' HUP
 PLAYWRIGHT="$(awk '/^name = "playwright"$/ {f = 1; next}
   f && /^version = / {gsub(/"/, "", $3); print $3; exit}' "$ROOT/server/uv.lock")"
 [ -n "$PLAYWRIGHT" ] || die "server/uv.lock pins no playwright version"
-TAG="$({ cat "$CONTEXT/Dockerfile" "$CONTEXT/entrypoint.sh"; echo "$PLAYWRIGHT"; } |
-  git hash-object --stdin | cut -c1-12)"
+UI="$ROOT/server/ui"
+TAG="$({ cat "$CONTEXT/Dockerfile" "$CONTEXT/entrypoint.sh" "$UI/css_build.py"
+  echo "$PLAYWRIGHT"; } | git hash-object --stdin | cut -c1-12)"
 IMAGE="$PREFIX-dev:$TAG"
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "dev.sh: building $IMAGE (playwright $PLAYWRIGHT)" >&2
-  docker build --build-arg "PLAYWRIGHT_VERSION=$PLAYWRIGHT" -t "$IMAGE" "$CONTEXT" >&2 ||
+  docker build --build-arg "PLAYWRIGHT_VERSION=$PLAYWRIGHT" --build-context "ui=$UI" \
+    -t "$IMAGE" "$CONTEXT" >&2 ||
     die "the build of $IMAGE failed"
 fi
 

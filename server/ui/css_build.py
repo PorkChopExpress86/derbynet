@@ -1,8 +1,9 @@
 """Builds `ui/static/ui/app.css` with the Tailwind standalone CLI (#40).
 
 The CLI is one pinned binary, checked against its release checksum. No Node,
-no npm, and no network at build time: `fetch` downloads the binary once into
-the user's cache, and `build` then runs offline. Nothing runs at request time,
+no npm, and no network at build time: the dev image ships the binary in
+`SHIPPED` (D149, #572), elsewhere `fetch` downloads it once into the user's
+cache, and `build` then runs offline. Nothing runs at request time,
 because the built file is committed and served as a static file.
 
 This module needs only the standard library, so a bare Python with no Django
@@ -39,6 +40,9 @@ RELEASE_URL = (
 UI_DIR = Path(__file__).resolve().parent
 INPUT = UI_DIR / "tailwind" / "app.css"
 OUTPUT = UI_DIR / "static" / "ui" / "app.css"
+# Where server/docker/dev/Dockerfile puts the binary, outside the cache volume
+# that server/tools/dev.sh mounts, so a fresh cache needs no fetch (D149).
+SHIPPED = Path("/opt/tailwind")
 
 
 OUT_OF_DATE = "{} is out of date. Run `manage.py build_css` and commit it."
@@ -66,11 +70,15 @@ def _platform() -> str:
 
 def binary_path(platform_name: str | None = None) -> Path:
     """`DERBYNET_TAILWIND` names a binary already on disk. Otherwise the
-    binary lives in the user's cache, named by version and platform."""
+    binary, named by version and platform, is the one in `SHIPPED` when
+    there is one, else the one in the user's cache."""
     if override := os.environ.get("DERBYNET_TAILWIND"):
         return Path(override)
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     name = f"tailwindcss-{TAILWIND_VERSION}-{platform_name or _platform()}"
+    shipped = SHIPPED / name
+    if shipped.exists():
+        return shipped
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return cache / "derbynet" / name
 
 
@@ -93,8 +101,8 @@ def verify(path: Path, platform_name: str) -> None:
 
 
 def fetch() -> Path:
-    """Download the pinned binary unless it is already in the cache, and
-    check its checksum either way."""
+    """Download the pinned binary into the cache unless it is shipped or
+    cached already, and check its checksum either way."""
     platform_name = _platform()
     path = binary_path(platform_name)
     if not path.exists():
@@ -116,8 +124,8 @@ def fetch() -> Path:
 
 
 def build(output: Path | None = None) -> Path:
-    """Write the minified CSS, to `OUTPUT` by default, with the cached binary.
-    Never downloads."""
+    """Write the minified CSS, to `OUTPUT` by default, with the shipped or
+    cached binary. Never downloads."""
     output = output or OUTPUT
     platform_name = _platform()
     path = binary_path(platform_name)
