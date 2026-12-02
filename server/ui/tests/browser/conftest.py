@@ -756,8 +756,15 @@ def close_tab(page, tab):
     replies to the requests sent before (#409:
     `test_closing_the_camera_tab_waits_for_a_post_sent_as_its_timers_stop`,
     `test_close_tab_stops_a_loop_the_block_would_fail`,
-    `test_close_tab_closes_a_tab_that_keeps_sending`)."""
+    `test_close_tab_closes_a_tab_that_keeps_sending`).
+
+    Before the block, the settle's barrier (`_barrier`) waits until
+    Playwright has reported the requests the tab sent as its timers
+    stopped: without it, a fetch whose `request` event reached Python
+    after the wait's first read left the tab closed with it out (#577:
+    `test_close_tab_waits_for_a_request_whose_event_comes_after_its_first_read`)."""
     stop_timers(tab)
+    _barrier(tab)
     block_sending(tab)
     waited = 0
     while waited < InFlight.TIMEOUT_MS and page.in_flight.of(tab):
@@ -849,7 +856,18 @@ def _barrier(page):
         timeout=BARRIER_TIMEOUT_MS,
     ):
         page.barrier_sent = True
-        page.evaluate(STOP_SENDING, SETTLE_BARRIER)
+        # A commit during the send, such as a tab's reply that reloads as
+        # `close_tab` stops it, ends the send with `CONTEXT_GONE`: the
+        # barrier then goes again from the document that committed, as in
+        # WebKit (`test_close_tab_closes_a_tab_whose_reply_navigates`, #577).
+        give_up = time.monotonic() + BARRIER_TIMEOUT_MS / 1000
+        while True:
+            try:
+                page.evaluate(STOP_SENDING, SETTLE_BARRIER)
+                break
+            except PlaywrightError as error:
+                if CONTEXT_GONE not in error.message or time.monotonic() > give_up:
+                    raise
 
 
 def _webkit_barrier(page):

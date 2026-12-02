@@ -620,6 +620,65 @@ def test_close_tab_waits_for_a_request_sent_as_it_stops(page, event, monkeypatch
     page.in_flight.closed_with.clear()
 
 
+def test_close_tab_waits_for_a_request_whose_event_comes_after_its_first_read(
+    page, event, monkeypatch
+):
+    """The order CI's early return needed (#577): the held fetch's `request`
+    event reaches `InFlight` only after `close_tab`'s first read of the
+    tab's requests, or with the barrier's end if that comes first, since
+    the barrier's end follows it (`test_the_barrier_follows_a_fetch_sent_before_it`).
+    With no barrier, `close_tab` read nothing out and closed the tab at once."""
+    in_flight = page.in_flight
+    late = []
+
+    def sent(request):
+        if request.url.endswith("/held-request"):
+            late.append(request)
+        else:
+            in_flight.sent(request)
+
+    def deliver():
+        while late:
+            in_flight.sent(late.pop())
+
+    def barrier_ended(request):
+        if request.url.endswith(conftest.SETTLE_BARRIER):
+            deliver()
+
+    read = in_flight.of
+
+    def first_read(tab):
+        requests = read(tab)
+        deliver()
+        return requests
+
+    page.context.remove_listener("request", in_flight.sent)
+    page.context.on("request", sent)
+    page.context.on("requestfinished", barrier_ended)
+    page.context.on("requestfailed", barrier_ended)
+    monkeypatch.setattr(in_flight, "of", first_read)
+    page.goto("/login/")
+    tab = page.context.new_page()
+    tab.route("**/held-request", lambda route: None)
+    tab.goto("/login/")
+    tab.evaluate(
+        """() => {
+          const clear = window.clearTimeout;
+          window.clearTimeout = (id) => {
+            window.clearTimeout = clear;
+            fetch('/held-request');
+            clear(id);
+          };
+        }"""
+    )
+    monkeypatch.setattr(InFlight, "TIMEOUT_MS", 300)
+    started = time.monotonic()
+    close_tab(page, tab)
+    assert time.monotonic() - started >= InFlight.TIMEOUT_MS / 1000
+    assert in_flight.closed_with == [f"GET {page.url.rsplit('/', 2)[0]}/held-request"]
+    in_flight.closed_with.clear()
+
+
 @pytest.mark.chromium_only(
     reason="a CDP session: the test checks Chromium's URL block ends with it"
 )
@@ -1686,6 +1745,73 @@ def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
     assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
     passes = SHORT_BARRIER_MS // 20
     assert passes * SEND_MS / 1000 > BARRIER_SLACK_S
+
+
+CHROMIUM_BARRIER = "the Chromium barrier: `_barrier` hands WebKit to `_webkit_barrier`"
+
+
+@pytest.mark.chromium_only(reason=CHROMIUM_BARRIER)
+def test_the_chromium_barrier_goes_again_after_a_commit_ends_its_send(
+    page, event, monkeypatch
+):
+    """A tab whose reply reloads it as `close_tab` sends the barrier ends
+    the send with `CONTEXT_GONE`, which failed
+    `test_close_tab_closes_a_tab_whose_reply_navigates` in some runs once
+    `close_tab` sent the barrier (#577). The barrier now goes again from
+    the document that committed, and ends, as in WebKit."""
+    page.goto("/login/")
+    commits = []
+    page.on("framenavigated", lambda frame: commits.append(frame))
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_ONCE)
+        conftest._barrier(page)
+    assert commits == [page.main_frame]
+
+
+@pytest.mark.chromium_only(reason=CHROMIUM_BARRIER)
+def test_the_chromium_barrier_raises_any_other_error_of_its_send(
+    page, event, monkeypatch
+):
+    """Only a commit's error sends the barrier again: any other ends the
+    first send."""
+    page.goto("/login/")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            conftest,
+            "STOP_SENDING",
+            """() => {
+              window.sends = (window.sends || 0) + 1;
+              throw new Error('no commit');
+            }""",
+        )
+        with pytest.raises(Error, match="no commit"):
+            conftest._barrier(page)
+    # one read: the barrier has returned, so nothing sends again.
+    assert page.evaluate("() => window.sends") == 1
+
+
+@pytest.mark.chromium_only(reason=CHROMIUM_BARRIER)
+def test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
+    page, event, monkeypatch
+):
+    """A page that commits during every send never sends the barrier. The
+    barrier gives up with the commit's error no sooner than
+    SHORT_BARRIER_MS, and less than BARRIER_SLACK_S after it: one more send,
+    SEND_MS and a reload, is all it may take past the wait."""
+    bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
+    page.route(
+        "**/bare-page",
+        lambda route: route.fulfill(content_type="text/html", body=bare),
+    )
+    page.goto("/bare-page")
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "BARRIER_TIMEOUT_MS", SHORT_BARRIER_MS)
+        patch.setattr(conftest, "STOP_SENDING", RELOADS_EVERY_TIME)
+        start = time.monotonic()
+        with pytest.raises(Error, match=conftest.CONTEXT_GONE):
+            conftest._barrier(page)
+        took = time.monotonic() - start
+    assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
 
 
 # ----- WebKit's failure texts (#553) -----------------------------------------
