@@ -41,7 +41,7 @@ Leave the `Co-Authored-By` line out of a brief: each agent's own session instruc
 
 While a subagent runs, read its notifications: when they show the same background wait for over an hour with no new tool uses, list its processes with `ps -eo pid,etime,args` instead of waiting on. #247's implementer waited about 10 h on a probe that had hung, and the lead looked only when the owner asked, after about 6 h. When a subagent resends a report unchanged, TaskStop it without messaging it.
 
-Hand the implementer's PR body draft path to both reviewers in Code review, since the draft PR's body is a placeholder until step 3: #307's Standards reviewer ran `docstring_claims.py --check` on the placeholder and sent back what the draft already held.
+Hand the implementer's PR body draft path to both reviewers in Code review, since the draft PR's body is a placeholder until step 3: #307's Standards reviewer ran the claims check on the placeholder and sent back what the draft already held; a reviewer runs `plan/bin/pr-evidence N --check <draft>` from the worktree, which runs it (D151).
 
 ## 2. Code review
 
