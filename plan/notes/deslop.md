@@ -121,12 +121,13 @@ No file outside `tests/` folders and conftests reads these, at `8d4a4015`. D148 
 1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`.
 2. Check each dead name again with the `git grep` above, and read `legacy_api/registry.py`, the URL confs and the templates for it.
 3. Make only these changes: delete dead names, inline a one-use alias or a one-caller wrapper, merge a duplicate block, split a long function. Leave every comment that is not wrong, every test, conftest, migration, golden fixture, parity expectation and deviation, and `server/tools/` (D148). A merge keeps `legacy_api/tests/test_registry.py` (thin handlers) and `ui/tests/test_rules_in_services.py` (rules in services) true.
-4. Run what `plan/bin/affected-tests` prints for the head, the mutant lines first: a change that adds a condition needs its mutants killed by the tests that exist.
-5. Rerun the commands on the head, and fill the PR's table. The PR commits the regenerated `deslop-ranking.tsv` and the note's top rows, so the list on master names the head it was taken at.
+4. Commit the code change, and push nothing yet. Rerun the commands at that commit and fill the PR's table. Commit the regenerated `deslop-ranking.tsv` and the note's top rows, whose heading names the code commit, so the list on master names the head it was taken at.
+5. Push both commits in one push, the PR's first (D85's draft opens there): its hook's `tools/source-checks.sh` run at the tip is the hand-off's (D112, D129). A push of the code commit alone runs the hook twice, about 15 min each, the second on a commit that changes only `plan/notes/`: PR 583 did (#556 retro). Then run what `plan/bin/affected-tests` prints for the head, the mutant lines first, while CI runs: a change that adds a condition needs its mutants killed by the tests that exist.
 
 The PR shows:
 
 - a table of the module's line count, statements, unreached statements, vulture findings, dead names, duplicate blocks, long functions and one-caller wrappers, before and after;
 - `git diff --stat origin/master...HEAD`, which touches no `tests/` folder, conftest, migration, `server/tests/golden/` or `server/tools/`;
 - `grep -rnw NAME server/ website/ testing/` for each removed name, empty;
-- the full SQLite, Postgres and browser runs' summary lines, and CI's run link.
+- the full SQLite, Postgres and browser runs' summary lines, at the code commit, and CI's run link;
+- a list item for each line `plan/bin/pr-evidence 556` prints, which `--check` reads.
