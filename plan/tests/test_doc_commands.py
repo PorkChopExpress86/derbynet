@@ -54,14 +54,12 @@ def substitutions(text):
     """The commands of each `$(...)` and backtick span in text, which the
     shell runs before the command that holds them."""
     found = re.findall(r'`([^`]*)`', text)
-    start = text.find('$(')
-    while start != -1:
-        depth, i = 1, start + 2
+    for m in re.finditer(r'\$\(', text):
+        depth, i = 1, m.end()
         while i < len(text) and depth:
             depth += {'(': 1, ')': -1}.get(text[i], 0)
             i += 1
-        found.append(text[start + 2:i - 1 if depth == 0 else i])
-        start = text.find('$(', i)
+        found.append(text[m.end():i - 1 if depth == 0 else i])
     return found
 
 
@@ -194,6 +192,11 @@ class DocCommands(unittest.TestCase):
     def test_no_text_says_the_host_s_python_runs_a_file(self):
         self.assertEqual(host_phrases(), [], 'say what runs it now, as plan/bin/dev-python')
 
+    def test_a_git_grep_that_fails_is_no_clean_pass(self):
+        """Outside a checkout git grep fails, and the scan raises."""
+        with self.assertRaises(RuntimeError):
+            host_phrases(Path('/'))
+
     def test_each_exception_still_names_a_command(self):
         found = host_commands()
         for file, start in HOST_COMMANDS:
@@ -249,6 +252,7 @@ class DocCommands(unittest.TestCase):
         self.assertTrue(needs_host('docker run -e N="$(python3 -c 1 | tr a b)" img\n'))
         self.assertTrue(command_needs_host('docker run -u "$(python3 -c 1)" img', set()))
         self.assertTrue(command_needs_host('docker run -u `python3 -c 1` img', set()))
+        self.assertTrue(command_needs_host('docker run -e V=$(python3) img', set()))
         self.assertFalse(command_needs_host('docker run -u "$(id -u)" img python3 -c 1', set()))
         self.assertFalse(command_needs_host('docker exec srv sh -c "cd /a && python3 x"', set()))
 
