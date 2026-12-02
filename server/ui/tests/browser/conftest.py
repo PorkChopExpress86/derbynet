@@ -836,7 +836,14 @@ def _barrier(page):
     So its end follows
     the earlier fetch's start (the same test). STOP_SENDING sends it, and
     then stops the main frame's fetch and XMLHttpRequest in the same task.
-    WebKit has no CDP session, so there a route answers it too (#553)."""
+    WebKit has no CDP session, so there a route answers it too (#553).
+    A commit during the send ends it with `CONTEXT_GONE`, and the barrier
+    then goes again from the document that committed, as in WebKit
+    (`test_the_chromium_barrier_goes_again_after_a_commit_ends_its_send`,
+    #577); any other error is raised
+    (`test_the_chromium_barrier_raises_any_other_error_of_its_send`), and so
+    is the commit's once BARRIER_TIMEOUT_MS has passed
+    (`test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit`)."""
     if not page.url.startswith("http"):
         return
     if not _chromium(page):
@@ -858,8 +865,8 @@ def _barrier(page):
         page.barrier_sent = True
         # A commit during the send, such as a tab's reply that reloads as
         # `close_tab` stops it, ends the send with `CONTEXT_GONE`: the
-        # barrier then goes again from the document that committed, as in
-        # WebKit (`test_close_tab_closes_a_tab_whose_reply_navigates`, #577).
+        # barrier then goes again from the document that committed
+        # (`test_the_chromium_barrier_goes_again_after_a_commit_ends_its_send`).
         give_up = time.monotonic() + BARRIER_TIMEOUT_MS / 1000
         while True:
             try:

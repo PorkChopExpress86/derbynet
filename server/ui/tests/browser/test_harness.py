@@ -1754,11 +1754,12 @@ CHROMIUM_BARRIER = "the Chromium barrier: `_barrier` hands WebKit to `_webkit_ba
 def test_the_chromium_barrier_goes_again_after_a_commit_ends_its_send(
     page, event, monkeypatch
 ):
-    """A tab whose reply reloads it as `close_tab` sends the barrier ends
-    the send with `CONTEXT_GONE`, which failed
-    `test_close_tab_closes_a_tab_whose_reply_navigates` in some runs once
-    `close_tab` sent the barrier (#577). The barrier now goes again from
-    the document that committed, and ends, as in WebKit."""
+    """A document that commits during the barrier's send ends the evaluate
+    with `CONTEXT_GONE`. Once `close_tab` sent the barrier (#577), a tab
+    whose reply reloads it as its timers stop did so, and
+    `test_close_tab_closes_a_tab_whose_reply_navigates` failed in some
+    runs. Here the first send always reloads. The barrier now goes again
+    from the document that committed, and ends, as in WebKit."""
     page.goto("/login/")
     commits = []
     page.on("framenavigated", lambda frame: commits.append(frame))
@@ -1786,7 +1787,8 @@ def test_the_chromium_barrier_raises_any_other_error_of_its_send(
         )
         with pytest.raises(Error, match="no commit"):
             conftest._barrier(page)
-    # one read: the barrier has returned, so nothing sends again.
+    # one read: `_barrier` has returned, so the page sends no more;
+    # `window.sends` counts the sends, which must be the first alone.
     assert page.evaluate("() => window.sends") == 1
 
 
@@ -1796,8 +1798,10 @@ def test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
 ):
     """A page that commits during every send never sends the barrier. The
     barrier gives up with the commit's error no sooner than
-    SHORT_BARRIER_MS, and less than BARRIER_SLACK_S after it: one more send,
-    SEND_MS and a reload, is all it may take past the wait."""
+    SHORT_BARRIER_MS, and at most a pass after it, a pass being a send:
+    SEND_MS, then the reload. So BARRIER_SLACK_S less that pass is the
+    slack, and BARRIER_SLACK_S is twice FAKE_CLOCK_SETTLE_S, the settle's
+    other bound, as for the WebKit barrier."""
     bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
     page.route(
         "**/bare-page",
@@ -1812,6 +1816,7 @@ def test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
             conftest._barrier(page)
         took = time.monotonic() - start
     assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
+    assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
 
 
 # ----- WebKit's failure texts (#553) -----------------------------------------
