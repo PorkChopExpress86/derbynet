@@ -901,8 +901,7 @@ BUILTINS = set(
     " export local printf pwd read readonly return set shift source trap type"
     " umask unset wait".split()
 )
-# The words after these are a command; for, case, fi, done, esac and } are
-# followed by none.
+# The words after these are a command, but after for and case.
 KEYWORDS = set(
     "if then else elif fi do done while until case esac for ! { } time".split()
 )
@@ -989,21 +988,15 @@ def code_only(text: str, strings: list[str]) -> str:
             out.append(c)
             i += 1
             for delimiter, quoted in heredocs:
-                body = []
-                while i < len(text):
-                    end = text.find("\n", i)
-                    end = len(text) if end < 0 else end + 1
-                    line, i = text[i:end], end
-                    if line.strip() == delimiter:
-                        break
-                    body.append(line)
+                last = re.compile(rf"^[ \t]*{delimiter}[ \t]*$\n?", re.M).search(
+                    text, i
+                )
+                body, i = text[i : last.start()], last.end()
                 if quoted:
-                    out.append("\v" * len(body))
+                    out.append("\v" * body.count("\n"))
                 else:
                     # The host expands its `$(...)`, as in a double quote.
-                    inner = code_only(
-                        '"' + "".join(body).replace('"', '\\"') + '"', strings
-                    )
+                    inner = code_only('"' + body.replace('"', '\\"') + '"', strings)
                     out.append(": " + inner.replace("\n", "\v") + " ;")
                 out.append("\v")
             heredocs.clear()
@@ -1047,7 +1040,7 @@ def code_only(text: str, strings: list[str]) -> str:
             heredocs.append((heredoc.group(2), bool(heredoc.group(1))))
             out.append("<<" + QUOTED)
             i = heredoc.end()
-        elif text.startswith("[[", i) and state != "dbracket":
+        elif text.startswith("[[", i):
             stack.append("dbracket")
             depth.append(0)
             out.append("[[")
@@ -1116,43 +1109,36 @@ def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
         frame = frames[-1]
         here = 1 + code.count("\n", 0, start) + code.count("\v", 0, start)
         if kind == "redir":
-            target = not re.search(r"&[\d-]+$", value) and not value.startswith(
-                "<<" + QUOTED
-            )
+            target = not re.search(r"&[\d-]+$", value)
             continue
         if kind == "op":
             target = False
             if frame["mode"] == "pattern":
                 if value == ")":
-                    frame.update(mode="case", command=True)
+                    frame.update(mode=None, command=True)
                 continue
             if value in ("$(", "("):
                 array = value == "(" and frame["mode"] == "array"
                 frames.append({"command": not array, "mode": None})
             elif value == ")":
-                if len(frames) > 1:
-                    frames.pop()
-                    if frames[-1]["mode"] == "array":
-                        frames[-1].update(mode=None)
+                frames.pop()
+                if frames[-1]["mode"] == "array":
+                    frames[-1].update(mode=None)
             elif value == ";;":
                 frame.update(mode="pattern", command=False)
             else:
-                frame.update(
-                    command=True,
-                    mode="case" if frame["mode"] in ("case", "pattern") else None,
-                )
+                frame.update(command=True, mode=None)
             continue
         if target:
             target = False
             continue
         mode = frame["mode"]
-        if mode in ("case", "pattern") and value == "esac":
+        if mode == "pattern" and value == "esac":
             frame.update(mode=None, command=False)
             continue
-        if mode == "case" and value == "in":
+        if mode == "case":
+            # The word after `case`; its `in` and patterns follow.
             frame.update(mode="pattern")
-            continue
-        if mode in ("for", "pattern", "done"):
             continue
         if mode == "shell":
             if frame.get("option"):
@@ -1162,14 +1148,14 @@ def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
             elif frame.get("script", True):
                 where = resolved(value)
                 found.append(f"{here}: {frame['shell']} runs {where} on the host")
-                frame.update(mode="done")
+                frame.update(mode=None)
             else:
                 found.extend(inner(value, here))
-                frame.update(mode="done")
+                frame.update(mode=None)
             continue
         if mode == "eval":
             found.extend(inner(value, here))
-            frame.update(mode="done")
+            frame.update(mode=None)
             continue
         if mode == "find":
             if value in FIND_RUNS:
@@ -1192,22 +1178,21 @@ def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
                 found.append(f"{here}: {value}, through the command before it")
             continue
         nxt = tokens[index + 1][1] if index + 1 < len(tokens) else ""
-        if ASSIGN.fullmatch(value) and nxt == "(":
+        if ASSIGN.fullmatch(value):
             frame.update(mode="array")
             continue
         if not frame["command"]:
             continue
         if ASSIGN.match(value):
             continue
-        if value in functions and nxt == "(":
+        # `name (` defines a function: its `{` is a command's place.
+        if nxt == "(":
             continue
         if value in KEYWORDS:
             if value == "for":
-                frame.update(mode="for", command=False)
+                frame.update(command=False)
             elif value == "case":
                 frame.update(mode="case", command=False)
-            elif value in ("fi", "done", "esac", "}"):
-                frame.update(command=False)
             continue
         frame.update(command=False)
         word = resolved(value)
@@ -1311,6 +1296,10 @@ def test_a_tool_run_in_the_dev_image_or_a_container_and_prose_pass():
         'timeout 60 docker run --rm "$IMAGE" 2>&1\n'
         "printf '%s\\n' a | xargs -r docker rm -f >/dev/null\n"
         'suite "$2" "$1" reset-database.sh import-roster.sh >"$2/log" 2>&1\n'
+        "echo $(true) curl\n"
+        'timeout 60 "${compose[@]}" run --rm caddy\n'
+        "say curl\n"
+        "find . -exec grep -q x {} +\n"
         '"$ROOT"/server/tools/dev.sh --network host true\n'
     )
     assert host_tools(text) == []
@@ -1348,7 +1337,7 @@ def run_in_dev(tmp_path: Path, script: str) -> tuple[subprocess.CompletedProcess
         text=True,
         timeout=60,
     )
-    return done, log.read_text() if log.exists() else ""
+    return done, log.read_text()
 
 
 def test_in_dev_runs_the_command_through_dev_sh_on_the_host_network(tmp_path):
@@ -1561,6 +1550,7 @@ def test_code_only_keeps_the_code_and_marks_each_quote():
         "k $(h)\n"
         "F\n"
         '[[ a && (b) || c ]] `bq` "`dq`"\n'
+        "echo ]]\n"
     )
     q = QUOTED
     strings: list[str] = []
@@ -1572,6 +1562,7 @@ def test_code_only_keeps_the_code_and_marks_each_quote():
         f"cat <<<x; cat <<{q}; cat <<{q}\n"
         f"\v\v: {q}4\x02{q * 2}$(h){q}\v{q} ;\v"
         f"[[ a {q} {q}b{q} {q} c ]] $(bq) {q}5\x02$(dq){q}\n"
+        "echo ]]\n"
     )
     assert strings == [
         "one\ntwo",
@@ -1580,4 +1571,50 @@ def test_code_only_keeps_the_code_and_marks_each_quote():
         "r",
         "k $(h)\n",
         "`dq`",
+    ]
+
+
+def test_code_only_drops_a_comment_at_either_end():
+    assert code_only("#a\n# b", []) == "\n"
+
+
+def test_each_shape_the_command_frames_read_is_found():
+    """Where a command word stands: in `[[ ]]`, after a redirection, a case
+    pattern, an assignment, `$(...)`, an array, a function's `{`, find's
+    -execdir, -ok and -okdir, and in a `$(...)` after an empty assignment,
+    whose output bash runs."""
+    text = (
+        "[[ -n $(curl u) ]]\n"
+        ">out curl -s u\n"
+        "2>&1 curl u\n"
+        "<<'E' curl u\nbody\nE\n"
+        "case $x in a) curl u ;; esac\n"
+        "x=$(true) curl u\n"
+        "a=(x $(curl u))\n"
+        "case $(true) in a) curl u ;; esac\n"
+        "true\necho in\ncurl u\n"
+        "bash esac\n"
+        "g() { curl u; }\n"
+        "h(){ true; }\n"
+        "find . -execdir curl {} +\n"
+        "find . -ok curl {} \\;\n"
+        "find . -okdir curl {} \\;\n"
+        "b= $(curl u)\n"
+    )
+    assert host_tools(text) == [
+        "1: curl",
+        "2: curl",
+        "3: curl",
+        "4: curl",
+        "7: curl",
+        "8: curl",
+        "9: curl",
+        "10: curl",
+        "13: curl",
+        "14: bash runs esac on the host",
+        "15: curl",
+        "17: curl, through find",
+        "18: curl, through find",
+        "19: curl, through find",
+        "20: curl",
     ]
