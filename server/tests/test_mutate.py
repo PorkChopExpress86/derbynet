@@ -1928,9 +1928,10 @@ def summary(*lines):
         # The rerun found no test by the node id, so it shows nothing.
         (summary("FAILED t.py::a - assert 0"), 5, False),
         (summary("ERROR t.py::a - RuntimeError"), 1, False),
-        # None: the rerun ran past its bound. A run of the tool for this case
-        # failed at load 14 and 20, its mutant's own run past a 3 s bound,
-        # in #572's and #580's hand-offs (#580 retro).
+        # None: the rerun ran past its bound, the run's own --timeout, which
+        # the rerun is checked to get. A run of the tool for this case failed
+        # at load 14 and 20, its mutant's own run past a 3 s bound, in #572's
+        # and #580's hand-offs (#580 retro).
         (summary("FAILED t.py::a - assert 0"), None, False),
     ],
 )
@@ -1942,7 +1943,7 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
     reruns = []
 
     def rerun(pytest_args, timeout, only=""):
-        reruns.append(only)
+        reruns.append((only, timeout))
         if clean_status is None:
             return None, ""
         return subprocess.CompletedProcess([], clean_status), ""
@@ -1952,7 +1953,32 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
     args = type("Args", (), {"pytest_args": ["t.py"], "timeout": 5})
     why = tool._failed_unmutated(output, args)
     assert (why is not None) is refused, why
-    assert reruns == (["t.py::a"] if output.count("FAILED") else [])
+    assert reruns == ([("t.py::a", 5)] if output.count("FAILED") else [])
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_the_unmutated_rerun_for_a_guard_refusal_gets_the_run_s_bound(
+    monkeypatch, found
+):
+    """The rerun on the restored file is bounded by the run's own --timeout,
+    as the kill's rerun is (#580 retro's review)."""
+    from tools import mutate as tool
+
+    refusal = "kill_guard refused os.kill(1, 15)"
+    reruns = []
+
+    def rerun(pytest_args, timeout, only=""):
+        reruns.append((tuple(pytest_args), timeout, only))
+        return None, refusal if found else ""
+
+    monkeypatch.setattr(tool, "_pytest_once", rerun)
+    monkeypatch.setattr(tool, "_unmutated", {})
+    args = type("Args", (), {"pytest_args": ["t.py"], "timeout": 5})
+    why = tool._refused_unmutated(
+        subprocess.CompletedProcess([], 1), f"{refusal}\n", args
+    )
+    assert (why is not None) is found, why
+    assert reruns == [(("t.py",), 5, "")]
 
 
 @pytest.mark.parametrize(
