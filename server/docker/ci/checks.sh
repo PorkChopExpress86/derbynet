@@ -113,16 +113,45 @@
 # named $PREFIX-* runs, since its cleanup would remove it; the cleanup
 # spares server/tools/dev.sh's $PREFIX-dev-*.  Each check prints what it
 # saw, and the script exits non-zero at the first that fails.
+#
+# The host needs docker, bash, git, gh, coreutils and the tools of
+# HOST_BASELINE in tests/test_docker_checks.py (D146): curl, jq, openssl and
+# the testing/ scripts run in the dev image, through in_dev (#579).
 
 set -e -E -u -o pipefail
 
 IMAGE="${IMAGE:-derbynet_server:dev}"
 PREFIX="${DERBYNET_TEST_PREFIX:-derbynet-checks}"
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 TESTING="$ROOT/testing"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 say() { echo "== $*"; }
+
+# in_dev [-i] COMMAND...: runs COMMAND in the dev image through
+# server/tools/dev.sh, so the host needs no curl, jq, openssl or xmllint
+# (D146, #579).  It joins the host's network, where the ports the checks
+# publish on 127.0.0.1 and on this computer's address answer, and mounts
+# RUNNER_TEMP_DIR at its own path; ROOT is the checkout's physical path,
+# where dev.sh mounts it.  COMMAND reads stdin only with -i: dev.sh
+# passes its stdin on, which would empty a `while read` loop's.
+in_dev() {
+    local dev=(server/tools/dev.sh --network host -v "$RUNNER_TEMP_DIR:$RUNNER_TEMP_DIR" --)
+    if [ "$1" = -i ]; then
+        shift
+        (cd "$ROOT" && DERBYNET_TEST_PREFIX="$PREFIX" "${dev[@]}" "$@")
+    else
+        (cd "$ROOT" && DERBYNET_TEST_PREFIX="$PREFIX" "${dev[@]}" "$@") </dev/null
+    fi
+}
+
+# suite <work dir> <url> <script>...: runs each script of the testing/ copy
+# in <work dir> against <url>, once the one before it passed, in the dev
+# image, which has the curl, jq and xmllint testing/common.sh runs.
+suite() {
+    in_dev bash -c 'cd "$1" && url="$2" && shift 2 &&
+        for script; do bash "testing/$script" "$url" || exit; done' suite "$@"
+}
 
 # cleanup removes the containers, volumes and networks named PREFIX-*, so a
 # container already running under PREFIX belongs to another run.  #561's
@@ -296,19 +325,19 @@ check_upload() {
     local work="$RUNNER_TEMP_DIR/upload" jar="$RUNNER_TEMP_DIR/upload/cookies"
     suite_copy "$work"
     new_event "$url"
-    (cd "$work" && bash testing/reset-database.sh "$url" >/dev/null)
+    suite "$work" "$url" reset-database.sh >/dev/null
     login "$url" "$jar" Photo
     padded_jpeg "$work/15m.jpg" $((15 * 1024 * 1024))
     padded_jpeg "$work/17m.jpg" $((17 * 1024 * 1024))
     local reply code
     say "photo.upload of a $(stat -c %s "$work/15m.jpg")-byte photo"
-    reply="$(curl -m 120 -sS -c "$jar" -b "$jar" -w '\nHTTP %{http_code}' -F action=photo.upload \
+    reply="$(in_dev curl -m 120 -sS -c "$jar" -b "$jar" -w '\nHTTP %{http_code}' -F action=photo.upload \
         -F repo=head -F photo=@"$work/15m.jpg" "$url/action.php")"
     echo "$reply"
     echo "$reply" | grep -q 'HTTP 200' || fail "the 15 MiB upload did not answer 200"
     echo "$reply" | grep -q 'success' || fail "the 15 MiB upload did not succeed"
     say "photo.upload of a $(stat -c %s "$work/17m.jpg")-byte photo"
-    code="$(curl -m 120 -sS -o /dev/null -c "$jar" -b "$jar" -w '%{http_code}' -F action=photo.upload \
+    code="$(in_dev curl -m 120 -sS -o /dev/null -c "$jar" -b "$jar" -w '%{http_code}' -F action=photo.upload \
         -F repo=head -F photo=@"$work/17m.jpg" "$url/action.php")"
     echo "HTTP $code"
     [ "$code" = 413 ] || fail "the 17 MiB upload answered $code, not 413"
@@ -321,7 +350,7 @@ check_upload() {
     rm -f "$jar"
     login "$url" "$jar" Photo
     padded_jpeg "$work/30mb.jpg" 30000000
-    reply="$(curl -m 120 -sS -c "$jar" -b "$jar" -w '\nHTTP %{http_code}' -F action=photo.upload \
+    reply="$(in_dev curl -m 120 -sS -c "$jar" -b "$jar" -w '\nHTTP %{http_code}' -F action=photo.upload \
         -F repo=head -F MAX_FILE_SIZE=30000000 -F photo=@"$work/30mb.jpg" "$url/action.php")"
     echo "$reply" | tail -12
     echo "$reply" | grep -q 'HTTP 200' || fail "the 30 MB upload did not answer 200"
@@ -346,7 +375,7 @@ upload_boundary() {
     rm -f "$jar"
     login "$url" "$jar" Photo
     cp "$work/30mb.jpg" "$work/Car999999.jpg"
-    code="$(curl -m 120 -sS -o /dev/null -b "$jar" -c "$jar" -w '%{http_code}' \
+    code="$(in_dev curl -m 120 -sS -o /dev/null -b "$jar" -c "$jar" -w '%{http_code}' \
         -F action=photo.upload -F MAX_FILE_SIZE=30000000 -F repo=head \
         -F barcode=PWD999999 -F autocrop=0 \
         -F "photo=@$work/Car999999.jpg;type=image/jpeg" "$url/action.php")"
@@ -362,7 +391,7 @@ upload_check() {
     local jar="$RUNNER_TEMP_DIR/upload/about-cookies" page
     rm -f "$jar"
     login "$1" "$jar" RaceCoordinator
-    page="$(curl -m 120 -sf -c "$jar" -b "$jar" "$1/about/")" || fail "the about page did not answer"
+    page="$(in_dev curl -m 120 -sf -c "$jar" -b "$jar" "$1/about/")" || fail "the about page did not answer"
     say "the about page's upload check"
     grep -o -e 'data-check="upload" data-check-status="[a-z]*"' -e 'Upload size limit\.</span>[^<]*' <<<"$page"
     grep -q "data-check=\"upload\" data-check-status=\"$2\"" <<<"$page" \
@@ -397,13 +426,13 @@ photo_racer() {
     local jar="$2/cookies" racer head
     suite_copy "$2"
     new_event "$1"
-    (cd "$2" && bash testing/reset-database.sh "$1" && bash testing/import-roster.sh "$1") \
-        >"$2/populate.log" 2>&1 || { tail "$2/populate.log" >&2; fail "no event"; }
+    suite "$2" "$1" reset-database.sh import-roster.sh >"$2/populate.log" 2>&1 \
+        || { tail "$2/populate.log" >&2; fail "no event"; }
     login "$1" "$jar" RaceCoordinator
-    racer="$(curl -m 120 -sS -b "$jar" "$1/action.php?query=racer.list" | jq -r '.racers[0].racerid')"
-    grep -q success <<<"$(curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=head -F racerid="$racer" \
+    racer="$(in_dev curl -m 120 -sS -b "$jar" "$1/action.php?query=racer.list" | in_dev -i jq -r '.racers[0].racerid')"
+    grep -q success <<<"$(in_dev curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=head -F racerid="$racer" \
         -F photo=@"$(first "$TESTING"/data/headshots/*.jpg)" "$1/action.php")" || fail "no racer photo"
-    head="$(curl -m 120 -sS -b "$jar" "$1/action.php?query=racer.list" | jq -r ".racers[] | select(.racerid == $racer) | .headshot")"
+    head="$(in_dev curl -m 120 -sS -b "$jar" "$1/action.php?query=racer.list" | in_dev -i jq -r ".racers[] | select(.racerid == $racer) | .headshot")"
     [ -n "$head" ] && [ "$head" != null ] || fail "racer $racer has no photo"
     echo "$head"
 }
@@ -412,7 +441,7 @@ photo_racer() {
 # gunicorn socket, answers 200 as an image.
 served() {
     local got
-    got="$(curl -m 120 -sS -b "$3" -o /dev/null -w '%{http_code} %{content_type}' "$1/$2")"
+    got="$(in_dev curl -m 120 -sS -b "$3" -o /dev/null -w '%{http_code} %{content_type}' "$1/$2")"
     echo "GET /$2: $got"
     [[ "$got" == "200 image/"* ]] || fail "the photo answered $got"
 }
@@ -638,7 +667,7 @@ check_uid_exec() {
 kiosk_address() {
     local url="$1" client="$2" target
     shift 2
-    target="$(curl -sS -m 30 -o /dev/null -w '%{redirect_url}' "$@" "$url/kiosk.php")"
+    target="$(in_dev curl -sS -m 30 -o /dev/null -w '%{redirect_url}' "$@" "$url/kiosk.php")"
     echo "$target" >&2
     [[ "$target" =~ address=${client//./\\.}%2B([0-9]+)$ ]] \
         || fail "the kiosk's address is not the client's ($client)"
@@ -677,7 +706,7 @@ check_client_ip() {
 origin_post() { # origin_post <url> [curl options]: the refusal code, or "passed"
     local url="$1" body
     shift
-    body="$(curl -sS -m 30 "$@" -H "Origin: https://${url#http://}" -d 'action=role.login&name=' \
+    body="$(in_dev curl -sS -m 30 "$@" -H "Origin: https://${url#http://}" -d 'action=role.login&name=' \
         "$url/action.php")"
     if echo "$body" | grep -q notauthorized; then echo notauthorized; else echo passed; fi
 }
@@ -712,8 +741,8 @@ lan_address() { hostname -I | awk '{print $1}'; }
 served_cert() {
     local at="$1"
     shift
-    timeout 30 openssl s_client -connect "$at" "$@" </dev/null 2>/dev/null \
-        | openssl x509 -noout -fingerprint -sha256 -ext subjectAltName
+    in_dev timeout 30 openssl s_client -connect "$at" "$@" </dev/null 2>/dev/null \
+        | in_dev -i openssl x509 -noout -fingerprint -sha256 -ext subjectAltName
 }
 
 # caddy_port <port> <compose...>: host:port where the Caddy of that compose
@@ -746,23 +775,23 @@ check_caddy() {
 
     say "Caddy's root, from http://$http/derbynet-ca.crt and over https"
     # 200 and no redirect: plain HTTP is never sent to HTTPS (D117).
-    code="$(curl -sS -m 30 -o "$work/root.crt" -w '%{http_code} %{redirect_url}' "http://$http/derbynet-ca.crt")"
+    code="$(in_dev curl -sS -m 30 -o "$work/root.crt" -w '%{http_code} %{redirect_url}' "http://$http/derbynet-ca.crt")"
     [ "$code" = "200 " ] || fail "http://$http/derbynet-ca.crt answered $code, not the root"
-    curl -fsSk -m 30 -o "$work/root-https.crt" "https://$https/derbynet-ca.crt" \
+    in_dev curl -fsSk -m 30 -o "$work/root-https.crt" "https://$https/derbynet-ca.crt" \
         || fail "https://$https/derbynet-ca.crt serves no root"
-    openssl x509 -noout -subject -in "$work/root.crt"
+    in_dev openssl x509 -noout -subject -in "$work/root.crt"
     cmp "$work/root.crt" "$work/root-https.crt" || fail "http and https serve different roots"
 
     say "https://$https/ trusted through that root alone, with no name sent, as for an IP address (D116)"
     out="$(served_cert "$https" -noservername)"
     echo "$out"
     [[ "$out" == *"IP Address:$lan"* ]] || fail "the certificate does not name $lan"
-    code="$(curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://$https/index.php")"
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://$https/index.php")"
     echo "curl --cacert root.crt https://$https/index.php: $code"
     [[ "$code" == [23]?? ]] || fail "https://$https/ answered $code"
     say "another name gets a certificate from that root when first asked for (on_demand)"
     port="${https##*:}"
-    code="$(curl -sS -m 30 --cacert "$work/root.crt" --resolve "derby.lan:$port:$lan" -o /dev/null \
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" --resolve "derby.lan:$port:$lan" -o /dev/null \
         -w '%{http_code}' "https://derby.lan:$port/index.php")"
     echo "https://derby.lan:$port/index.php: $code"
     [[ "$code" == [23]?? ]] || fail "derby.lan answered $code"
@@ -773,12 +802,12 @@ check_caddy() {
         || fail "not one on_demand warning"
 
     say "plain HTTP is served, with no redirect to HTTPS"
-    code="$(curl -sS -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' "http://$http/action.php?query=role.list")"
+    code="$(in_dev curl -sS -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' "http://$http/action.php?query=role.list")"
     echo "$code"
     case "$code" in *https:*) fail "plain HTTP redirects to HTTPS: $code" ;; [23]??*) ;; *) fail "plain HTTP answered $code" ;; esac
 
     say "a post with an https Origin passes over https, and over http with a forged X-Forwarded-Proto it does not"
-    code="$(curl -sS -m 30 --cacert "$work/root.crt" -H "Origin: https://$https" -d 'action=role.login&name=' \
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" -H "Origin: https://$https" -d 'action=role.login&name=' \
         "https://$https/action.php")"
     if grep -q notauthorized <<<"$code"; then fail "Django took HTTPS through Caddy for HTTP"; fi
     echo "https: passed"
@@ -810,9 +839,9 @@ check_caddy() {
         echo "$out" | grep 'derbynet-caddy'
         grep -q "tls/ has no $missing beside $half; using Caddy's own certificate authority" <<<"$out" \
             || fail "no line names the missing $missing"
-        curl -fsS -m 30 -o "$work/root2.crt" "http://$http/derbynet-ca.crt" \
+        in_dev curl -fsS -m 30 -o "$work/root2.crt" "http://$http/derbynet-ca.crt" \
             || fail "http://$http/derbynet-ca.crt serves no root"
-        curl -fsS -m 30 --cacert "$work/root2.crt" -o /dev/null "https://$https/index.php" \
+        in_dev curl -fsS -m 30 --cacert "$work/root2.crt" -o /dev/null "https://$https/index.php" \
             || fail "Caddy's own certificate was not served"
         "${compose[@]}" down --volumes
     done
@@ -882,7 +911,7 @@ check_old_cert() {
 
     say "an expired pair in tls/ is served as it is (D119)"
     expired_pair "$RUNNER_TEMP_DIR/expired"
-    before="$(openssl x509 -noout -fingerprint -sha256 -in "$RUNNER_TEMP_DIR/expired/cert.pem")"
+    before="$(in_dev openssl x509 -noout -fingerprint -sha256 -in "$RUNNER_TEMP_DIR/expired/cert.pem")"
     put_pair "${project}_data" "$RUNNER_TEMP_DIR/expired"
     "${compose[@]}" up -d --wait
     https="$(caddy_port 443 "${compose[@]}")"
@@ -933,9 +962,9 @@ check_readme_compose() {
     http="$lan:$(caddy_port 80 "${compose[@]}" | sed 's/.*://')"
     https="$lan:$(caddy_port 443 "${compose[@]}" | sed 's/.*://')"
     say "HTTPS at https://$https/, trusted through Caddy's root from http://$http/derbynet-ca.crt"
-    curl -fsS -m 30 -o "$work/root.crt" "http://$http/derbynet-ca.crt" \
+    in_dev curl -fsS -m 30 -o "$work/root.crt" "http://$http/derbynet-ca.crt" \
         || fail "http://$http/derbynet-ca.crt serves no root"
-    code="$(curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://$https/index.php")"
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://$https/index.php")"
     echo "$code"
     [[ "$code" == [23]?? ]] || fail "https://$https/ answered $code"
     say "the server runs as the host user, in the .env's time zone"
@@ -965,10 +994,10 @@ check_acme() {
     done
     grep -E 'derbynet-caddy|certificate obtained' <<<"$out" || true
     https="$(caddy_port 443 "${compose[@]}")"
-    out="$(timeout 30 openssl s_client -connect "$https" -servername derby.test </dev/null 2>/dev/null \
-        | openssl x509 -noout -issuer -ext subjectAltName)"
+    out="$(in_dev timeout 30 openssl s_client -connect "$https" -servername derby.test </dev/null 2>/dev/null \
+        | in_dev -i openssl x509 -noout -issuer -ext subjectAltName)"
     echo "$out"
-    # OpenSSL 3.0, the runner's, prints "issuer=CN = Pebble ..."; 3.5 drops the spaces.
+    # OpenSSL 3.0 prints "issuer=CN = Pebble ..."; 3.5, the dev image's, drops the spaces.
     [[ "$out" == issuer=*"Pebble Intermediate CA"* && "$out" == *"DNS:derby.test"* ]] \
         || fail "Caddy serves no certificate from Pebble for derby.test"
     "${compose[@]}" down --volumes
@@ -1008,12 +1037,12 @@ check_reload() {
     # The page is read whole before it is searched: grep -q's early exit
     # would fail curl with SIGPIPE under pipefail.
     local page
-    page="$(curl -m 120 -sS "$url/login/?all")"
+    page="$(in_dev curl -m 120 -sS "$url/login/?all")"
     [[ "$page" != *"$marker"* ]] || fail "the marker is there before the edit"
     sed -i "/{% block main %}/a <!-- $marker -->" "$template"
     say "after a template edit, with no rebuild"
     for _ in $(seq 30); do
-        page="$(curl -m 10 -sS "$url/login/?all")"
+        page="$(in_dev curl -m 10 -sS "$url/login/?all")"
         [[ "$page" == *"$marker"* ]] && break
         sleep 1
     done
@@ -1265,14 +1294,14 @@ suite_copy() {
 
 # An event on a server with none, as exercise-one-database.sh makes one.
 new_event() {
-    grep -q success <<<"$(curl -m 120 -sf -d 'action=setup.nodata&ez-new=checks' "$1/action.php")" \
+    grep -q success <<<"$(in_dev curl -m 120 -sf -d 'action=setup.nodata&ez-new=checks' "$1/action.php")" \
         || fail "setup.nodata did not make an event at $1"
 }
 
 login() { # login <url> <jar> <role>
     local password
     password="$(sed -n -e "s/^$3://p" "$TESTING/default.passwords")"
-    grep -q success <<<"$(curl -m 120 -sf -c "$2" -b "$2" \
+    grep -q success <<<"$(in_dev curl -m 120 -sf -c "$2" -b "$2" \
         -d "action=role.login&name=$3&password=$password" "$1/action.php")" \
         || fail "$3 could not log in"
 }
@@ -1281,8 +1310,7 @@ login() { # login <url> <jar> <role>
 race_some_heats() { # race_some_heats <url> <work dir>
     suite_copy "$2"
     new_event "$1"
-    (cd "$2" && bash testing/reset-database.sh "$1" && bash testing/import-roster.sh "$1" \
-        && bash testing/run-scout-heats.sh "$1") >"$2/populate.log" 2>&1 \
+    suite "$2" "$1" reset-database.sh import-roster.sh run-scout-heats.sh >"$2/populate.log" 2>&1 \
         || { tail -20 "$2/populate.log"; fail "the event could not be set up"; }
 }
 
@@ -1326,19 +1354,19 @@ check_backup() {
     "${compose[@]}" up -d --wait
     local url="http://$(caddy_port 80 "${compose[@]}")"
     new_event "$url"
-    (cd "$work" && bash testing/reset-database.sh "$url" && bash testing/import-roster.sh "$url") \
-        >"$work/populate.log" 2>&1 || { tail "$work/populate.log"; fail "no event"; }
+    suite "$work" "$url" reset-database.sh import-roster.sh >"$work/populate.log" 2>&1 \
+        || { tail "$work/populate.log"; fail "no event"; }
     local jar="$work/cookies" racer
     login "$url" "$jar" RaceCoordinator
-    racer="$(curl -m 120 -sS -b "$jar" "$url/action.php?query=racer.list" | jq -r '.racers[0].racerid')"
-    grep -q success <<<"$(curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=head -F racerid="$racer" \
+    racer="$(in_dev curl -m 120 -sS -b "$jar" "$url/action.php?query=racer.list" | in_dev -i jq -r '.racers[0].racerid')"
+    grep -q success <<<"$(in_dev curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=head -F racerid="$racer" \
         -F photo=@"$(first "$TESTING"/data/headshots/*.jpg)" "$url/action.php")" \
         || fail "no racer photo"
-    grep -q success <<<"$(curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=car -F racerid="$racer" \
+    grep -q success <<<"$(in_dev curl -m 120 -s -b "$jar" -F action=photo.upload -F repo=car -F racerid="$racer" \
         -F photo=@"$(first "$TESTING"/data/carphotos/Car-*.jpg)" "$url/action.php")" \
         || fail "no car photo"
     head -c 300000 /dev/urandom > "$work/replay.mkv"
-    grep -q success <<<"$(curl -m 120 -s -b "$jar" -F action=video.upload \
+    grep -q success <<<"$(in_dev curl -m 120 -s -b "$jar" -F action=video.upload \
         -F video=@"$work/replay.mkv;filename=Heat-1.mkv" "$url/action.php")" || fail "no video"
     local before after
     before="$(backup_state "$url" "$jar" "$racer")"
@@ -1388,20 +1416,20 @@ check_backup() {
 # The event's name and racers, each photo as served, and the video file.
 backup_state() { # backup_state <url> <jar> <racerid>
     local head car
-    echo "racers $(curl -m 120 -s -b "$2" "$1/action.php?query=racer.list" | jq '.racers | length')," \
-         "sha256 of their ids and names $(curl -m 120 -s -b "$2" "$1/action.php?query=racer.list" \
-           | jq -c '[.racers[] | [.racerid, .firstname, .lastname, .carnumber]]' | sha256sum | cut -c1-16)"
-    head="$(curl -m 120 -sS -b "$2" "$1/action.php?query=racer.list" | jq -r ".racers[] | select(.racerid == $3) | .headshot")"
-    car="$(curl -m 120 -sS -b "$2" "$1/action.php?query=racer.list" | jq -r ".racers[] | select(.racerid == $3) | .car_photo")"
+    echo "racers $(in_dev curl -m 120 -s -b "$2" "$1/action.php?query=racer.list" | in_dev -i jq '.racers | length')," \
+         "sha256 of their ids and names $(in_dev curl -m 120 -s -b "$2" "$1/action.php?query=racer.list" \
+           | in_dev -i jq -c '[.racers[] | [.racerid, .firstname, .lastname, .carnumber]]' | sha256sum | cut -c1-16)"
+    head="$(in_dev curl -m 120 -sS -b "$2" "$1/action.php?query=racer.list" | in_dev -i jq -r ".racers[] | select(.racerid == $3) | .headshot")"
+    car="$(in_dev curl -m 120 -sS -b "$2" "$1/action.php?query=racer.list" | in_dev -i jq -r ".racers[] | select(.racerid == $3) | .car_photo")"
     [ -n "$head" ] && [ "$head" != null ] || fail "racer $3 has no racer photo"
     [ -n "$car" ] && [ "$car" != null ] || fail "racer $3 has no car photo"
-    echo "racer photo $(curl -m 120 -s -b "$2" "$1/$head" | sha256sum | cut -c1-16)"
-    echo "car photo $(curl -m 120 -s -b "$2" "$1/$car" | sha256sum | cut -c1-16)"
+    echo "racer photo $(in_dev curl -m 120 -s -b "$2" "$1/$head" | sha256sum | cut -c1-16)"
+    echo "car photo $(in_dev curl -m 120 -s -b "$2" "$1/$car" | sha256sum | cut -c1-16)"
     echo "video $("${compose[@]}" exec -T server sh -c 'find /var/lib/derbynet -name Heat-1.mkv -exec sha256sum {} +' | cut -c1-16)"
     # Caddy's certificate authority (D120): a restore that made a new one
     # would have every phone install it again.
     local root
-    root="$(curl -fsS -m 30 "$1/derbynet-ca.crt" | openssl x509 -noout -fingerprint -sha256)" \
+    root="$(in_dev curl -fsS -m 30 "$1/derbynet-ca.crt" | in_dev -i openssl x509 -noout -fingerprint -sha256)" \
         || fail "$1/derbynet-ca.crt serves no root"
     [ -n "$root" ] || fail "$1/derbynet-ca.crt serves no root"
     echo "Caddy's root $root"
@@ -1519,13 +1547,13 @@ check_timer() {
     local base got files path want bad=0 seen
     for base in / /derbynet/; do
         say "${base}timer.php as RaceCoordinator"
-        got="$(curl -m 120 -sS -o "$html" -b "$jar" -w '%{http_code} %{content_type}' "$url${base}timer.php")"
+        got="$(in_dev curl -m 120 -sS -o "$html" -b "$jar" -w '%{http_code} %{content_type}' "$url${base}timer.php")"
         echo "$got"
         case "$got" in "200 text/html"*) ;; *) fail "${base}timer.php answered $got" ;; esac
         files="$(page_files "$html")"
         while read -r path; do
             case "$path" in *.js) ;; *) continue ;; esac
-            curl -m 120 -s -o "$script" -b "$jar" "$url$base$path"
+            in_dev curl -m 120 -s -o "$script" -b "$jar" "$url$base$path"
             files+=$'\n'"$(script_files "$script")"
         done <<<"$files"
         files+=$'\n'"$(tr ' ' '\n' <<<"$TIMER_SCRIPT_FILES")"
@@ -1533,7 +1561,7 @@ check_timer() {
         seen=0
         while read -r path; do
             case "$path" in /*|*://*) fail "${base}timer.php loads $path, not a relative path" ;; esac
-            got="$(curl -m 120 -sS -o /dev/null -b "$jar" -w '%{http_code} %{content_type}' "$url$base$path")"
+            got="$(in_dev curl -m 120 -sS -o /dev/null -b "$jar" -w '%{http_code} %{content_type}' "$url$base$path")"
             echo "$got $base$path"
             seen=$((seen + 1))
             case "$path:$got" in
