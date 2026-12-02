@@ -1,10 +1,8 @@
 """Time `standings_snapshot()` and the speed awards on a 200-racer event
 with 1200 results (#26, D29: measured on a laptop, not a Raspberry Pi).
 
-    DATABASE_URL=sqlite:////tmp/standings-timing.sqlite3 \\
-        uv run python manage.py migrate -v 0
-    DATABASE_URL=sqlite:////tmp/standings-timing.sqlite3 \\
-        uv run python -m tools.time_standings
+    tools/dev.sh -e DATABASE_URL=sqlite:////tmp/standings-timing.sqlite3 sh -c \\
+        'uv run python manage.py migrate -v 0 && uv run python -m tools.time_standings'
 """
 
 import os

@@ -5,9 +5,10 @@ each one (plan/AGENT-BRIEF.md, Evidence).
 #283's block was written from memory and missed about seven, among them
 examples in the module docstring that no test asserted (#283 retro).
 
-    uv run python tools/docstring_claims.py ui/tests/browser/test_x.py
-    uv run python tools/docstring_claims.py --check BODY.md ui/tests/...
-    uv run python tools/docstring_claims.py --check BODY.md --base origin/master ...
+    tools/dev.sh uv run python tools/docstring_claims.py ui/tests/browser/test_x.py
+    tools/dev.sh uv run python tools/docstring_claims.py --check BODY.md ui/tests/...
+    tools/dev.sh uv run python tools/docstring_claims.py --check BODY.md \\
+        --base origin/master ...
 
 `--check` takes no test file when the diff changes none: it then checks
 the body's lead credits and fences, and with `--base` the tests the diff
