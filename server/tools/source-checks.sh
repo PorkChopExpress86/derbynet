@@ -36,11 +36,13 @@
 #
 # --quick leaves out plan/tests and tests/test_pytest_under_load.py, the two
 # slowest parts, and runs the rest on xdist: run it before each push.  Of
-# plan/tests it keeps test_doc_commands.py, which reads the Markdown files
-# in 0.1 s: #555's prose "through `uv run --with`" failed it only in the
-# hook's whole run, at the push (#555 retro), and test_stub_loops.py, which
-# reads every test's stand-in scripts in about 2 s: #561's unbounded stand-in
-# loop passed --quick and failed the push hook (#561 retro).  #373's
+# plan/tests it keeps test_doc_commands.py, which reads the Markdown files,
+# the docstrings of server/tools/ and the files that name the host's python3
+# in 0.2 to 0.4 s at a load average of 14 (#580): #555's prose "through
+# `uv run --with`" failed it only in the hook's whole run, at the push (#555
+# retro), and test_stub_loops.py, which reads every test's stand-in scripts
+# in about 2 s: #561's unbounded stand-in loop passed --quick and failed the
+# push hook (#561 retro).  #373's
 # push ran the whole script in the hook, which found a made-up path in a
 # test string that read as a cite (test_php_cite_lines.py) after about 15
 # min, and the fix needed a second push (#373 retro).  It refuses a tree

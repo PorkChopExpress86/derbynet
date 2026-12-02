@@ -6,7 +6,8 @@ own answers in harness.php's shape (`as_php` of
 racing/engine/tests/test_differential_controls.py), so every comparison
 agrees unless the stand-in is told to fail (`STUB_FAIL`) or to answer only
 the first `STUB_ANSWERS` events of the chunk `STUB_SHORT`, or of every chunk
-when `STUB_SHORT` is unset."""
+when `STUB_SHORT` is unset. Its `docker image inspect` finds every image,
+and none with `STUB_NO_IMAGE` set, and is not logged."""
 
 import os
 import shutil
@@ -30,6 +31,8 @@ DOCKER = """#! STUB_PYTHON
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+if args[:2] == ["image", "inspect"]:
+    sys.exit(1 if "STUB_NO_IMAGE" in os.environ else 0)
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write("docker " + " ".join(args) + "\\n")
 work = next(v.split(":")[0] for v in args if v.endswith(":/work"))
@@ -128,6 +131,17 @@ def test_a_failed_container_stops_with_1_before_the_comparison(run, chunk):
     assert "a PHP container failed" in result.stderr
     assert "--stage compare" not in calls[-1]
     assert [c.split()[0] for c in calls].count("docker") == 4
+
+
+def test_a_missing_image_stops_with_2_before_php_and_names_how_to_build_one(run):
+    """#578 found no `derbynet-local` on the host, and the README did not say
+    how to build a PHP image (#578 retro)."""
+    result, calls, _ = run("no-such-image", *SMALL, STUB_NO_IMAGE="1")
+
+    assert result.returncode == 2
+    assert "no image 'no-such-image'" in result.stderr
+    assert "P ../testing/docker/run-suite.sh harness assets server" in result.stderr
+    assert [c.split()[0] for c in calls] == ["dev.sh"]
 
 
 def test_keep_leaves_the_events_and_answers(run, tmp_path):

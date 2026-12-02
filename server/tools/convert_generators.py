@@ -2,8 +2,8 @@
 
 The output is racing/engine/scheduling/generator_tables.py.
 
-    python tools/convert_generators.py            # write the module
-    python tools/convert_generators.py --check    # fail if the module differs
+    tools/dev.sh uv run python tools/convert_generators.py          # write it
+    tools/dev.sh uv run python tools/convert_generators.py --check  # fail if it differs
 
 The sources are website/inc/generators/{2,3,4,5,6,8}-lanes.inc. Each is a run
 of make_scheduler_data(nlanes, ncars, generators, ...permutation_sets) calls

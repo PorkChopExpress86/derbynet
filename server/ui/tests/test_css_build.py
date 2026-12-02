@@ -12,6 +12,8 @@ def test_a_binary_with_the_wrong_checksum_is_refused(tmp_path):
 
 
 def test_the_build_never_downloads(tmp_path, monkeypatch):
+    """With no CLI shipped (the dev image ships one, D149) or cached."""
+    monkeypatch.setattr(css_build, "SHIPPED", tmp_path / "shipped")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.delenv("DERBYNET_TAILWIND", raising=False)
     monkeypatch.setattr(
