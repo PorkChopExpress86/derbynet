@@ -1297,6 +1297,8 @@ class DevImage(unittest.TestCase):
         self.assertIn('[dev-image]', section(out, 'server/ui/css_build.py'))
         self.assertIn('tests/test_dev_wrapper.py', commands(out))
         self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
+        near = 'server/ui/css_build_command.py'
+        self.assertNotIn('[dev-image]', section(run(near, tree=self.TREE), near))
 
     def test_the_wrapper_build_removes_its_image_and_volumes(self):
         line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
