@@ -908,7 +908,7 @@ def test_a_network_it_cannot_create_stops_before_the_run(tmp_path):
     # one retried for 75 s without knowing why (#554 retro).
     assert "names the address pools, every pool is taken" in result.stderr
     # #572's implementer retried for minutes; --network host made no network.
-    assert "takes no --pg runs now with --network host" in result.stderr
+    assert "Without --pg, rerun at once with --network host" in result.stderr
     assert not any(c[0] == "run" for c in calls if isinstance(c, list))
 
 
