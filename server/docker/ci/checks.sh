@@ -114,8 +114,8 @@
 # spares server/tools/dev.sh's $PREFIX-dev-*.  Each check prints what it
 # saw, and the script exits non-zero at the first that fails.
 #
-# The host needs docker, bash, git, gh, coreutils and the tools of
-# HOST_BASELINE in tests/test_docker_checks.py (D146): curl, jq, openssl and
+# The host needs docker, bash, git and gh (D146), coreutils, and the other
+# tools of HOST_BASELINE in tests/test_docker_checks.py: curl, jq, openssl and
 # the testing/ scripts run in the dev image, through in_dev (#579).
 
 set -e -E -u -o pipefail
@@ -143,6 +143,18 @@ in_dev() {
     else
         (cd "$ROOT" && DERBYNET_TEST_PREFIX="$PREFIX" "${dev[@]}" "$@") </dev/null
     fi
+}
+
+# dev_image: builds the dev image when its tag is missing, as the first
+# in_dev would, but bounded, so a build that hangs fails the run rather than
+# holding it, and timed, since the checks job's 40 min bound in image.yml
+# has to hold the build too (#579's review).
+dev_image() {
+    local began=$SECONDS
+    (cd "$ROOT" && DERBYNET_TEST_PREFIX="$PREFIX" timeout 1800 \
+        server/tools/dev.sh --network host true) </dev/null \
+        || fail "server/tools/dev.sh did not build and start the dev image within 1800 s"
+    say "the dev image is ready, after $((SECONDS - began)) s"
 }
 
 # suite <work dir> <url> <script>...: runs each script of the testing/ copy
@@ -1612,6 +1624,7 @@ readme_ports_free() {
 [[ " $* " != *" readme-compose "* ]] || readme_ports_free
 RUNNER_TEMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$PREFIX.XXXXXX")"
 trap 'cleanup; rm -rf "$RUNNER_TEMP_DIR"' EXIT
+dev_image
 for check in "$@"; do
     case "$check" in
         tls) check_tls ;;
