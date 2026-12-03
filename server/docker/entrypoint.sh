@@ -98,7 +98,7 @@ derbynet_ids() {
         value="${!name}"
         # 2147483647 is the largest id `docker exec -u` takes on Docker 29
         # (runc 1.5.3), by name or by number, and the guides run manage.py
-        # with `docker exec -u derbynet` (#581).
+        # with `docker exec -u derbynet` (D152, #581).
         [[ "$value" =~ ^[0-9]{1,10}$ ]] && (( 10#$value <= 2147483647 )) \
             || die "$name must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '$value'"
         (( 10#$value != 0 )) \
