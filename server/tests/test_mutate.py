@@ -983,6 +983,33 @@ def test_listed_refuses_a_diff_with_no_mutant(project):
     )
 
 
+def test_listed_names_the_mutants_outside_a_file_that_holds_none(project):
+    """#581's --file test_docker_entrypoint.py round listed none, its diff
+    parametrize data only, and was sent to hand mutants while entrypoint.sh's
+    mutant ran only without --file (#581 retro)."""
+    commit(project, MODULE + PICK, PICK_TESTS + "    assert pick(1, 0) == 0\n")
+    run = listed(project, "test_mod.py::test_pick", tool=("--file", "test_mod.py"))
+    assert run.returncode == 2
+    assert "6 are listed outside it; run them in a round without --file" in run.stderr
+    assert "hand" not in run.stderr
+    assert run.stdout == "0 listed: none in --file, so the round runs without --file\n"
+
+
+def test_listed_sends_a_file_with_none_to_hand_mutants_when_the_diff_has_none(project):
+    """A Markdown file's `min(a, b)` and a test function's condition are no
+    mutant outside --file either."""
+    (project / "notes.md").write_text("Take min(a, b).\n")
+    subprocess.run([*GIT, "add", "notes.md"], cwd=project, check=True)
+    test_if = "\n\ndef test_if():\n    if bound(1, 2):\n        pass\n"
+    commit(project, MODULE, test_if)
+    run = listed(project, "test_mod.py::test_the_bound", tool=("--file", "test_mod.py"))
+    assert run.returncode == 2
+    assert "Mutate each step the changed tests take by hand" in run.stderr
+    assert run.stdout.endswith(
+        "0 listed: none for the diff, so the round is hand mutants\n"
+    )
+
+
 # A guard that lives in a test file, as #345's `root_execs` scanner does in
 # tests/test_docker_checks.py, with the test that holds it. Its body reads
 # the next line, so the loop made `while True` ends in an IndexError, not a
