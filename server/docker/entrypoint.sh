@@ -96,10 +96,11 @@ derbynet_ids() {
     fi
     for name in DERBYNET_UID DERBYNET_GID; do
         value="${!name}"
-        # 4294967294 is the largest id usermod and groupmod take; 4294967295
-        # is (uid_t)-1, which means no id.
-        [[ "$value" =~ ^[0-9]{1,10}$ ]] && (( 10#$value <= 4294967294 )) \
-            || die "$name must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '$value'"
+        # 2147483647 is the largest id `docker exec -u` takes on Docker 29
+        # (runc 1.5.3), by name or by number, and the guides run manage.py
+        # with `docker exec -u derbynet` (#581).
+        [[ "$value" =~ ^[0-9]{1,10}$ ]] && (( 10#$value <= 2147483647 )) \
+            || die "$name must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '$value'"
         (( 10#$value != 0 )) \
             || die "$name=$value is root's id, and the image refuses to run the server as root. Set it to your own user's, as 'id -u' and 'id -g' print them."
     done

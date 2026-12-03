@@ -97,7 +97,7 @@ def test_an_owner_in_roots_group_keeps_the_image_gid():
     [
         ("1", "1", "1 1"),
         ("33", "100", "33 100"),
-        ("4294967294", "4294967294", "4294967294 4294967294"),
+        ("2147483647", "2147483647", "2147483647 2147483647"),
         ("0100", "0033", "100 33"),
     ],
 )
@@ -111,7 +111,7 @@ ROOT_LINE = (
     "root. Set it to your own user's, as 'id -u' and 'id -g' print them.\n"
 )
 RANGE_LINE = (
-    "derbynet: {} must be a whole number from 1 to 4294967294, as 'id -u' and "
+    "derbynet: {} must be a whole number from 1 to 2147483647, as 'id -u' and "
     "'id -g' print them, not '{}'\n"
 )
 
@@ -125,8 +125,9 @@ RANGE_LINE = (
         ("0.5", "1000", RANGE_LINE.format("DERBYNET_UID", "0.5")),
         ("1.5", "1000", RANGE_LINE.format("DERBYNET_UID", "1.5")),
         ("-1", "1000", RANGE_LINE.format("DERBYNET_UID", "-1")),
-        ("1000", "4294967295", RANGE_LINE.format("DERBYNET_GID", "4294967295")),
-        ("4294967294.5", "1", RANGE_LINE.format("DERBYNET_UID", "4294967294.5")),
+        ("2147483648", "1000", RANGE_LINE.format("DERBYNET_UID", "2147483648")),
+        ("1000", "2147483648", RANGE_LINE.format("DERBYNET_GID", "2147483648")),
+        ("2147483647.5", "1", RANGE_LINE.format("DERBYNET_UID", "2147483647.5")),
         ("1000", "99999999999", RANGE_LINE.format("DERBYNET_GID", "99999999999")),
         ("abc", "1000", RANGE_LINE.format("DERBYNET_UID", "abc")),
         # Past bash's arithmetic, which would wrap it to a small id.
