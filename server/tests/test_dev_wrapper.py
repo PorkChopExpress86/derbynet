@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "server" / "tools" / "dev.sh"
 CONTEXT = ROOT / "server" / "docker" / "dev"
+CSS_BUILD = ROOT / "server" / "ui" / "css_build.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
@@ -87,12 +88,14 @@ esac
 
 
 def checkout(tmp_path, playwright="1.64.0"):
-    """A git checkout holding the wrapper, the image's files and a uv.lock
-    pinning `playwright`, and a linked worktree of it."""
+    """A git checkout holding the wrapper, the image's files, css_build.py
+    and a uv.lock pinning `playwright`, and a linked worktree of it."""
     clone = tmp_path / "clone"
     (clone / "server" / "tools").mkdir(parents=True)
     (clone / "server" / "docker" / "dev").mkdir(parents=True)
+    (clone / "server" / "ui").mkdir(parents=True)
     (clone / "server" / "tools" / "dev.sh").write_text(SCRIPT.read_text())
+    (clone / "server" / "ui" / "css_build.py").write_text(CSS_BUILD.read_text())
     for name in ("Dockerfile", "entrypoint.sh"):
         (clone / "server" / "docker" / "dev" / name).write_text(
             (CONTEXT / name).read_text()
@@ -347,19 +350,35 @@ def test_the_image_is_built_with_the_locked_playwright_and_tagged_by_it(tmp_path
     assert options(build, "-t")[0] != tag
 
 
-def test_a_changed_dockerfile_or_entrypoint_takes_a_new_tag(tmp_path):
+def test_a_changed_dockerfile_entrypoint_or_css_build_takes_a_new_tag(tmp_path):
+    """css_build.py pins the Tailwind CLI the image ships (D149, #572)."""
     clone, _ = checkout(tmp_path)
     tags = []
-    for name in (None, "Dockerfile", "entrypoint.sh"):
+    for name in (
+        None,
+        "docker/dev/Dockerfile",
+        "docker/dev/entrypoint.sh",
+        "ui/css_build.py",
+    ):
         if name:
-            path = clone / "server" / "docker" / "dev" / name
+            path = clone / "server" / name
             path.write_text(path.read_text() + "# changed\n")
         (tmp_path / "bin" / "calls").unlink(missing_ok=True)
         _, calls = dev(tmp_path, "true", cwd=clone)
         (build,) = [c for c in calls if c[0] == "build"]
         tags.append(options(build, "-t")[0])
 
-    assert len(set(tags)) == 3, tags
+    assert len(set(tags)) == 4, tags
+
+
+def test_the_build_gets_server_ui_as_its_ui_context(tmp_path):
+    """The Dockerfile copies css_build.py from the `ui` context (D149)."""
+    clone, _ = checkout(tmp_path)
+    _, calls = dev(tmp_path, "true", cwd=clone)
+    (build,) = [c for c in calls if c[0] == "build"]
+
+    assert options(build, "--build-context") == [f"ui={clone}/server/ui"]
+    assert "COPY --from=ui css_build.py " in (CONTEXT / "Dockerfile").read_text()
 
 
 def test_an_image_already_built_is_not_built_again(tmp_path):

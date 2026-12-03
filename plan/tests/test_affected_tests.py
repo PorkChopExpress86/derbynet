@@ -1155,17 +1155,15 @@ class SharedUi(unittest.TestCase):
         self.assertIn('[shared-ui]', out)
         self.assertIn('-m browser ui/tests/browser', commands(out))
 
-    def test_the_css_check_fetches_the_tailwind_cli_first(self):
-        """A prefix's new dev cache volume holds no Tailwind CLI, and #553's
-        check failed on it twice (#553 retro)."""
+    def test_the_css_check_runs_with_no_fetch_first(self):
+        """The dev image ships the Tailwind CLI, so the check needs no fetch
+        on a prefix's new cache volume (D149, #572)."""
         for path in ('server/ui/static/ui/app.css',
                      'server/ui/templates/ui/dashboard/page.html'):
             with self.subTest(path=path):
-                run_ = commands(run(path))
-                fetch = 'tools/dev.sh python3 -I ui/css_build.py fetch'
-                check = 'tools/dev.sh python3 -I ui/css_build.py check'
-                self.assertIn(fetch, run_)
-                self.assertLess(run_.index(fetch), run_.index(check))
+                out = run(path)
+                self.assertIn('tools/dev.sh python3 -I ui/css_build.py check', commands(out))
+                self.assertNotIn('css_build.py fetch', out)
 
 
 class UiPage(unittest.TestCase):
@@ -1291,6 +1289,16 @@ class DevImage(unittest.TestCase):
                 self.assertIn('tests/test_dev_wrapper.py', commands(out))
                 self.assertIn('tests/test_docker_entrypoint.py', commands(out))
                 self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
+
+    def test_css_build_runs_the_dev_image_build_too(self):
+        """dev.sh hashes ui/css_build.py into the image's tag, and the image's
+        build runs its fetch (D149, #572)."""
+        out = run('server/ui/css_build.py', tree=self.TREE)
+        self.assertIn('[dev-image]', section(out, 'server/ui/css_build.py'))
+        self.assertIn('tests/test_dev_wrapper.py', commands(out))
+        self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
+        near = 'server/ui/css_build_command.py'
+        self.assertNotIn('[dev-image]', section(run(near, tree=self.TREE), near))
 
     def test_the_wrapper_build_removes_its_image_and_volumes(self):
         line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
