@@ -80,14 +80,14 @@ def pytest_runtest_logstart(nodeid, location):
 
 
 def pytest_runtest_logreport(report):
-    if _REC and _REC.tests and _REC.current.get('node') == report.nodeid:
+    if _REC and _REC.current.get('node') == report.nodeid:
         _REC.current[report.when] = round(report.duration, 4)
         if report.failed or report.when == 'call':
             _REC.current['outcome'] = report.outcome
 
 
 def pytest_runtest_logfinish(nodeid, location):
-    if _REC and _REC.tests and _REC.current.get('node') == nodeid:
+    if _REC and _REC.current:
         _REC.current['end'] = time.time()
         _REC.write(_REC.current)
         _REC.current = {}
@@ -105,9 +105,8 @@ def load(folder):
 
 def summary(tests, events, longest=15):
     """The lines that say where the run's time went."""
-    starts = [e['t'] for e in events if e['event'] == 'configure']
-    finishes = [e['t'] for e in events if e['event'] == 'finish']
-    begin, finish = min(starts), max(finishes)
+    begin = min(e['t'] for e in events)
+    finish = max(e['t'] for e in events)
     first = min(t['start'] for t in tests)
     last = max(t['end'] for t in tests)
     workers = {}

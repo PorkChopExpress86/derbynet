@@ -8,6 +8,7 @@ Run: python3 -I -m unittest discover -s plan/tests
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,8 +49,6 @@ class Plugin(unittest.TestCase):
                 timeline.pytest_runtest_logreport(phase)
             timeline.pytest_runtest_logfinish(nodeid, None)
         timeline.pytest_sessionfinish(session)
-        if timeline._REC:
-            timeline._REC.file.close()
         return timeline.load(self.folder)
 
     def test_a_worker_writes_each_test_with_its_phases(self):
@@ -91,7 +90,7 @@ class Plugin(unittest.TestCase):
 
     def test_a_report_of_another_test_is_not_this_test_s(self):
         tests, _ = self.run_session('gw0', 'load', [
-            ('t.py::a', [report('t.py::b', 'call', 9.0), report('t.py::a', 'call', 1.0)]),
+            ('t.py::a', [report('t.py::a', 'call', 1.0), report('t.py::b', 'call', 9.0)]),
         ])
         self.assertEqual(tests[0]['call'], 1.0)
 
@@ -123,6 +122,21 @@ class Summary(unittest.TestCase):
         self.assertEqual(lines[5], 'worker time in tests 65% of 2 x 20.0 s')
         self.assertEqual(lines[6], 'tests still running after 6.0 s: 2')
         self.assertEqual([line.split()[-1] for line in lines[8:]], ['a', 'b'])
+
+    def test_the_script_prints_the_summary_of_a_folder(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / 'gw0-1.jsonl').write_text(
+            '{"event": "configure", "worker": "gw0", "t": 0}\n'
+            '{"event": "collected", "worker": "gw0", "t": 1}\n'
+            '{"node": "t.py::a", "worker": "gw0", "start": 2, "end": 5}\n'
+            '{"event": "finish", "worker": "gw0", "t": 6}\n')
+        run = subprocess.run([sys.executable, '-I', str(SCRIPT), str(folder)],
+                             capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[:2], [
+            'tests 1, workers 1',
+            'span 6.0 s: before the first test 2.0 s, tests 3.0 s, after the last 1.0 s'])
 
 
 class Driver(unittest.TestCase):
