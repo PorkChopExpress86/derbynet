@@ -5,12 +5,16 @@ plan tests run with no pytest.
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
+import gc
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -19,9 +23,17 @@ import k_patterns  # noqa: F401  a -k that matches no test is refused
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'notes' / 'ticket_timeline.py'
 DRIVER = SCRIPT.with_name('ticket-time.sh')
-spec = importlib.util.spec_from_file_location('ticket_timeline', SCRIPT)
-timeline = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(timeline)
+
+
+def module(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+timeline = module(SCRIPT)
+probe = module(SCRIPT.with_name('interpreter_probe.py'))
 
 
 def report(nodeid, when, duration, outcome='passed'):
@@ -88,6 +100,15 @@ class Plugin(unittest.TestCase):
         self.assertEqual(tests[0]['outcome'], 'failed')
         self.assertNotIn('call', tests[0])
 
+    def test_a_session_leaves_no_file_open(self):
+        """#550's review: each process's file raised a ResourceWarning."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.run_session('gw0', 'load', [('t.py::a', [report('t.py::a', 'call', 1.0)])])
+            timeline._REC = None
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+
     def test_a_report_of_another_test_is_not_this_test_s(self):
         tests, _ = self.run_session('gw0', 'load', [
             ('t.py::a', [report('t.py::a', 'call', 1.0), report('t.py::b', 'call', 9.0)]),
@@ -141,7 +162,8 @@ class Summary(unittest.TestCase):
 
 class Driver(unittest.TestCase):
     def test_it_keeps_the_status_the_stamped_output_and_the_load(self):
-        out = Path(tempfile.mkdtemp()) / 'run'
+        # OUT's parents are made, as var/ticket-time/ in a fresh clone (#550's review).
+        out = Path(tempfile.mkdtemp()) / 'var' / 'ticket-time' / 'run'
         run = subprocess.run(
             ['bash', str(DRIVER), str(out), 'bash', '-c',
              'echo "$DERBYNET_TIMELINE_DIR"; echo late >&2; exit 3'],
@@ -157,6 +179,64 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(result['head']), 40)
         loads = (out / 'load.log').read_text().splitlines()
         self.assertEqual(result['load'].split(), [loads[0].split()[1]] * 3)
+
+    def test_a_sigterm_leaves_no_child_running(self):
+        """#550's review: a SIGTERM skipped the EXIT trap, and the load
+        sampler and the timed command ran on."""
+        out = Path(tempfile.mkdtemp()) / 'run'
+        driver = subprocess.Popen(
+            ['bash', str(DRIVER), str(out), 'bash', '-c', 'echo started; sleep 300 & sleep 300'],
+            cwd=DRIVER.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: os.killpg(driver.pid, signal.SIGKILL)
+                        if session_pids(driver.pid) else None)
+        deadline = time.monotonic() + 30
+        while 'started' not in read(out / 'run.log') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertIn('started', read(out / 'run.log'))
+        driver.send_signal(signal.SIGTERM)
+        self.assertEqual(driver.wait(timeout=30), 143)
+        deadline = time.monotonic() + 5
+        while session_pids(driver.pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(session_pids(driver.pid), [])
+
+
+class InterpreterProbe(unittest.TestCase):
+    def test_it_counts_the_standard_library_with_and_without_site_packages(self):
+        """#550's review: 1059 .py held site-packages, and the standard
+        library alone was fewer."""
+        stdlib = Path(tempfile.mkdtemp())
+        for name in ('json/__init__.py', 'json/__pycache__/__init__.cpython-314.pyc', 'os.py',
+                     'site-packages/pip/__init__.py', 'site-packages/pip/__pycache__/x.pyc'):
+            (stdlib / name).parent.mkdir(parents=True, exist_ok=True)
+            (stdlib / name).write_text('')
+        self.assertEqual(probe.count(stdlib), {'py': (3, 2), 'pyc': (2, 1)})
+
+    def test_a_python_that_fails_stops_the_probe_and_is_named(self):
+        with self.assertRaises(SystemExit) as stop:
+            probe.output([sys.executable, '-I', '-c', 'raise SystemExit(4)'])
+        self.assertIn('exited 4', str(stop.exception))
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ''
+
+
+def session_pids(sid):
+    """The processes of session sid, from /proc."""
+    pids = []
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            fields = stat.read_text().rsplit(')', 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[3]) == sid and fields[0] != 'Z':
+            pids.append(int(stat.parent.name))
+    return pids
 
 
 if __name__ == '__main__':

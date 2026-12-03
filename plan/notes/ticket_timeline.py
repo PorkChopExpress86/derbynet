@@ -72,6 +72,7 @@ def pytest_collection_finish(session):
 def pytest_sessionfinish(session):
     if _REC:
         _REC.event('finish')
+        _REC.file.close()
 
 
 def pytest_runtest_logstart(nodeid, location):
