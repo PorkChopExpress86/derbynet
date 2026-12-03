@@ -417,7 +417,7 @@ upload_check() {
 image_ids() { docker run --rm --entrypoint sh "$IMAGE" -c 'echo "$(id -u derbynet) $(id -g derbynet)"'; }
 
 # ids <container>: "<uid> <gid>" a `docker exec -u derbynet` runs as, then
-# each gunicorn's, from /proc, since ps prints uid 4294967294 as -2.
+# each gunicorn's, from /proc.
 ids() {
     echo "exec -u derbynet: $(docker exec -u derbynet "$PREFIX-$1" sh -c 'echo "$(id -u) $(id -g)"')"
     echo "gunicorn: $(docker exec "$PREFIX-$1" sh -c \
@@ -541,7 +541,7 @@ check_uid_env() {
     stop ue1
 
     local uid gid name
-    for pair in 33:33 1:100 1000:1000 4294967294:4294967294; do
+    for pair in 33:33 1:100 1000:1000 2147483647:2147483647; do
         uid="${pair%:*}" gid="${pair#*:}" name="ue-${uid}"
         say "DERBYNET_UID=$uid DERBYNET_GID=$gid: $(docker run --rm --entrypoint bash "$IMAGE" -c \
             'u="$(getent passwd "$1" | cut -d: -f1)"; g="$(getent group "$2" | cut -d: -f1)"
@@ -579,11 +579,12 @@ check_uid_root() {
 -e DERBYNET_UID=0 -e DERBYNET_GID=1000|DERBYNET_UID=0 is root's id, and the image refuses to run the server as root. Set it to your own user's, as 'id -u' and 'id -g' print them.
 -e DERBYNET_UID=1000 -e DERBYNET_GID=0|DERBYNET_GID=0 is root's id, and the image refuses to run the server as root. Set it to your own user's, as 'id -u' and 'id -g' print them.
 -e DERBYNET_UID=00 -e DERBYNET_GID=00|DERBYNET_UID=00 is root's id, and the image refuses to run the server as root. Set it to your own user's, as 'id -u' and 'id -g' print them.
--e DERBYNET_UID=0.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '0.5'
--e DERBYNET_UID=1.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '1.5'
--e DERBYNET_UID=-1 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '-1'
--e DERBYNET_UID=1000 -e DERBYNET_GID=4294967295|DERBYNET_GID must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '4294967295'
--e DERBYNET_UID=4294967294.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 4294967294, as 'id -u' and 'id -g' print them, not '4294967294.5'
+-e DERBYNET_UID=0.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '0.5'
+-e DERBYNET_UID=1.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '1.5'
+-e DERBYNET_UID=-1 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '-1'
+-e DERBYNET_UID=2147483648 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '2147483648'
+-e DERBYNET_UID=1000 -e DERBYNET_GID=2147483648|DERBYNET_GID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '2147483648'
+-e DERBYNET_UID=2147483647.5 -e DERBYNET_GID=1000|DERBYNET_UID must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '2147483647.5'
 -e DERBYNET_UID=1000|DERBYNET_GID is unset; set both DERBYNET_UID and DERBYNET_GID, or neither.
 -e DERBYNET_GID=1000|DERBYNET_UID is unset; set both DERBYNET_UID and DERBYNET_GID, or neither.
 EOF_CASES
