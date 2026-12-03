@@ -248,6 +248,7 @@ class DocCommands(unittest.TestCase):
         run` read as the program `-u` (#550's review)."""
         self.assertEqual(list(programs('env -u X Y=1 uv run pytest')), ['uv'])
         self.assertEqual(list(programs('env -i --unset=X -C /tmp python3 -I x')), ['python3'])
+        self.assertEqual(list(programs('env -i python3 -I x')), ['python3'])
         self.assertEqual(list(programs('env -i')), [])
         self.assertEqual(list(programs('env -u')), [])
         self.assertTrue(command_needs_host('env -u PYTHONDONTWRITEBYTECODE V=x uv run --locked pytest',

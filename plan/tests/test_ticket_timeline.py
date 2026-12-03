@@ -225,27 +225,36 @@ class InterpreterProbe(unittest.TestCase):
 
     def test_the_script_prints_each_interpreter_s_times_and_files(self):
         folder = Path(tempfile.mkdtemp())
-        stdlib = folder / 'lib'
-        (stdlib / 'site-packages').mkdir(parents=True)
-        (stdlib / 'os.py').write_text('')
-        (stdlib / 'site-packages' / 'x.py').write_text('')
-        # A stand-in interpreter: the standard library's folder, nothing for
-        # the packages' import, and 0.5 s for each timing.
-        python = folder / 'python'
-        python.write_text(f'#! /bin/bash\ncase $3 in\n  *sysconfig*) echo {stdlib} ;;\n'
-                          '  "import pytest"*) ;;\n  *) echo 0.5 ;;\nesac\n')
-        python.chmod(0o755)
-        run = subprocess.run([sys.executable, '-I', str(probe.__file__), '--rounds', '2', str(python)],
+        pythons = []
+        for name in ('open', 'shut'):
+            stdlib = folder / name
+            (stdlib / 'site-packages').mkdir(parents=True)
+            (stdlib / 'os.py').write_text('')
+            (stdlib / 'site-packages' / 'x.py').write_text('')
+            # A stand-in interpreter: its standard library's folder, nothing
+            # for the packages' import, and 0.5 s for each timing.
+            python = folder / f'{name}-python'
+            python.write_text(f'#! /bin/bash\ncase $3 in\n  *sysconfig*) echo {stdlib} ;;\n'
+                              '  "import pytest"*) ;;\n  *) echo 0.5 ;;\nesac\n')
+            python.chmod(0o755)
+            pythons.append(str(python))
+        (folder / 'shut').chmod(0o555)
+        self.addCleanup((folder / 'shut').chmod, 0o755)
+        run = subprocess.run([sys.executable, '-I', str(probe.__file__), '--rounds', '2', *pythons],
                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = run.stdout.splitlines()
-        self.assertEqual(lines[0], f'{python} -> {python}')
-        self.assertEqual(lines[1:3], ['  a 5 million step loop: 0.500 0.500',
-                                      '  importing 9 standard library modules: 0.500 0.500'])
-        self.assertTrue(lines[3].startswith('  16 interpreters importing the test packages: '))
-        self.assertEqual(len(lines[3].split(': ')[1].split()), 2)
-        self.assertEqual(lines[4], f'  {stdlib}: 2 .py (1 outside site-packages), '
-                                   '0 .pyc (0 outside site-packages), writable yes')
+        self.assertEqual(len(lines), 10)
+        for python, block in zip(pythons, (lines[:5], lines[5:])):
+            name = Path(python).name.split('-')[0]
+            self.assertEqual(block[0], f'{python} -> {python}')
+            self.assertEqual(block[1:3], ['  a 5 million step loop: 0.500 0.500',
+                                          '  importing 9 standard library modules: 0.500 0.500'])
+            self.assertTrue(block[3].startswith('  16 interpreters importing the test packages: '))
+            self.assertEqual(len(block[3].split(': ')[1].split()), 2)
+            self.assertEqual(block[4], f'  {folder / name}: 2 .py (1 outside site-packages), '
+                                       '0 .pyc (0 outside site-packages), writable '
+                                       + ('yes' if name == 'open' else 'no'))
 
 
 def read(path):
