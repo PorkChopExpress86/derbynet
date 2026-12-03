@@ -3793,6 +3793,20 @@ class WebkitRepeats(unittest.TestCase):
         self.assert_webkit_twin(self.SHEET_HEAD, False, 'tools/dev.sh --lock', '',
                                 self.PICKED)
 
+    def test_a_flake_ticket_s_whole_file_repeats_in_webkit_too(self):
+        files = {**TREE, HELPERS: D101_HELPERS}
+
+        def lines(webkit):
+            return TOOL.load_repeats(TIMER, D101_BASE, self.SHEET_HEAD,
+                                     lambda name: files.get(
+                                         'server/' + name.replace('.', '/') + '.py'),
+                                     webkit=webkit)
+
+        flake = (f'      a flake ticket repeats the whole file {TIMER} 25 times instead, '
+                 'on the database it failed on (D101)')
+        self.assertIn(flake + ', and in WebKit too (D150)', lines(True))
+        self.assertIn(flake, lines(False))
+
     def test_the_webkit_line_runs_on_postgres_with_the_chromium_line(self):
         self.assert_webkit_twin(self.SHEET_HEAD, True, 'tools/dev.sh --lock --pg',
                                 '--postgres ', self.PICKED)
@@ -3801,22 +3815,106 @@ class WebkitRepeats(unittest.TestCase):
         self.assert_webkit_twin(edit('LANES = 4', 'LANES = 6'), False, 'tools/dev.sh --lock',
                                 '', f'{TIMER}\n')
 
-    def test_each_engine_condition_names_its_side(self):
-        """True: the condition holds only under WebKit; False: only under
-        Chromium; None: it tests no engine."""
+    def test_each_engine_condition_names_the_engines_of_each_side(self):
+        """For each condition, the engines under which it can hold, then
+        those under which it can fail: W for WebKit, C for Chromium, WC for
+        both."""
         cases = {
-            'name == "webkit"': True, '"webkit" == name': True,
-            'name != "chromium"': True, 'not _chromium(page)': True,
-            'name == "chromium"': False, 'name != "webkit"': False,
-            '_chromium(page)': False, 'not name != "chromium"': False,
-            'not not _chromium(page)': False, 'conftest._chromium(page)': False,
-            'name == "firefox"': None, 'name == other': None,
-            'name < "webkit"': None, 'name in ("webkit",)': None,
-            'a == "webkit" == b': None, '"chromium" == "webkit"': None,
-            'chromium(page)': None, 'page': None, '-_chromium(page)': None,
+            'name == "webkit"': ('W', 'C'), '"webkit" == name': ('W', 'C'),
+            'name != "chromium"': ('W', 'C'), 'not _chromium(page)': ('W', 'C'),
+            'name == "chromium"': ('C', 'W'), 'name != "webkit"': ('C', 'W'),
+            '_chromium(page)': ('C', 'W'), 'not name != "chromium"': ('C', 'W'),
+            'not not _chromium(page)': ('C', 'W'), 'conftest._chromium(page)': ('C', 'W'),
+            'name != "chromium" and sized': ('W', 'WC'),
+            'sized and not _chromium(page) and other': ('W', 'WC'),
+            'engine(page) == "chromium" and code != "aborted"': ('C', 'WC'),
+            '_chromium(page) or sized': ('WC', 'W'),
+            'sized or name == "webkit"': ('WC', 'C'),
+            'not (_chromium(page) or sized)': ('W', 'WC'),
+            'name == "webkit" and name == "chromium"': ('', 'WC'),
+            'name == "webkit" or name == "chromium"': ('WC', ''),
+            'sized or other': ('WC', 'WC'),
+            'callspec is None or "browser_name" not in callspec.params': ('WC', 'WC'),
+            'name == "firefox"': ('WC', 'WC'), 'name == other': ('WC', 'WC'),
+            'name < "webkit"': ('WC', 'WC'), 'name in ("webkit",)': ('WC', 'WC'),
+            'a == "webkit" == b': ('WC', 'WC'), '"chromium" == "webkit"': ('WC', 'WC'),
+            'chromium(page)': ('WC', 'WC'), 'page': ('WC', 'WC'),
+            '-_chromium(page)': ('WC', 'WC'),
         }
-        self.assertEqual({source: TOOL.webkit_side(ast.parse(source, mode='eval').body)
-                          for source in cases}, cases)
+
+        def letters(found):
+            return ''.join(sorted(e[0].upper() for e in found)).replace('CW', 'WC')
+
+        self.assertEqual(
+            {source: tuple(letters(TOOL.engines(ast.parse(source, mode='eval').body, holds))
+                           for holds in (True, False)) for source in cases},
+            cases)
+
+    def test_the_rest_of_a_block_only_webkit_gets_into_counts(self):
+        text = (
+            'def options(browser, name):\n'
+            '    a = 1\n'
+            '    if browser.browser_type.name == "chromium":\n'
+            '        return {}\n'
+            '    b = 2\n'
+            '    return {"permissions": b}\n'
+            '\n'
+            '\n'
+            'def kept(name, sized):\n'
+            '    if _chromium(page):\n'
+            '        c = 3\n'
+            '    d = 4\n'
+            '    if name == "webkit":\n'
+            '        return\n'
+            '    e = 5\n'
+            '    for f in sized:\n'
+            '        if _chromium(page) or f:\n'
+            '            continue\n'
+            '        g = 6\n'
+            '    if _chromium(page):\n'
+            '        raise ValueError\n'
+            '    else:\n'
+            '        return\n'
+            '    h = 7\n'
+            '\n'
+            '\n'
+            'def flipped(page):\n'
+            '    if not _chromium(page):\n'
+            '        i = 8\n'
+            '    else:\n'
+            '        raise ValueError\n'
+            '    j = 9\n'
+        )
+        self.assertEqual(sorted(TOOL.webkit_lines(text)),
+                         [3, 5, 6, 10, 13, 14, 17, 19, 20, 23, 28, 29, 32])
+
+    def test_every_engine_condition_of_the_browser_tests_is_read_or_named(self):
+        """A sweep of every `if` and conditional expression in the real
+        ui/tests/browser/*.py whose condition names chromium, webkit,
+        _chromium or browser_name: the tool reads an engine on one side of
+        each, or webkit_lines()'s docstring names the condition as one it
+        does not read (plan/AGENT-BRIEF.md: a rule that mirrors a parser is
+        built from a sweep)."""
+        doc = ' '.join(TOOL.webkit_lines.__doc__.split())
+        read, unread = [], []
+        for path in sorted((REPO / 'server' / 'ui' / 'tests' / 'browser').glob('*.py')):
+            text = path.read_text()
+            for node in ast.walk(ast.parse(text)):
+                if not isinstance(node, (ast.If, ast.IfExp)):
+                    continue
+                source = ast.get_source_segment(text, node.test)
+                if not re.search(r'chromium|webkit|browser_name', source):
+                    continue
+                where = f'{path.name}:{node.lineno}: {source}'
+                if any(TOOL.engines(node.test, holds) != TOOL.ENGINES
+                       for holds in (True, False)):
+                    read.append(where)
+                elif ' '.join(source.split()) in doc:
+                    continue
+                else:
+                    unread.append(where)
+        self.assertEqual(unread, [])
+        self.assertTrue(read)
 
     def test_each_kind_of_webkit_code_counts_and_its_neighbours_do_not(self):
         cases = (
