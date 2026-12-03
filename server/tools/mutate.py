@@ -81,7 +81,9 @@ each made true and made false, is what "each condition is mutated" means
 pytest's short summary lines, the test and the error that killed it,
 `SURVIVED`, or `REFUSED` or `ERROR` with pytest's last lines), then the
 count of each in its tally line (`0 listed: none for the diff, so the round
-is hand mutants` when none is listed, #519 retro),
+is hand mutants` when none is listed, #519 retro, and `0 listed: none in
+--file, so the round runs without --file` when `--file` holds none and the
+rest of the diff does, #581 retro),
 and exits 0 when every one is KILLED, 1 when one survived, and 2 when one
 was refused or errored, or none is listed. It mutates `.py`, `.js` and
 `.css` files, Python scripts and shell scripts (#549 retro), and names
@@ -820,6 +822,23 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
     return (*_result(run, output, "fail"), output)
 
 
+def _diff(base, files):
+    return subprocess.run(
+        # From the merge base, as operand_mutants.py diffs (#348 retro).
+        ["git", "diff", "-U0", "--merge-base", base, "--", *map(str, files)],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _source(listing, root, path) -> bool:
+    return (
+        path.endswith(SOURCES)
+        or listing.is_python(root, path)
+        or listing.is_shell(root, path)
+    )
+
+
 def listed(args) -> int:
     """Runs every mutant tools/operand_mutants.py lists for the diff."""
     top = subprocess.run(
@@ -829,20 +848,7 @@ def listed(args) -> int:
         print("mutate.py: refused: not in a git work tree", file=sys.stderr)
         return REFUSED
     root = Path(top.stdout.strip())
-    diff = subprocess.run(
-        # From the merge base, as operand_mutants.py diffs (#348 retro).
-        [
-            "git",
-            "diff",
-            "-U0",
-            "--merge-base",
-            args.base,
-            "--",
-            *map(str, args.file or []),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    diff = _diff(args.base, args.file or [])
     if diff.returncode:
         print(f"mutate.py: refused: git diff: {diff.stderr.strip()}", file=sys.stderr)
         return REFUSED
@@ -862,11 +868,7 @@ def listed(args) -> int:
                     found.append(m)
                     continue
                 why = "in a test function"
-        elif (
-            m.path.endswith(SOURCES)
-            or listing.is_python(root, m.path)
-            or listing.is_shell(root, m.path)
-        ):
+        elif _source(listing, root, m.path):
             found.append(m)
             continue
         else:
@@ -875,6 +877,25 @@ def listed(args) -> int:
     for (path, why), n in skipped.items():
         print(f"SKIPPED   {path}: {n} not run, {why}", flush=True)
     if not found:
+        # #581's affected-tests printed a --file line for its changed test
+        # file, whose diff was parametrize data only, and the refusal below
+        # sent it to hand mutants while entrypoint.sh's listed one stood
+        # outside --file (#581 retro).
+        outside = [
+            m
+            for m in listing.mutants(_diff(args.base, []).stdout, root)
+            if not Path(m.path).name.startswith("test_")
+            and _source(listing, root, m.path)
+        ]
+        if outside:
+            print(
+                f"mutate.py: refused: --file {' '.join(map(str, args.file))} holds no"
+                f" listed mutant, and {len(outside)} are listed outside it;"
+                " run them in a round without --file",
+                file=sys.stderr,
+            )
+            print("0 listed: none in --file, so the round runs without --file")
+            return REFUSED
         # #367's diff (PR #392) changed only tests/test_mutate.py, so it
         # listed no mutant, and its dropped marker write died only by a clock
         # race (#367 retro). The tally line still ends the round: #513's and
