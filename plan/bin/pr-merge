@@ -329,8 +329,19 @@ refuse_unrecorded_decisions() {
     return 1
   fi
 }
-if ! git fetch -q origin master "refs/pull/$PR/head" 2>/dev/null ||
-   ! git cat-file -e "$head^{commit}" 2>/dev/null ||
+# GitHub never created refs/pull/596/head, and a close and reopen did not
+# make it; a new push to the branch did (#581 retro). ls-remote exits 2 when
+# origin answers without the ref, 128 when origin can't be reached.
+fetched=1
+if ! git fetch -q origin master "refs/pull/$PR/head" 2>/dev/null; then
+  fetched= listed=0
+  git ls-remote --exit-code origin "refs/pull/$PR/head" >/dev/null 2>&1 || listed=$?
+  if [ "$listed" -eq 2 ]; then
+    echo "not merging #$PR; origin has no refs/pull/$PR/head, the ref GitHub keeps for a PR's head; GitHub has not created it, and a close and reopen does not; push a new commit to the PR's branch (merging origin/master in will do) and rerun with its head" >&2
+    exit 1
+  fi
+fi
+if [ -z "$fetched" ] || ! git cat-file -e "$head^{commit}" 2>/dev/null ||
    ! base=$(git merge-base "$head" origin/master 2>/dev/null); then
   echo "not merging #$PR; could not fetch origin/master and its head $head, which the source checks and the area rule read; fetch them and rerun" >&2
   exit 1

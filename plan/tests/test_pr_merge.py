@@ -692,6 +692,18 @@ class PrMerge(unittest.TestCase):
         self.assertIn('could not fetch origin/master and its head', done.stderr)
         self.assertEqual(self.merged(), '')
 
+    def test_a_pr_with_no_pull_ref_on_origin_says_to_push(self):
+        """GitHub never created refs/pull/596/head; a close and reopen did
+        not make it, a new push did (#581 retro)."""
+        head = self.commit('the PR', 'plan/AGENT-BRIEF.md')
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/the-branch')
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('origin has no refs/pull/7/head', done.stderr)
+        self.assertIn("push a new commit to the PR's branch", done.stderr)
+        self.assertNotIn('could not fetch', done.stderr)
+        self.assertEqual(self.merged(), '')
+
     def test_a_head_it_cannot_fetch_refuses(self):
         self.pr('plan/AGENT-BRIEF.md')
         done = self.merge('0' * 40)
