@@ -3731,6 +3731,9 @@ class WebkitRepeats(unittest.TestCase):
                       '  It changes code that runs only under WebKit, but D101 picks no '
                       f'test to repeat in WebKit (D150):\n    {CONFTEST}: line 11: ', out)
         self.assertNotIn('--browser webkit -m', out)
+        out = engine_diff(edit('evaluate("1")', 'evaluate("3")', ENGINE_CONFTEST), D101_BASE)
+        self.assertIn('Repeats under load: no browser test file changed.\n\n', out)
+        self.assertNotIn('WebKit', out)
 
     def test_a_new_file_counts_each_webkit_line(self):
         out = engine_diff(ENGINE_CONFTEST, self.SHEET_HEAD,

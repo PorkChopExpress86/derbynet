@@ -2635,8 +2635,7 @@ def webkit_changes(plan, tree):
         if rel is None or not rel.startswith(BROWSER_DIR + '/') or not rel.endswith('.py'):
             continue
         base = (base_text(plan, rel) or '') if plan.from_git else ''
-        head = tree.text(rel) if tree.exists(rel) else ''
-        where = webkit_change(base, head)
+        where = webkit_change(base, tree.text(rel))
         if where:
             found.append(f'{path}: {where}')
     return found
