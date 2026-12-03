@@ -299,6 +299,11 @@ jobs:
       - name: Run the browser harness tests through the wrapper
         run: tools/dev.sh uv run pytest -v -rs -n auto -m browser ui/tests/browser/test_harness.py
 
+      # The image ships the Tailwind CLI, so css_build.py takes another path
+      # here than on the ui job's runner (#572 retro).
+      - name: Test what the image ships through the wrapper
+        run: tools/dev.sh uv run pytest -v ui/tests/test_build_css_command.py ui/tests/test_css_build.py
+
   # The shell suites of testing/ against a running Django server.  The groups
   # keep testing/exercise-one-database.sh order within each group.  Every step
   # starts from reset-database.sh except the last three of group 3, which read

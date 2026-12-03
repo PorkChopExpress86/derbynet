@@ -215,7 +215,8 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
 
     def test_a_line_that_asks_in_each_or_every_pr_is_listed(self):
         """#556's box "Evidence is in each PR." asked of a ticket split over
-        many PRs, and the tool listed 0 of 0 lines (#556 retro). Its other
+        many PRs, and the tool listed 0 of 0 lines (#556 retro), as it did
+        #580's "Evidence is the PR's list." (#580 retro). Its other
         box, "the PR link beside the box", is ticked by the lead after the
         merge, so no body can show it."""
         (self.tmp / 'issue.md').write_text(textwrap.dedent('''\
@@ -224,13 +225,15 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
             - [ ] Each module's PR gives the evidence. Evidence is in each PR.
             - [ ] Each fix passes its runs. Evidence is in every PR.
             - [ ] Each box is ticked once its PR merges. Evidence is the PR link beside the box.
+            - [ ] Each command found is fixed or listed. Evidence is the PR's list.
             '''))
         done = self.run_tool()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines(), [
             "- Each module's PR gives the evidence: ",
             '- Each fix passes its runs: ',
-            '2 open lines of #61 ask for evidence in the PR'])
+            '- Each command found is fixed or listed: ',
+            '3 open lines of #61 ask for evidence in the PR'])
 
     def test_an_issue_gh_cannot_read_exits_with_its_message(self):
         gh = self.tmp / 'gh'

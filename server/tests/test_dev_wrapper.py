@@ -907,6 +907,8 @@ def test_a_network_it_cannot_create_stops_before_the_run(tmp_path):
     # Two #554 reviewers met docker's error naming its address pools, and
     # one retried for 75 s without knowing why (#554 retro).
     assert "names the address pools, every pool is taken" in result.stderr
+    # #572's implementer retried for minutes; --network host made no network.
+    assert "Without --pg, rerun at once with --network host" in result.stderr
     assert not any(c[0] == "run" for c in calls if isinstance(c, list))
 
 
@@ -924,10 +926,18 @@ def test_a_postgres_that_does_not_start_stops_before_the_run(tmp_path):
 # The dev-image job's wrapper lines that are no line of the README's block,
 # and why.
 HARNESS = "tools/dev.sh uv run pytest -v -rs -n auto -m browser"
+SHIPPED_TESTS = (
+    "tools/dev.sh uv run pytest -v"
+    " ui/tests/test_build_css_command.py ui/tests/test_css_build.py"
+)
 NOT_IN_THE_README = {
     f"{HARNESS} ui/tests/browser/test_harness.py": (
         "a smoke test of the image's Chromium; the server workflow's ui job"
         " runs the whole browser suite"
+    ),
+    SHIPPED_TESTS: (
+        "the tests of what the image ships from server/ui, which the ui job"
+        " runs only on the runner, where nothing is shipped (#572 retro)"
     ),
 }
 
