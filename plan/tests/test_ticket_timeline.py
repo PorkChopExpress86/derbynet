@@ -214,9 +214,38 @@ class InterpreterProbe(unittest.TestCase):
         self.assertEqual(probe.count(stdlib), {'py': (3, 2), 'pyc': (2, 1)})
 
     def test_a_python_that_fails_stops_the_probe_and_is_named(self):
+        self.assertEqual(probe.output([sys.executable, '-I', '-c', 'print(5)']), '5')
         with self.assertRaises(SystemExit) as stop:
             probe.output([sys.executable, '-I', '-c', 'raise SystemExit(4)'])
         self.assertIn('exited 4', str(stop.exception))
+        self.assertIsInstance(probe.together('/bin/true', n=2), float)
+        with self.assertRaises(SystemExit) as stop:
+            probe.together('/bin/false', n=2)
+        self.assertIn('exited [1, 1]', str(stop.exception))
+
+    def test_the_script_prints_each_interpreter_s_times_and_files(self):
+        folder = Path(tempfile.mkdtemp())
+        stdlib = folder / 'lib'
+        (stdlib / 'site-packages').mkdir(parents=True)
+        (stdlib / 'os.py').write_text('')
+        (stdlib / 'site-packages' / 'x.py').write_text('')
+        # A stand-in interpreter: the standard library's folder, nothing for
+        # the packages' import, and 0.5 s for each timing.
+        python = folder / 'python'
+        python.write_text(f'#! /bin/bash\ncase $3 in\n  *sysconfig*) echo {stdlib} ;;\n'
+                          '  "import pytest"*) ;;\n  *) echo 0.5 ;;\nesac\n')
+        python.chmod(0o755)
+        run = subprocess.run([sys.executable, '-I', str(probe.__file__), '--rounds', '2', str(python)],
+                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = run.stdout.splitlines()
+        self.assertEqual(lines[0], f'{python} -> {python}')
+        self.assertEqual(lines[1:3], ['  a 5 million step loop: 0.500 0.500',
+                                      '  importing 9 standard library modules: 0.500 0.500'])
+        self.assertTrue(lines[3].startswith('  16 interpreters importing the test packages: '))
+        self.assertEqual(len(lines[3].split(': ')[1].split()), 2)
+        self.assertEqual(lines[4], f'  {stdlib}: 2 .py (1 outside site-packages), '
+                                   '0 .pyc (0 outside site-packages), writable yes')
 
 
 def read(path):

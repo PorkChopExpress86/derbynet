@@ -127,9 +127,11 @@ def programs(command):
         words = part.split()
         while words and (re.match(r'\w+=', words[0])
                          or words[0] in ('exec', 'sudo', 'env', 'bash', 'sh', 'time')):
-            if words.pop(0) == 'env':
+            word = words.pop(0)
+            if word == 'env':
                 while words and words[0].startswith('-'):
-                    if words.pop(0) in ENV_ARGUMENT_OPTIONS and words:
+                    option = words.pop(0)
+                    if option in ENV_ARGUMENT_OPTIONS and words:
                         words.pop(0)
         if words:
             yield words[0].strip('\'"')
@@ -246,6 +248,8 @@ class DocCommands(unittest.TestCase):
         run` read as the program `-u` (#550's review)."""
         self.assertEqual(list(programs('env -u X Y=1 uv run pytest')), ['uv'])
         self.assertEqual(list(programs('env -i --unset=X -C /tmp python3 -I x')), ['python3'])
+        self.assertEqual(list(programs('env -i')), [])
+        self.assertEqual(list(programs('env -u')), [])
         self.assertTrue(command_needs_host('env -u PYTHONDONTWRITEBYTECODE V=x uv run --locked pytest',
                                            set()))
 
