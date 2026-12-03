@@ -82,6 +82,7 @@ case $name in
   interpreter)
     # The image's venv is /venv; each venv's python runs its base
     # interpreter and that interpreter's standard library.
+    tools/dev.sh uv sync --locked --quiet </dev/null
     tools/dev.sh "${on_uvpy[@]}" uv sync --locked --quiet </dev/null
     run=("$tt" "$out" tools/dev.sh "${on_uvpy[@]}" python3 -I ../plan/notes/interpreter_probe.py
       /venv/bin/python "$root/server/var/venv-uvpy/bin/python") ;;
