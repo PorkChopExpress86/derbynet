@@ -56,7 +56,7 @@ What each line of `.env` does:
 
 | Line | Meaning |
 |---|---|
-| `DERBYNET_UID`, `DERBYNET_GID` | On Linux only. The server runs as your own user and group, so the files it keeps belong to you (D106). The guide leaves them out on a Mac or Windows, where Docker Desktop runs the containers in a Linux virtual machine of its own: on a Mac, "the Docker daemon and containers run in a lightweight Linux VM managed by Docker" ([Docker Desktop on Mac](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/)), and on Windows, "Docker Desktop runs inside its own `docker-desktop` WSL distribution" ([Docker Desktop with WSL 2](https://docs.docker.com/desktop/features/wsl/)). |
+| `DERBYNET_UID`, `DERBYNET_GID` | On Linux only. The server runs as your own user and group, so the files it keeps belong to you (D106). Each id must be from 1 to 2147483647, the largest `docker exec -u` takes on Docker 29 (D152). The guide leaves them out on a Mac or Windows, where Docker Desktop runs the containers in a Linux virtual machine of its own: on a Mac, "the Docker daemon and containers run in a lightweight Linux VM managed by Docker" ([Docker Desktop on Mac](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/)), and on Windows, "Docker Desktop runs inside its own `docker-desktop` WSL distribution" ([Docker Desktop with WSL 2](https://docs.docker.com/desktop/features/wsl/)). |
 | `DERBYNET_ADDRESS` | This computer's address on the race's network, which phones open. Caddy makes the HTTPS certificate for it (D116). `hostname -I` prints the addresses of a Linux computer, and the command keeps the first. When the computer has several, as with a VPN, put the one the phones reach. |
 | `TZ` | The race's time zone. |
 
@@ -169,7 +169,7 @@ The server reads these variables. With Compose, put each in `.env` when the Comp
 | Variable | Default | Effect |
 |---|---|---|
 | `TZ` | `America/New_York` | The race's time zone. |
-| `DERBYNET_UID`, `DERBYNET_GID` | unset | The user and group ids the server runs as, which own its files. On Linux, set both, to `$(id -u)` and `$(id -g)`. Unset, the server takes the owner of a folder you mount, or else its own default. Root's id, 0, is refused. |
+| `DERBYNET_UID`, `DERBYNET_GID` | unset | The user and group ids the server runs as, which own its files. On Linux, set both, to `$(id -u)` and `$(id -g)`, each from 1 to 2147483647 (D152). Unset, the server takes the owner of a folder you mount, or else its own default. Root's id, 0, is refused. |
 | `DERBYNET_TIME_ZONE` | unset | A time zone that wins over `TZ`. |
 | `MAX_UPLOAD_SIZE` | `100M` | The largest request the server takes, such as a replay clip. A size such as `16M`, `512k` or `1G`. |
 | `DERBYNET_REQUEST_TIMEOUT` | `30` | Seconds a request may take. Raise it for a very long schedule, such as `600`. |
