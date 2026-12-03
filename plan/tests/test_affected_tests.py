@@ -1300,6 +1300,23 @@ class DevImage(unittest.TestCase):
         near = 'server/ui/css_build_command.py'
         self.assertNotIn('[dev-image]', section(run(near, tree=self.TREE), near))
 
+    def test_each_file_the_image_build_reads_runs_the_dev_image_build(self):
+        """Read from dev.sh's tag hash and the Dockerfile's COPY lines by
+        server/tests/dev_image.py, whose shape tests are in
+        test_dev_image_ships.py, so a file a later build reads can't be left
+        unmapped: #572 added css_build.py to both and to match_dev_image only
+        after review."""
+        spec = importlib.util.spec_from_file_location(
+            'dev_image', REPO / 'server' / 'tests' / 'dev_image.py')
+        dev_image = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dev_image)
+        read = dev_image.build_inputs(dev_image.DEV_SH.read_text(), dev_image.DOCKERFILE.read_text())
+        self.assertIn('server/ui/css_build.py', read)
+        tree = {**self.TREE, **{path: '' for path in read}}
+        for path in sorted(read):
+            with self.subTest(path):
+                self.assertIn('[dev-image]', section(run(path, tree=tree), path))
+
     def test_the_wrapper_build_removes_its_image_and_volumes(self):
         line = next(x.strip() for x in commands(run('server/docker/dev/Dockerfile', tree=self.TREE)).splitlines()
                     if 'tools/dev.sh true' in x)
