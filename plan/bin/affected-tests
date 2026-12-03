@@ -54,12 +54,27 @@ targets, then:
   differ, or what can't be parsed or resolved (a relative or star import, a
   module outside the tree) is no import-only move. A flake ticket keeps 25
   repeats of the whole file, on the database it failed on, whatever the
-  tool prints (D101). A text-measuring file named
-  `ui/tests/browser/test_kiosk*.py` repeats under load in the default font
-  only, and its one DejaVu Sans run is the hand-off's, with no load and no
-  --count, on the load lock, a flake ticket's whole-file 25
-  included (D133, amending D101's repeats; D85's second font under load stays
-  for other files);
+  tool prints (D101), and in WebKit too when the WebKit twin below prints.
+  A text-measuring file named `ui/tests/browser/test_kiosk*.py` repeats
+  under load in the default font only, and its one DejaVu Sans run is the
+  hand-off's, with no load and no --count, on the load lock, a flake
+  ticket's whole-file 25 included (D133, amending D101's repeats; D85's second font under load stays
+  for other files). When the diff changes code that runs only under WebKit,
+  each of those commands also prints with `--browser webkit`, over the same
+  node ids at the same count, in the default font (D150, amending D101's
+  repeats; #553's WebKit flake got past its Chromium repeats). That code is
+  in a Python file of ui/tests/browser/, at BASE or HEAD: the side of an `if`
+  or a conditional expression that runs only under WebKit, its condition
+  included (`browser_name == "webkit"`, `... != "chromium"`, `not
+  _chromium(page)`, and the `else` of their opposites, through `and`, `or`
+  and `not`: `name != "chromium" and sized` is WebKit-only, and the `else`
+  of `_chromium(page) or ...`); the statements after an `if` in the same
+  block when only WebKit gets past it, its condition included (`if
+  _chromium(page): return`); the value a dict gives for the key "webkit";
+  and a def, class or constant that is no test and whose name says webkit
+  (`_webkit_barrier`, `WEBKIT_REFUSED`). A file
+  that can't be parsed counts, and under `--stdin` every line of a changed
+  file is a changed one;
 - before the commands, `tools/docstring_claims.py` on each changed test file
   and conftest (#347 retro),
   then with `--check` on the PR body draft over every one of them, since a
@@ -132,6 +147,7 @@ a push that changes only plan/owner-decisions.md (session retro 2026-11-24).
 import ast
 import collections
 import contextlib
+import difflib
 import importlib.util
 import io
 import itertools
@@ -2535,12 +2551,140 @@ def text_hit(text, pattern):
     return None
 
 
-def load_repeats(rel, base, head, module_text, postgres=False, script=SCRIPT):
+# --- D150: code that runs only under WebKit ---------------------------------
+
+ENGINES = frozenset({'chromium', 'webkit'})
+WEBKIT = frozenset({'webkit'})
+# A block's last statement that leaves the rest of the block unrun.
+JUMPS = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+
+
+def engine_test(test):
+    """The engine under which `test` holds, for a name compared with `==`
+    or `!=` to "chromium" or "webkit", or `_chromium(...)`; else None."""
+    if isinstance(test, ast.Call) and call_name(test.func) == '_chromium':
+        return 'chromium'
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 \
+            and isinstance(test.ops[0], (ast.Eq, ast.NotEq)):
+        named = [n.value for n in (test.left, *test.comparators)
+                 if isinstance(n, ast.Constant) and n.value in ENGINES]
+        if len(named) == 1:
+            same = isinstance(test.ops[0], ast.Eq)
+            return named[0] if same else next(iter(ENGINES - {named[0]}))
+    return None
+
+
+def engines(test, holds=True):
+    """The engines under which the condition `test` can come out `holds`,
+    through `not`, `and` and `or`: an `and` holds only where each of its
+    parts can, so one WebKit-only part makes its body WebKit-only; an `or`
+    fails only where each part can, so one Chromium-only part makes its
+    `else` WebKit-only. A test of no engine (engine_test) can come out
+    either way in both. The browser tests run in these two engines alone
+    (D147), so "not Chromium" is WebKit."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return engines(test.operand, not holds)
+    if isinstance(test, ast.BoolOp):
+        sides = [engines(value, holds) for value in test.values]
+        if isinstance(test.op, ast.And) == holds:
+            return frozenset.intersection(*sides)
+        return frozenset.union(*sides)
+    engine = engine_test(test)
+    if engine is None:
+        return ENGINES
+    return frozenset({engine}) if holds else ENGINES - {engine}
+
+
+def webkit_lines(text):
+    """The line numbers of `text` that run only under WebKit (D150), as the
+    module docstring lists them. A test that names an engine and is none of
+    engine_test's forms is not read, such as conftest's `callspec is None or
+    "browser_name" not in callspec.params`, which asks whether a test has a
+    browser at all. Raises SyntaxError."""
+    found = set()
+
+    def span(*nodes):
+        for node in nodes:
+            found.update(range(node.lineno, node.end_lineno + 1))
+
+    def falls_through(block):
+        return not block or not isinstance(block[-1], JUMPS)
+
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, (ast.If, ast.IfExp)):
+            for holds, body in ((True, node.body), (False, node.orelse)):
+                if engines(node.test, holds) == WEBKIT:
+                    span(node.test, *(body if isinstance(body, list) else [body]))
+        elif isinstance(node, ast.Dict):
+            span(*(v for k, v in zip(node.keys, node.values)
+                   if isinstance(k, ast.Constant) and k.value == 'webkit'))
+        elif isinstance(node, (*FUNCTIONS, ast.ClassDef)):
+            if 'webkit' in node.name.lower() and not COLLECTED.match(node.name):
+                span(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and 'webkit' in t.id.lower() for t in targets):
+                span(node)
+        # The statements after an `if` whose sides that fall through run
+        # only under WebKit, in the same block, run only under WebKit.
+        for block in (getattr(node, field, None) for field in ('body', 'orelse', 'finalbody')):
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block[:-1]):
+                if isinstance(stmt, ast.If) and frozenset().union(
+                        *(engines(stmt.test, holds)
+                          for holds, side in ((True, stmt.body), (False, stmt.orelse))
+                          if falls_through(side))) == WEBKIT:
+                    span(stmt.test, *block[i + 1:])
+                    break
+    return found
+
+
+def webkit_change(base, head):
+    """Where the change from `base` to `head` touches a line that runs only
+    under WebKit, HEAD's or a line BASE had that it removes, as `line N:
+    text`; None when it touches none."""
+    try:
+        at_base, at_head = webkit_lines(base), webkit_lines(head)
+    except SyntaxError:
+        return "it can't be parsed"
+    old, new = base.splitlines(), head.splitlines()
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == 'equal':
+            continue
+        for lines, touched, where, side in ((new, at_head, range(j1, j2), ''),
+                                            (old, at_base, range(i1, i2), ' at BASE')):
+            hit = [n for n in where if n + 1 in touched]
+            if hit:
+                return f'line {hit[0] + 1}{side}: {lines[hit[0]].strip()}'
+    return None
+
+
+def webkit_changes(plan, tree):
+    """`path: where` for each changed Python file of ui/tests/browser/ whose
+    change touches code that runs only under WebKit (webkit_change). Under
+    --stdin it compares with an empty BASE, so every line is changed."""
+    found = []
+    for path in plan.covers:
+        rel = s(path)
+        if rel is None or not rel.startswith(BROWSER_DIR + '/') or not rel.endswith('.py'):
+            continue
+        base = (base_text(plan, rel) or '') if plan.from_git else ''
+        where = webkit_change(base, tree.text(rel))
+        if where:
+            found.append(f'{path}: {where}')
+    return found
+
+
+def load_repeats(rel, base, head, module_text, postgres=False, script=SCRIPT,
+                 webkit=False):
     """The "Repeats under load" lines for the changed browser test file
     `server/rel` from `base`, its text at BASE (None when it is new on the
     branch, NO_BASE under --stdin), to `head`: none for an import-only move
     (D97), else the count the whole file's text sets, for the tests D101
-    picks, or the whole file and why."""
+    picks, or the whole file and why; with `webkit`, the same command again
+    with `--browser webkit` (D150)."""
     out = []
     say = out.append
     if base is not NO_BASE:
@@ -2574,12 +2718,16 @@ def load_repeats(rel, base, head, module_text, postgres=False, script=SCRIPT):
             'or changes (D101):')
         for key, reason in picked:
             say(f'        {key}: {reason}')
+        twin = ', and in WebKit too (D150)' if webkit else ''
         say(f'      a flake ticket repeats the whole file {rel} 25 times instead, on '
-            'the database it failed on (D101)')
+            f'the database it failed on (D101){twin}')
         targets = ' '.join(f'{rel}::{key}' for key, _ in picked)
     pg = '--postgres ' if postgres else ''
     run = f'{load_run(script, postgres)} {pg}-m browser -n 4 --count {count} {targets}'
     say(f'      {run}')
+    if webkit:
+        say(f'      {load_run(script, postgres)} {pg}--browser webkit -m browser -n 4 '
+            f'--count {count} {targets}')
     if text_hit(head, MEASURES):
         if KIOSK_BROWSER_FILE.fullmatch(rel):
             # D133: CI runs DejaVu once, and 25 counts of test_kiosks.py took
@@ -2746,6 +2894,7 @@ def report(plan, tree):
     else:
         say('Measures text: none of the browser tests it runs.')
     say('')
+    webkit = webkit_changes(plan, tree)
     if plan.changed_browser_tests:
         say('Repeats under load (D85), on the changed test files only: the tests '
             'each adds or changes, by node id, and those that read a helper it adds '
@@ -2756,12 +2905,25 @@ def report(plan, tree):
         if not plan.from_git:
             say('  (--stdin has no BASE to compare with, so no file counts as an '
                 'import-only move, D97: each keeps its count, of the whole file, D101)')
+        if webkit:
+            say('  It changes code that runs only under WebKit, so each command also '
+                'runs with --browser webkit (D150):')
+            for where in webkit:
+                say(f'    {where}')
+        else:
+            say('  It changes no code that runs only under WebKit, so they run in '
+                'Chromium alone (D150).')
         for r in plan.changed_browser_tests:
             base = base_text(plan, r) if plan.from_git else NO_BASE
             out += load_repeats(r, base, tree.text(r), lambda name: module_text(tree, name),
-                                plan.postgres, script_of(plan))
+                                plan.postgres, script_of(plan), bool(webkit))
     else:
         say('Repeats under load: no browser test file changed.')
+        if webkit:
+            say('  It changes code that runs only under WebKit, but D101 picks no test '
+                'to repeat in WebKit (D150):')
+            for where in webkit:
+                say(f'    {where}')
     say('')
 
     # #312 restarted its hand-off run for a docstring's numbers no assert

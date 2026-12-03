@@ -27,7 +27,10 @@ its font. Any other line that runs `tools/pytest-under-load.sh` or
 `tools/hold-load-lock.sh`, such as D133's DejaVu Sans run once with no load,
 is no load command, and neither is one that gives `--no-load` among the
 script's own options, read before its first pytest argument, a hand-off's
-browser step (D138): the plan lists it as skipped, with the reason.
+browser step (D138): the plan lists it as skipped, with the reason. So is a
+D150 twin, a load command with `--browser webkit`, which runs locally only:
+the workflow installs Chromium alone, so its shards would find no WebKit;
+`plan` says so in one line on stderr.
 `--flake-ticket` adds the script's `--flake-ticket` (D122) to each shard.
 `--count N` replaces each command's count, and `--workers N` the N after
 each `-n`, for a trial run of the workflow: its run is named a trial, which
@@ -77,6 +80,8 @@ FONT = re.compile(r'DERBYNET_BROWSER_FONT=(.*)')
 SHA = re.compile(r'[0-9a-f]{40}')
 SMALL = re.compile(r'[1-9][0-9]?')
 MAX_SHARDS = 256
+WEBKIT_LOCAL = ('runs locally only: CI load installs Chromium alone '
+                '(.github/workflows/ci-load.yml), and this is a WebKit repeat (D150)')
 # The case pytest-under-load.sh's option parser gained with D122.
 FLAKE_CASE = '--flake-ticket)'
 
@@ -168,6 +173,10 @@ def plan(text, per_shard=5, flake_ticket=False, trial_count=None, workers=None,
         if '--no-load' in own_options(args):
             skipped.append({'line': line, 'why': "no load command: --no-load runs a "
                             "hand-off's browser step once, with no load (D138)"})
+            continue
+        if '--browser=webkit' in args or any(
+                pair == ('--browser', 'webkit') for pair in zip(args, args[1:])):
+            skipped.append({'line': line, 'why': WEBKIT_LOCAL})
             continue
         if flake_ticket:
             args = ['--flake-ticket', *args]
@@ -305,6 +314,10 @@ def main(argv):
             the_plan = plan(sys.stdin.read(), args.per_shard, args.flake_ticket, args.count,
                             args.workers, script)
             print(json.dumps(the_plan))
+            webkit = sum(skip['why'] == WEBKIT_LOCAL for skip in the_plan['skipped'])
+            if webkit:
+                print(f'{webkit} --browser webkit command(s) run locally only: CI load '
+                      'installs Chromium alone (D150)', file=sys.stderr)
         elif args.action == 'font':
             print(f'fc-match sans-serif: {args.family}; the command\'s font: '
                   f'{args.font or "default"}')

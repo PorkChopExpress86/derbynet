@@ -105,6 +105,29 @@ class Plan(unittest.TestCase):
         for skip in no_load:
             self.assertIn('D138', skip['why'])
 
+    def test_a_webkit_twin_is_skipped_to_run_locally(self):
+        """CI load installs Chromium alone, so affected-tests' D150 twin
+        plans no shard."""
+        webkit = ('      tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres '
+                  '--browser webkit -m browser -n 4 --count 25 ui/tests/browser/test_a.py\n'
+                  '      tools/pytest-under-load.sh -m browser --browser=webkit --count 5 '
+                  'ui/tests/browser/test_a.py\n')
+        plan = TOOL.plan(MASTER_KIOSKS + webkit
+                         + '      tools/pytest-under-load.sh --browser chromium -m browser '
+                         '--count 5 ui/tests/browser/test_a.py\n')
+        self.assertEqual([c['count'] for c in plan['commands']], [25, 25, 5])
+        self.assertEqual([s['line'] for s in plan['skipped']],
+                         [line.strip() for line in webkit.splitlines()])
+        for skip in plan['skipped']:
+            self.assertEqual(skip['why'], TOOL.WEBKIT_LOCAL)
+            self.assertIn('locally only', skip['why'])
+        done = run_tool('plan', stdin=MASTER_KIOSKS + webkit)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(json.loads(done.stdout)['skipped']), 2)
+        self.assertEqual(done.stderr, '2 --browser webkit command(s) run locally only: '
+                         'CI load installs Chromium alone (D150)\n')
+        self.assertEqual(run_tool('plan', stdin=MASTER_KIOSKS).stderr, '')
+
     def test_a_no_load_after_the_first_pytest_argument_is_pytest_s(self):
         """The script reads --no-load only among its own options, before the
         first pytest argument: after it, the line stays a load command."""
