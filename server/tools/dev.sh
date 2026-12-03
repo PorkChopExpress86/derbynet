@@ -49,7 +49,8 @@
 #   --network NET  joins the network NET, which the caller made and
 #                removes, instead of making one, so the command reaches a
 #                container of the caller's by name, as the verify skill's
-#                helpers reach its server (#552).
+#                helpers reach its server (#552).  --pg refuses `host`,
+#                `bridge` and `none`, which resolve no container name.
 #   --detach NAME  needs --network and takes no --pg: runs COMMAND in the
 #                background as the container NAME, with no --rm, and exits 0
 #                once docker has started it, leaving it to the caller to
@@ -131,6 +132,15 @@ done
 # What dev.sh makes goes when it exits, and a detached container outlives it.
 if [ -n "$DETACH" ] && { [ -z "$JOIN" ] || [ -n "$PG_WANTED" ]; }; then
   die "--detach needs --network and takes no --pg: what dev.sh makes goes when it exits"
+fi
+# Docker's own networks resolve no container name, so DATABASE_URL's host
+# would not resolve: #577's load run on `host` errored on all 4900 tests
+# (#577 retro).
+if [ -n "$PG_WANTED" ]; then
+  case "$JOIN" in
+    host|bridge|none)
+      die "--pg takes no --network $JOIN: Docker's host, bridge and none networks resolve no container name, so no test reaches Postgres" ;;
+  esac
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"

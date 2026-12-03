@@ -1256,6 +1256,19 @@ def test_detach_needs_network_and_takes_no_pg(tmp_path, args):
     assert calls == []
 
 
+@pytest.mark.parametrize("network", ["host", "bridge", "none"])
+def test_pg_refuses_docker_s_own_networks(tmp_path, network):
+    # #577's Postgres load run fell back to --network host when the pools were
+    # full, and all 4900 tests errored resolving the Postgres container's name;
+    # bridge and none resolve no container name either (PR #599's review).
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(tmp_path, "--pg", "--network", network, "true", cwd=clone)
+
+    assert result.returncode == 2
+    assert f"--pg takes no --network {network}" in result.stderr
+    assert calls == []
+
+
 @pytest.mark.parametrize("option", ["--network", "--detach", "-p"])
 @pytest.mark.parametrize("rest", [[], ["--pg", "true"]], ids=["missing", "option"])
 def test_an_option_with_no_value_is_refused(tmp_path, option, rest):
