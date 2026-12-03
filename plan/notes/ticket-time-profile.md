@@ -80,7 +80,7 @@ Phases from the stamped log, seconds, rounds 1 to 4:
 
 - 100 runs: the first test at two sizes, 25 times each, and the other two at one size. Each call took the same time under load as in the browser suite with no load: 18.1 to 18.9 s, 13.1 to 13.5 s and 4.7 to 5.1 s against 18.3 to 19.1 s, 13.0 to 14.1 s and 4.5 to 5.1 s. So the tests wait on the page's timers, not on the CPU, and 100 runs of those lengths over 4 workers come to about 340 s, which is what each run took after its 3 s start.
 - One run with `-n 8` took 195 s, 100 of 100 passing (`p-load8`).
-- r4-pg failed `tests/test_parity_django.py::test_where_uv_is_at_hand_it_runs_the_server_right_there` once. With `--count 200 -n auto` it failed 19 of 200 on SQLite and 16 of 200 on Postgres (`p-flake-sqlite`, `p-flake-pg`). Its follow-up draft gives the cause.
+- r4-pg failed `tests/test_parity_django.py::test_where_uv_is_at_hand_it_runs_the_server_right_there` once. With `--count 200 -n auto` it failed 19 of 200 on SQLite and 16 of 200 on Postgres (`p-flake-sqlite`, `p-flake-pg`). #606 gives the cause.
 
 ## 4. The container's harness gap
 
@@ -102,17 +102,17 @@ The prototype at 41e3b629 measured `ui/tests/browser/test_harness.py` at 16.4 to
 
 ## 5. Cuts
 
-Each is drafted as a follow-up ticket. D85's runs are the affected tests, the repeats under load, `source-checks.sh` and ruff, Postgres for database code, and CI's full suites; D97 and D101 set the load counts.
+Each is a follow-up ticket. D85's runs are the affected tests, the repeats under load, `source-checks.sh` and ruff, Postgres for database code, and CI's full suites; D97 and D101 set the load counts.
 
-| Cut | Saves (measured) | D85's runs | Follow-up draft |
+| Cut | Saves (measured) | D85's runs | Follow-up |
 |---|---|---|---|
-| `finish()` releases every hand-off in `tests/test_pytest_under_load.py` | about 370 s of the hook; 250 to 370 s of each full run (329 s against 580 s on SQLite, one run) | all kept; no assertion changes | `followup-finish-go.md` |
-| `source-checks.sh`'s whole run puts its pytest half on xdist and plan/tests on every core or beside it | alone, about 560 s of the hook (530 to 600 s over the four hooks: pytest half 288 s against 669 to 733 s, plan/tests 32 s against 182 to 188 s); with the `finish()` fix also in, the two cuts together about 750 s (pytest half 98 s) | all kept; the hook's run still counts for D112 and D129 | `followup-source-checks-xdist.md` |
-| The full suites take `--dist worksteal`, after the tests that depend on their order are fixed | about 100 s of each full run after the first cut (the workers ran out from 133 to 293 s); 240 s on SQLite and 310 s on Postgres before it, from one run each | all kept | `followup-worksteal.md` |
-| The repeats under load run with `-n 8` | about 160 s of each load run (195 s against 358 s, one run) | counts kept; **owner question**: twice the browsers beside the busy loops is more load per test, and may change which flakes the repeats find | `followup-load-workers.md` |
-| The dev image's Python imports its standard library from bytecode, or the image uses uv's CPython | about 3 s of each pytest run in the image (21.8 s against 25.1 s on the harness) | all kept | `followup-image-python.md` |
+| `finish()` releases every hand-off in `tests/test_pytest_under_load.py` | about 370 s of the hook; 250 to 370 s of each full run (329 s against 580 s on SQLite, one run) | all kept; no assertion changes | #605 |
+| `source-checks.sh`'s whole run puts its pytest half on xdist and plan/tests on every core or beside it | alone, about 560 s of the hook (530 to 600 s over the four hooks: pytest half 288 s against 669 to 733 s, plan/tests 32 s against 182 to 188 s); with the `finish()` fix also in, the two cuts together about 750 s (pytest half 98 s) | all kept; the hook's run still counts for D112 and D129 | #609 |
+| The full suites take `--dist worksteal`, after the tests that depend on their order are fixed | about 100 s of each full run after the first cut (the workers ran out from 133 to 293 s); 240 s on SQLite and 310 s on Postgres before it, from one run each | all kept | #610 |
+| The repeats under load run with `-n 8` | about 160 s of each load run (195 s against 358 s, one run) | counts kept; **owner question**: twice the browsers beside the busy loops is more load per test, and may change which flakes the repeats find | #608 |
+| The dev image's Python imports its standard library from bytecode, or the image uses uv's CPython | about 3 s of each pytest run in the image (21.8 s against 25.1 s on the harness) | all kept | #607 |
 
-The drafts are in `~/.cache/derbynet-drafts/550/`, with `followup-flake-parity-django.md` for the flake, which is a defect rather than a cut. With the first two cuts, the hook's run comes to about 7 + 24 + 32 + 98 s, under 3 min where it took 15 min; with the first, a full suite to about 330 s on SQLite.
+#606 is the flake of section 3.4, a defect rather than a cut. With the first two cuts, the hook's run comes to about 7 + 24 + 32 + 98 s, under 3 min where it took 15 min; with the first, a full suite to about 330 s on SQLite.
 
 Not proposed: collection (17 to 20 s of each full run, all workers at once), the two 60 to 80 s single tests (neither ends a run), and the browser suite's last 32 s test (33 to 51 s of tail, a scheduling order xdist decides).
 
