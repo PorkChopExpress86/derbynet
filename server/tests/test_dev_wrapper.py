@@ -22,7 +22,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "server.yml"
 
 # Records each call's arguments, each on its own line, then a `--` line.
 # An image exists only when STUB_IMAGE_EXISTS is set, a build fails when
-# STUB_BUILD_FAILS is, a network when STUB_NETWORK_FAILS is, a volume
+# STUB_BUILD_FAILS is, a network when STUB_NETWORK_FAILS is (with docker's
+# full-pool error when it is `pools`), a volume
 # create when STUB_VOLUME_FAILS is, and the
 # Postgres `run -d` when STUB_PG_FAILS_TO_START is; a `--detach` run
 # (`run -d --init --cidfile FILE`) writes cid123 to FILE, then fails when
@@ -39,7 +40,12 @@ DOCKER = """#! /bin/bash
 case "$1" in
   image) [ -n "$STUB_IMAGE_EXISTS" ]; exit ;;
   build) [ -z "$STUB_BUILD_FAILS" ]; exit ;;
-  network) [ "$2" != create ] || [ -z "$STUB_NETWORK_FAILS" ]; exit ;;
+  network)
+    [ "$2" != create ] || [ -z "$STUB_NETWORK_FAILS" ] && exit
+    [ "$STUB_NETWORK_FAILS" != pools ] ||
+      echo "Error response from daemon: all predefined address pools" \
+        "have been fully subnetted" >&2
+    exit 1 ;;
   volume) [ -z "$STUB_VOLUME_FAILS" ]; exit ;;
   run)
     if [ "$2 $3" = "-d --init" ]; then
@@ -907,8 +913,35 @@ def test_a_network_it_cannot_create_stops_before_the_run(tmp_path):
     # Two #554 reviewers met docker's error naming its address pools, and
     # one retried for 75 s without knowing why (#554 retro).
     assert "names the address pools, every pool is taken" in result.stderr
-    # #572's implementer retried for minutes; --network host made no network.
-    assert "Without --pg, rerun at once with --network host" in result.stderr
+    assert not any(c[0] == "run" for c in calls if isinstance(c, list))
+
+
+def test_a_full_pool_runs_a_command_with_no_postgres_on_the_host_network(tmp_path):
+    # #572's, #580's and #573's implementers stalled on full pools, the
+    # pre-push hook's plain dev.sh among them (#573 retro).
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, "true", cwd=clone, env={"STUB_NETWORK_FAILS": "pools"}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "fully subnetted" in result.stderr
+    assert "joins the host network instead of r1-dev-" in result.stderr
+    assert options(the_run(calls), "--network") == ["host"]
+    assert not any(c[:2] == ["network", "rm"] for c in calls if isinstance(c, list))
+
+
+@pytest.mark.parametrize("args", [["--pg"], ["-p", "8000:8000"]], ids=["pg", "publish"])
+def test_a_full_pool_stops_a_run_the_host_network_cannot_carry(tmp_path, args):
+    # #577's Postgres load run on `host` errored on all 4900 tests, and the
+    # host network ignores -p (#577 and #573 retro).
+    clone, _ = checkout(tmp_path)
+    result, calls = dev(
+        tmp_path, *args, "true", cwd=clone, env={"STUB_NETWORK_FAILS": "pools"}
+    )
+
+    assert result.returncode == 2
+    assert "dev.sh: cannot create the network r1-dev-" in result.stderr
     assert not any(c[0] == "run" for c in calls if isinstance(c, list))
 
 

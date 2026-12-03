@@ -22,8 +22,10 @@
 # (XDG_CACHE_HOME, uv's cache in it) are the volumes PREFIX-dev-venv and
 # PREFIX-dev-cache, PREFIX being DERBYNET_TEST_PREFIX or derbynet; the run
 # takes its network and container names from PREFIX and this script's pid,
-# and removes both when it exits (D115).  Every DERBYNET_ variable of the
-# host is passed on, except DERBYNET_LOAD_LOCK, which names a host path.
+# and removes both when it exits (D115); when every docker address pool is
+# taken, a run with no --pg and no -p joins the host network instead.
+# Every DERBYNET_ variable of the host is passed on, except
+# DERBYNET_LOAD_LOCK, which names a host path.
 # The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
 # mounted read-only at its host path when it exists, so a tool reads a PR
 # body or an issue body drafted there (`plan/bin/pr-evidence N --check`,
@@ -277,17 +279,26 @@ if [ -n "$GH_WANTED" ]; then
   ENV+=(-e GH_CONFIG_DIR=/run/dev-gh)
 fi
 
-if [ -z "$JOIN" ] && ! docker network create "${LABELS[@]}" "$NETWORK" >/dev/null; then
-  # Docker's error above says why. Two #554 reviewers met `all predefined
-  # address pools have been fully subnetted`, every pool taken by some 30
-  # networks, and one retried for 75 s without knowing why (#554 retro);
-  # #572's runs got through with --network host (#572 retro).
-  die "cannot create the network $NETWORK. When docker's error above names" \
-      "the address pools, every pool is taken until a network goes:" \
-      "\`docker network ls\` lists who holds them; remove your own that no run" \
-      "uses (a SIGKILL leaves $PREFIX-dev-*). Without --pg, rerun at once with" \
-      "--network host, which needs no new network. The host's fix," \
-      "default-address-pools in /etc/docker/daemon.json, is the owner's call"
+if [ -z "$JOIN" ] && ! made="$(docker network create "${LABELS[@]}" "$NETWORK" 2>&1 >/dev/null)"; then
+  printf '%s\n' "$made" >&2
+  # `all predefined address pools have been fully subnetted`: every pool is
+  # taken by some 30 networks. Two #554 reviewers met it, one retrying 75 s
+  # without knowing why (#554 retro), and #572's, #580's and #573's
+  # implementers each stalled many minutes on it, the pre-push hook's plain
+  # dev.sh too (#573 retro). A run with no Postgres and no published port
+  # needs no network of its own, so it joins the host's, which takes no pool.
+  if [[ $made == *"fully subnetted"* ]] && [ -z "$PG_WANTED" ] && [ ${#PUBLISH[@]} -eq 0 ]; then
+    echo "dev.sh: every docker address pool is taken, so this run, which needs no" \
+         "Postgres and publishes no port, joins the host network instead of $NETWORK" >&2
+    JOIN=host NETWORK=host
+  else
+    die "cannot create the network $NETWORK. When docker's error above names" \
+        "the address pools, every pool is taken until a network goes:" \
+        "\`docker network ls\` lists who holds them; remove your own that no run" \
+        "uses (a SIGKILL leaves $PREFIX-dev-*). A run with --pg waits for a free" \
+        "pool. The host's fix, default-address-pools in /etc/docker/daemon.json," \
+        "is the owner's call"
+  fi
 fi
 if [ ${#LABELS[@]} -gt 0 ]; then
   # A volume `docker run -v` makes carries no label; create names an

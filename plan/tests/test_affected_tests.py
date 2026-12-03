@@ -8,6 +8,7 @@ import ast
 import contextlib
 import importlib.machinery
 import importlib.util
+import inspect
 import io
 import itertools
 import json
@@ -3971,6 +3972,68 @@ class WebkitRepeats(unittest.TestCase):
                          "it can't be parsed")
         self.assertEqual(TOOL.webkit_change('def broken(:\n', 'x = 1\n'),
                          "it can't be parsed")
+
+
+def ci_load_tool():
+    """plan/bin/ci-load as a module."""
+    path = REPO / 'plan' / 'bin' / 'ci-load'
+    loader = importlib.machinery.SourceFileLoader('ci_load_tool', str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class CiLoadRunsWhatThisPrints(unittest.TestCase):
+    """plan/bin/ci-load plan turns the load lines this tool prints into CI
+    load shards, and .github/workflows/ci-load.yml installs only the browsers
+    its `playwright install` names: every shard of every load line shape
+    load_repeats() can print asks for a browser CI has. #573's --browser
+    webkit twin would have failed every CI load run of a WebKit-only head,
+    and only its reviewers saw it (#573 retro)."""
+
+    CI = ci_load_tool()
+
+    def installed(self):
+        text = (REPO / '.github' / 'workflows' / 'ci-load.yml').read_text()
+        [names] = re.findall(r'playwright install (?:--with-deps )?(.+)', text)
+        return set(names.split())
+
+    def assert_ci_has_each_browser(self, out):
+        installed = self.installed()
+        for shard in self.CI.plan(out)['shards']:
+            args = shard['args']
+            browsers = [b for a, b in zip(args, args[1:]) if a == '--browser']
+            browsers += [a.split('=', 1)[1] for a in args if a.startswith('--browser=')]
+            with self.subTest(args=args):
+                self.assertLessEqual(set(browsers or ['chromium']), installed)
+
+    def test_every_flag_of_load_repeats_plans_shards_ci_can_run(self):
+        """Each mix of load_repeats()'s on/off keywords, so a keyword added
+        later is crossed with ci-load plan without anyone listing it."""
+        flags = [name for name, p in inspect.signature(TOOL.load_repeats).parameters.items()
+                 if isinstance(p.default, bool)]
+        self.assertIn('webkit', flags)
+        files = {**TREE, HELPERS: D101_HELPERS}
+
+        def module_text(name):
+            return files.get('server/' + name.replace('.', '/') + '.py')
+
+        measures = WebkitRepeats.SHEET_HEAD + '\n\ndef width(box):\n    return box.bounding_box()\n'
+        for base, head, on in itertools.product(
+                (D101_BASE, TOOL.NO_BASE), (WebkitRepeats.SHEET_HEAD, measures),
+                itertools.product((False, True), repeat=len(flags))):
+            kwargs = dict(zip(flags, on))
+            out = '\n'.join(TOOL.load_repeats(TIMER, base, head, module_text, **kwargs))
+            with self.subTest(base=base is D101_BASE, measures=head is measures, **kwargs):
+                self.assertIn(TOOL.SCRIPT, out)
+                self.assert_ci_has_each_browser(out)
+
+    def test_a_webkit_only_diff_s_whole_output_plans_shards_ci_can_run(self):
+        out = engine_diff(edit('wait_for_timeout(20)', 'wait_for_timeout(50)',
+                               ENGINE_CONFTEST), WebkitRepeats.SHEET_HEAD)
+        self.assertIn('--browser webkit', out)
+        self.assert_ci_has_each_browser(out)
 
 
 # Each way a module statement binds a name, run through Python itself
