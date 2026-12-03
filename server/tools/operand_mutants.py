@@ -105,7 +105,13 @@ hand mutants.
 A Python file read by its AST also lists each member of a set literal
 (`frozenset({...})`'s too) and of the tuple or list an `in` or `not in`
 tests, taken away with its comma (#356's review took `"range"` out of a
-lookup set, and the mutant survived).
+lookup set, and the mutant survived). And for each `x > n`, `>=`, `<` or
+`<=` whose right side is a whole-number literal, `-1` too, two `bound`
+mutants: the operator flipped (`> n` made `>= n`) and the literal moved
+one away from the values it lets through (`> n` made `> n+1`), so a test
+sits at each value beside the bound (#580's `returncode > 1` survived
+review's `> 5`).
+A literal on the left, `0 < x`, is left to hand mutants.
 """
 
 from __future__ import annotations
@@ -534,6 +540,59 @@ def is_test(path: str) -> bool:
     )
 
 
+# Each ordering against a whole-number literal: the operator it flips to, so
+# the literal itself changes sides, and the step that moves the literal so
+# the value on its other side does.
+BOUNDS = {
+    ast.Gt: (">", ">=", 1),
+    ast.GtE: (">=", ">", -1),
+    ast.Lt: ("<", "<=", -1),
+    ast.LtE: ("<=", "<", 1),
+}
+
+
+def whole(node: ast.expr) -> int | None:
+    """The whole number a literal `n` or `-n` holds, or None."""
+    sign = 1
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        node, sign = node.operand, -1
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return sign * node.value
+    return None
+
+
+def bounds(tree: ast.AST, text: str, at, touches) -> list[tuple]:
+    """Two `bound` mutants for each `x > n`, `>=`, `<` and `<=` whose right
+    side is a whole-number literal, `-n` too: the operator flipped, and `n`
+    moved one away from the values it lets through. Together they hold a test at each
+    value beside the bound. #580's `run.returncode > 1` survived review's
+    `> 5`, since its test exited 128; `> 2` dies only by a test that exits 2
+    (#580 retro)."""
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        left = node.left
+        for op, right in zip(node.ops, node.comparators, strict=True):
+            prev, left = left, right
+            value = whole(right)
+            if not (type(op) in BOUNDS and value is not None and touches(right)):
+                continue
+            sym, flipped, step = BOUNDS[type(op)]
+            gap_start = at(prev.end_lineno, prev.end_col_offset)
+            literal = at(right.lineno, right.col_offset)
+            start = text.index(sym, gap_start, literal)
+            end = at(right.end_lineno, right.end_col_offset)
+            between = text[start + len(sym) : literal]
+            old = text[start:end]
+            for new in (
+                flipped + between + text[literal:end],
+                sym + between + str(value + step),
+            ):
+                out.append((right.lineno, "bound", old, new, (start, end)))
+    return out
+
+
 def python_conditions(
     text: str, added: set[int], test: bool = False
 ) -> list[tuple[int, str, str, str, tuple[int, int]]]:
@@ -592,6 +651,7 @@ def python_conditions(
             if id(node) not in true_in_assert:
                 out.append(entry(node, "operand", "True"))
             out.append(entry(node, "operand", "False"))
+    out += bounds(tree, text, at, touches)
     # A loop's body that never runs (#345 retro); a `while` has it above.
     for node in loops:
         header = range(node.lineno, node.iter.end_lineno + 1)

@@ -117,9 +117,10 @@ AttributeError, NameError or TypeError, `failed on NAME, not an assert`),
 mutant, `PASSED` or `BROKE`. It exits 0 when the result is the one
 expected, 1 when it is not, and 2 when it refuses, when pytest errors (an
 error during collection, a usage error) or when the run passes `--timeout`
-(seconds, 900 by default), naming why. The file is restored, and checked
-against its saved bytes, on every exit, a SIGTERM, SIGINT or SIGHUP
-included; a SIGKILL leaves it mutated, and the next run refuses it.
+(seconds, 900 by default, 120 per mutant with `--listed`), naming why. The
+file is restored, and checked against its saved bytes, on every exit, a
+SIGTERM, SIGINT or SIGHUP included; a SIGKILL leaves it mutated, and the
+next run refuses it.
 
 A second SIGTERM, SIGINT or SIGHUP waits while the file is written or put
 back and the lock is taken or removed, so it can't leave either half done
@@ -1010,9 +1011,16 @@ def _main(argv: list[str] | None) -> int:
     )
     parser.add_argument("--base", default="origin/master", help="with --listed")
     parser.add_argument("--expect", choices=("fail", "pass"), default="fail")
-    parser.add_argument("--timeout", type=float, default=900, help="seconds")
+    parser.add_argument(
+        "--timeout", type=float, help="seconds: 900, or 120 per mutant with --listed"
+    )
     parser.add_argument("pytest_args", nargs="+", help="after --: node ids, -m ...")
     args = parser.parse_args(argv)
+    if args.timeout is None:
+        # #580's reviewer ran its round with no --timeout, and its first
+        # mutant hung a loop: 900 s passed before the round was stopped, all
+        # 44 not run. A listed mutant's tests take seconds (#580 retro).
+        args.timeout = 120 if args.listed else 900
     if args.listed:
         if args.old is not None or args.new is not None or args.expect != "fail":
             parser.error("--listed takes no --old, --new or --expect")
