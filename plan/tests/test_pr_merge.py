@@ -693,8 +693,8 @@ class PrMerge(unittest.TestCase):
         self.assertEqual(self.merged(), '')
 
     def test_a_pr_with_no_pull_ref_on_origin_says_to_push(self):
-        """GitHub never created refs/pull/596/head; a close and reopen did
-        not make it, a new push did (#581 retro)."""
+        """GitHub never created a PR's pull ref, and a new push made it
+        (#581 retro)."""
         head = self.commit('the PR', 'plan/AGENT-BRIEF.md')
         self.git('push', '-q', 'origin', 'HEAD:refs/heads/the-branch')
         done = self.merge(head)
