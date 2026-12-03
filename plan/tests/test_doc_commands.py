@@ -43,6 +43,8 @@ HOST_COMMANDS = {
         'measures the desktop server that serves the race (D63), not a container',
     ('plan/notes/ticket-time-profile.md', 'env -u PYTHONDONTWRITEBYTECODE'):
         "times the harness on the host's own venv, the side the container is measured against (#550)",
+    ('plan/notes/ticket-time-profile.md', '../plan/notes/ticket-time-harness.sh'):
+        "its host sides time the host's own venv against the dev image's runs (#550)",
 }
 UNREAD = ('plan/owner-decisions.md', 'plan/retros/', 'website/')
 # In prose, a span after one of these words.

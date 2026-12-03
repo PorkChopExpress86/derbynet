@@ -2,7 +2,7 @@
 
 Each run a ticket's hand-off can make, timed at least three times at one head on this machine, with what limits it and the cuts worth making. Nothing here changes a run. Each cut is a follow-up ticket, and each keeps every run D85 names unless it says which owner question it needs (section 5).
 
-**Head.** Every timed run read `53b5222b` (this branch's second commit, which changes only `plan/`). Later commits on the branch add this report and `ticket-time-runs.tsv`.
+**Head.** Every timed run, probe and harness set read `53b5222b` (this branch's second commit, which changes only `plan/`), but for harness set `v-` at `100a131b` and the `interpreter` probe at `fe8bb5c8`, later commits that change only `plan/notes/` and `plan/tests/`. Later commits on the branch add this report and `ticket-time-runs.tsv`.
 
 **Machine.** Intel i7-10700, 8 cores and 16 threads, 31 GB. Other sessions and other projects' containers share it. `-n auto` gave 16 workers in every run that used it.
 
@@ -12,7 +12,7 @@ Each run a ticket's hand-off can make, timed at least three times at one head on
 - Every run but the pre-push hook also ran with `--durations=50`. The hook's pytest half cannot take the plugin, so a separate profiling run of `source-checks.sh` gave its per-test times (section 3.1).
 - Four rounds, each in the order hook, SQLite, browser, Postgres, then the two load runs, one run at a time. Round 4 left out the load runs, whose spread was already under 1%.
 - The 1-minute load average includes the run's own processes, so a 16-worker run drives it to about 15 to 25 by itself. `load start` is the sample at the run's start.
-- `ticket-time-runs.tsv` holds one row per run: the timed runs (`r<round>-<run>`), the probes (`p-...`, not reported as run times), the harness runs (`h-`, `p-<n>-`, `u-`) and their warm-ups. The raw logs and timelines are in `~/.cache/derbynet-drafts/550/runs/` on this machine.
+- `ticket-time-runs.tsv` holds one row per run: the timed runs (`r<round>-<run>`), the probes (`p-...`, not reported as run times), the harness runs (`h-`, `p-<n>-`, `u-`, `v-`) and their warm-ups. The raw logs and timelines stayed on the measuring machine; section 6 gives the commands that make them again.
 
 **Where a round crossed another session's run.** From the lead's logs:
 - `plan/bin/pr-merge 602` ran `source-checks.sh` from about 16:32 to 16:46 UTC, over the first 7 min of r1-hook.
@@ -84,18 +84,20 @@ Phases from the stamped log, seconds, rounds 1 to 4:
 
 ## 4. The container's harness gap
 
-The prototype at 41e3b629 measured `ui/tests/browser/test_harness.py` at 16.4 to 17.0 s on the host and 20.1 to 20.3 s in its image. At `53b5222b`, with #549's dev image, three sets of five interleaved runs each (196 tests, `-n auto`, each run's wall-clock as `ticket-time-runs.tsv` gives it):
+The prototype at 41e3b629 measured `ui/tests/browser/test_harness.py` at 16.4 to 17.0 s on the host and 20.1 to 20.3 s in its image. With #549's dev image, four sets of interleaved runs (196 tests, `-n auto`, each run's wall-clock as `ticket-time-runs.tsv` gives it, median and range): five pairs each at `53b5222b`, and six for `v-` at `100a131b`, which changes only `plan/`:
 
 | Set | Host | Container | Load average |
 |---|---|---|---|
 | `h-`: host venv with no bytecode written, on CPython 3.15.2 | 28.4 s (28.2 to 29.0) | 25.0 s (24.6 to 25.2) | 17 to 26 |
 | `p-<n>-`: host venv on CPython 3.14.10 with bytecode written | 20.9 s (20.6 to 21.7) | 24.7 s (24.4 to 25.1) | 16 to 33 |
 | `u-`: the container with uv's CPython 3.14.10 mounted, against the image's | 21.8 s (21.4 to 22.0) | 25.1 s (24.7 to 25.3) | 13 to 28 |
+| `v-`: the host as in `p-`, against the container with uv's CPython as in `u-` | 21.2 s (20.8 to 21.3) | 21.5 s (21.2 to 22.0) | 13 to 26 |
 
-- **The first set is not the gap.** This shell exports `PYTHONDONTWRITEBYTECODE=1`, and `uv` picked CPython 3.15.2 for the host venv. So the host compiled every module of its venv in each of its 17 processes, and its `django.setup()` took 1.26 to 1.30 s against the container's 0.60 to 0.68 s. With bytecode written and Python 3.14, the second set gives the gap the prototype saw: 3.8 s.
-- **Where the 3.8 s goes,** from the timelines' medians (host against container): the start before pytest's configure (uv's on the host, dev.sh's and uv's in the container), 0.9 s against 2.3 s (1.4 s); the workers' configure from 0.84 to 2.37 s after the controller's against 1.51 to 4.03 s, and the first test at 2.8 s against 4.2 s (1.4 s); the first test's setup on each worker 6.0 s against 6.8 s, which shows in the tests' span 16.2 s against 17.0 s (0.8 s). These sum to 3.6 s.
-- **The interpreter is the cause of all but `dev.sh`'s share.** The image's `/usr/local/bin/python3.14` ran a 5 million step loop in 0.64 to 0.85 s, and uv's CPython in the same container in 0.38 to 0.42 s; nine standard library imports took 0.26 to 0.28 s against 0.056 to 0.058 s. The image has 87 `.pyc` files beside 1059 standard library `.py` files, in a folder its user cannot write, so every process compiles them again. With uv's CPython in the container (set `u-`), the harness took 21.8 s, 0.9 s over the host, and that 0.9 s is `dev.sh`'s start (wall minus span 1.8 s against 0.9 s).
-- **Ruled out:** the disk (a host venv on the NVMe root disk imported in the same time as one on `/mnt/samsung`, 0.45 s against 0.44 s), the venv's bytecode in the container (the venv's `.pyc` files exist and are written), the number of workers (16 on both), and, from the prototype, `--ipc=host` and process spawn cost.
+- **The first set is not the gap.** This shell exports `PYTHONDONTWRITEBYTECODE=1`, and `uv` picked CPython 3.15.2 for the host venv. So the host compiled every module of its venv in each of its 17 processes: with bytecode written and Python 3.14, the same host took 20.9 s against 28.4 s, and the second set gives the gap the prototype saw: 3.8 s.
+- **Where the 3.8 s goes,** from the timelines' medians (host against container): the start, wall minus the plugin's span (uv's on the host, dev.sh's and uv's in the container), 0.9 s against 2.4 s (1.5 s); the workers' configure from 0.84 to 2.37 s after the controller's against 1.51 to 4.03 s, and the first test at 2.8 s against 4.2 s (1.4 s); the first test's setup on each worker 6.0 s against 6.8 s, which shows in the tests' span 16.2 s against 17.0 s (0.8 s). These sum to 3.7 s.
+- **`dev.sh`'s share,** from set `v-`, which alternates the host with the container on uv's CPython: the container is 0.35 s slower by median, and slower in each of the six pairs, by 0.2 to 0.8 s. Its start is 2.0 s against the host's 0.9 s (1.9 to 2.0 s against 0.8 to 1.1 s), so `dev.sh`'s start costs 1.1 s, and the container gets 0.65 s of it back in a shorter tests' span (15.7 s against 16.35 s), which this report does not explain. Of set `p-`'s 1.5 s start gap, then, about 1.1 s is `dev.sh` and the rest the image's interpreter: in set `u-` the start took 2.3 s on the image's Python against 1.8 s on uv's.
+- **The image's interpreter is the rest.** `interpreter_probe.py` (probe `interpreter`, at `fe8bb5c8`, three rounds, both interpreters in one container through their venvs), the image's `/usr/local/bin/python3.14` against uv's CPython 3.14.10: a 5 million step loop took 0.147 to 0.159 s against 0.087 to 0.097 s; importing nine standard library modules 0.165 to 0.186 s against 0.043 to 0.048 s; 16 interpreters importing pytest, xdist, pytest-django, pytest-playwright, Playwright and Django at once 0.90 to 0.95 s against 0.49 to 0.53 s. The loop imports nothing, so the image's build also runs bytecode about 1.6 times slower. The image's `/usr/local/lib/python3.14` holds 1059 `.py` files, site-packages included, 655 of them the standard library alone, and 87 `.pyc` files, in a folder its user cannot write, so every process compiles the rest of what it imports again. uv's holds 259 `.pyc` beside the same 655 standard library `.py` files. With uv's CPython in the container (set `u-`), the harness took 21.8 s against 25.1 s on the image's.
+- **Ruled out:** the venv's bytecode in the container (the venv's `.pyc` files exist and are written), the number of workers (16 on both), and, from the prototype, `--ipc=host` and process spawn cost.
 - **What it costs the suites:** one full SQLite run on uv's CPython in the container spent 2514 s of worker time in tests outside `tests/test_pytest_under_load.py`, against 2506 to 2590 s on the image's, so the full suites gain only their start-up (`p-sqlite-uvpy`, whose three failures are source scans that walked the probe's venv under `server/var/`).
 
 ## 5. Cuts
@@ -105,7 +107,7 @@ Each is drafted as a follow-up ticket. D85's runs are the affected tests, the re
 | Cut | Saves (measured) | D85's runs | Follow-up draft |
 |---|---|---|---|
 | `finish()` releases every hand-off in `tests/test_pytest_under_load.py` | about 370 s of the hook; 250 to 370 s of each full run (329 s against 580 s on SQLite, one run) | all kept; no assertion changes | `followup-finish-go.md` |
-| `source-checks.sh`'s whole run puts its pytest half on xdist and plan/tests on every core or beside it | about 600 to 700 s of the hook (pytest half 98 to 288 s against 693 to 763 s; plan/tests 32 s against 188 s) | all kept; the hook's run still counts for D112 and D129 | `followup-source-checks-xdist.md` |
+| `source-checks.sh`'s whole run puts its pytest half on xdist and plan/tests on every core or beside it | alone, about 560 s of the hook (530 to 600 s over the four hooks: pytest half 288 s against 669 to 733 s, plan/tests 32 s against 182 to 188 s); with the `finish()` fix also in, the two cuts together about 750 s (pytest half 98 s) | all kept; the hook's run still counts for D112 and D129 | `followup-source-checks-xdist.md` |
 | The full suites take `--dist worksteal`, after the tests that depend on their order are fixed | about 100 s of each full run after the first cut (the workers ran out from 133 to 293 s); 240 s on SQLite and 310 s on Postgres before it, from one run each | all kept | `followup-worksteal.md` |
 | The repeats under load run with `-n 8` | about 160 s of each load run (195 s against 358 s, one run) | counts kept; **owner question**: twice the browsers beside the busy loops is more load per test, and may change which flakes the repeats find | `followup-load-workers.md` |
 | The dev image's Python imports its standard library from bytecode, or the image uses uv's CPython | about 3 s of each pytest run in the image (21.8 s against 25.1 s on the harness) | all kept | `followup-image-python.md` |
@@ -116,7 +118,9 @@ Not proposed: collection (17 to 20 s of each full run, all workers at once), the
 
 ## 6. Reproducing the numbers
 
-From `server/`, with `DERBYNET_TEST_PREFIX` set and `OUT` a new folder under `var/` (git ignores it, and the dev image sees it at its host path). `ticket-time.sh` exports `DERBYNET_TIMELINE_DIR`, which `dev.sh` passes on, and the plugin needs its folder on `PYTHONPATH`:
+From `server/` in a clone, with `DERBYNET_TEST_PREFIX` set. Each command writes a new folder under `var/ticket-time/`, which it makes (git ignores `var/`, and the dev image sees it at its host path). `ticket-time.sh` exports `DERBYNET_TIMELINE_DIR`, which `dev.sh` passes on, and the plugin needs its folder on `PYTHONPATH`. A run's `result` gives its wall-clock and load, its `run.log` the `--durations=50` lines and the stamped phases, and `ticket_timeline.py` on its `timeline/` the rest: the time before the first test, each worker's busy time and end, the tail and the share of worker time in tests. Each row of `ticket-time-runs.tsv` is those two.
+
+### The timed runs (section 1)
 
 ```sh
 PLUG="-p ticket_timeline --durations=50"
@@ -137,10 +141,58 @@ The load runs' node ids are what `plan/bin/affected-tests` printed for a scratch
 - `ui/tests/browser/test_replay.py::test_now_racing_columns_take_the_next_lineup_at_the_first_poll_after_a_replay`
 - `ui/tests/browser/test_replay.py::test_a_poll_reply_that_lands_during_a_replay_is_applied`
 
-The host side of the harness gap needs the host's own venv, which only the host can run, with bytecode on and Python 3.14:
+### The probes (sections 3 and 4)
+
+Each probe is one run of `../plan/notes/ticket-time-probes.sh NAME` into `var/ticket-time/p-NAME/`. The script holds each probe's command line.
+
+| NAME | Its numbers |
+|---|---|
+| `sourcechecks` | 3.1: the pytest half's 666 s, 617 s of its 664 s of test time in `tests/test_pytest_under_load.py` |
+| `sourcechecks-xdist` | 3.1 and 5: the pytest half on xdist, 288 s |
+| `sourcechecks-fixed-xdist` | 3.1 and 5: the same with the `finish()` fix, 98 s |
+| `plantests` | 3.1: plan/tests' slowest files under pytest on one core, of 187 s of test time |
+| `plantests-xdist` | 3.1 and 5: plan/tests with `-n auto`, 32 s, and its two collection errors |
+| `waiter-head`, `waiter-fixed` | 3.1: the six waiter cases, 374.5 s and 7.3 s |
+| `underload-head`, `underload-fixed` | 3.1: the whole file, 617.8 s and 248.9 s |
+| `sqlite-fixed` | 3.2 and 5: the full SQLite run with the fix, 329 s |
+| `sqlite-worksteal`, `pg-worksteal` | 3.2 and 5: 341 s and 391 s, and their failures |
+| `browser-n8` | 3.3: the browser suite on 8 workers, 296 s |
+| `load8` | 3.4 and 5: a load run with `-n 8`, 195 s |
+| `flake-sqlite`, `flake-pg` | 3.4: 19 and 16 failures of 200 |
+| `sqlite-uvpy` | 4: a full SQLite run on uv's CPython in the dev image |
+| `interpreter` | 4: `interpreter_probe.py` on the image's Python and on uv's, three rounds |
+
+A `-fixed` probe makes a worktree of HEAD at `~/.cache/derbynet-ticket-time/fixed` (`FIXED` names another), applies the `finish()` fix there, runs, copies its folder back and removes the worktree. The fix is one line of `tests/test_pytest_under_load.py`:
+
+```diff
+-        if folder.is_dir() and list(folder.glob("test_*.py")):
++        if folder.is_dir():
+```
+
+To apply it by hand in a scratch clone and run the file:
+
+```sh
+sed -i 's/if folder.is_dir() and list(folder.glob("test_\*.py")):/if folder.is_dir():/' tests/test_pytest_under_load.py
+tools/dev.sh uv run pytest tests/test_pytest_under_load.py
+```
+
+The `uvpy` probes and `interpreter` mount uv's CPython 3.14.10 from `~/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu` (`UVPY` names another) and keep its venv in `var/venv-uvpy`.
+
+### The harness gap (section 4)
+
+`../plan/notes/ticket-time-harness.sh ROUNDS TAG SIDE ...` runs `ui/tests/browser/test_harness.py` on each side in turn, ROUNDS times, into `var/ticket-time/TAG-I-SIDE/`. Each set followed one warm-up round under the tag with a `w` added:
+
+```sh
+../plan/notes/ticket-time-harness.sh 5 h host-nopyc image
+../plan/notes/ticket-time-harness.sh 5 p host image
+../plan/notes/ticket-time-harness.sh 5 u image uvpy
+../plan/notes/ticket-time-harness.sh 6 v host uvpy
+```
+
+Its `host` side needs the host's own venv, which only the host can run, with bytecode on and Python 3.14. Bare, without the timing, it is:
 
 ```sh
 env -u PYTHONDONTWRITEBYTECODE UV_PROJECT_ENVIRONMENT=$PWD/var/venv314 uv run --locked --python 3.14 pytest -n auto -m browser ui/tests/browser/test_harness.py
 ```
 
-Its container side is `tools/dev.sh uv run --locked pytest -n auto -m browser ui/tests/browser/test_harness.py`, and uv's CPython in the container adds `-v ~/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu:/uvpy:ro -e UV_PYTHON=/uvpy/bin/python3.14 -e UV_PROJECT_ENVIRONMENT=$PWD/var/venv-uvpy` to `tools/dev.sh` (after one `uv sync --locked` the same way). Remove both venvs from `var/` afterwards: the source scans walk `server/var/`.
+Remove `var/venv314` and `var/venv-uvpy` afterwards: the source scans walk `server/var/`.
