@@ -3587,6 +3587,274 @@ class LoadRepeats(unittest.TestCase):
         self.assertNotIn('pytest-under-load.sh', out)
 
 
+# D150's stand-in: a browser conftest with a WebKit-only branch, a
+# Chromium-only one, and code both engines run.
+ENGINE_CONFTEST = '''import pytest
+
+
+def _chromium(page):
+    return page.context.browser.browser_type.name == "chromium"
+
+
+def settle(page):
+    page.evaluate("1")
+    if not _chromium(page):
+        page.wait_for_timeout(20)
+        return
+    page.evaluate("2")
+'''
+ENGINES = 'server/ui/tests/browser/engines.py'
+WEBKIT_CMD = ('tools/dev.sh --lock tools/pytest-under-load.sh --browser webkit -m browser '
+              '-n 4 --count 25 ')
+# Each kind of code webkit_lines() reads, beside code it leaves to both engines.
+ENGINE_KINDS = '''def f(page, name):
+    a = 1
+    if name == "chromium":
+        b = 2
+    else:
+        c = 3
+    d = (
+        4
+        if name == "webkit"
+        else 5
+    )
+    e = {
+        "chromium": 6,
+        "webkit": 7,
+    }
+    g = {**h, "x": 8}
+    return a
+
+
+def _webkit_wait(page):
+    return 9
+
+
+def test_webkit_names(page):
+    return 10
+
+
+class WebkitSide:
+    k = 11
+
+
+WEBKIT_TEXT = 12
+WEBKIT_MS: int = 13
+OTHER: int = 14
+m, n = 15, 16
+if m:
+    pass
+else:
+    p = 17
+'''
+
+
+def engine_diff(conftest_head, sheet_head, engines=None, engines_head=None):
+    """The tool's output for a branch that turns the browser conftest from
+    ENGINE_CONFTEST into `conftest_head`, test_sheet.py from D101_BASE into
+    `sheet_head`, and ui/tests/browser/engines.py from `engines` into
+    `engines_head` (None: no such file there)."""
+    env = git_env()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def git(*argv):
+            subprocess.run(['git', *argv], cwd=root, env=env, check=True,
+                           capture_output=True)
+
+        def write(files):
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+
+        write({**TREE, HELPERS: D101_HELPERS, CONFTEST: ENGINE_CONFTEST, SHEET: D101_BASE})
+        if engines is not None:
+            write({ENGINES: engines})
+        git('init', '-q', '-b', 'master')
+        git('add', '.')
+        git('commit', '-q', '-m', 'base')
+        write({CONFTEST: conftest_head, SHEET: sheet_head})
+        if engines_head is None:
+            (root / ENGINES).unlink(missing_ok=True)
+        else:
+            write({ENGINES: engines_head})
+        git('add', '-A')
+        git('commit', '-q', '-m', 'change')
+        return subprocess.run(
+            [sys.executable, '-I', str(AFFECTED), 'HEAD~1'], cwd=root, env=env,
+            capture_output=True, text=True, check=True).stdout
+
+
+class WebkitRepeats(unittest.TestCase):
+    """D150: when a diff changes code that runs only under WebKit, the
+    tests D101 picks also repeat under load with --browser webkit, at
+    D101's count; a diff with no WebKit-only change repeats in Chromium
+    alone (#573)."""
+
+    SHEET_HEAD = edit('name=f"Stop lane {lane}"', 'name=f"Stop {lane}"')
+    PICKED = f'{TIMER}::test_races {TIMER}::TestBoard::test_two\n'
+
+    def test_a_webkit_only_branch_repeats_d101s_tests_in_webkit_too(self):
+        out = engine_diff(edit('wait_for_timeout(20)', 'wait_for_timeout(50)',
+                               ENGINE_CONFTEST), self.SHEET_HEAD)
+        self.assertIn('  It changes code that runs only under WebKit, so each command '
+                      'also runs with --browser webkit (D150):\n'
+                      f'    {CONFTEST}: line 11: page.wait_for_timeout(50)\n', out)
+        self.assertIn('      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 '
+                      f'--count 25 {self.PICKED}'
+                      f'      {WEBKIT_CMD}{self.PICKED}', out)
+        self.assertEqual(out.count('--browser webkit -m'), 1)
+
+    def test_a_change_to_shared_code_repeats_in_chromium_alone(self):
+        out = engine_diff(edit('evaluate("1")', 'evaluate("3")', ENGINE_CONFTEST),
+                          self.SHEET_HEAD)
+        self.assertIn('  It changes no code that runs only under WebKit, so they run in '
+                      'Chromium alone (D150).\n', out)
+        self.assertIn(f'--count 25 {self.PICKED}', out)
+        self.assertNotIn('--browser webkit', out)
+
+    def test_a_chromium_only_change_repeats_in_chromium_alone(self):
+        out = engine_diff(edit('evaluate("2")', 'evaluate("4")', ENGINE_CONFTEST),
+                          self.SHEET_HEAD)
+        self.assertIn('Chromium alone (D150)', out)
+        self.assertNotIn('--browser webkit', out)
+
+    def test_a_diff_with_no_engine_code_repeats_in_chromium_alone(self):
+        out = engine_diff(ENGINE_CONFTEST, self.SHEET_HEAD)
+        self.assertIn('Chromium alone (D150)', out)
+        self.assertNotIn('--browser webkit', out)
+
+    def test_a_webkit_change_with_no_test_to_pick_says_so(self):
+        out = engine_diff(edit('wait_for_timeout(20)', 'wait_for_timeout(50)',
+                               ENGINE_CONFTEST), D101_BASE)
+        self.assertIn('Repeats under load: no browser test file changed.\n'
+                      '  It changes code that runs only under WebKit, but D101 picks no '
+                      f'test to repeat in WebKit (D150):\n    {CONFTEST}: line 11: ', out)
+        self.assertNotIn('--browser webkit -m', out)
+
+    def test_a_new_file_counts_each_webkit_line(self):
+        out = engine_diff(ENGINE_CONFTEST, self.SHEET_HEAD,
+                          engines_head='if name == "webkit":\n    a = 1\n')
+        self.assertIn(f'    {ENGINES}: line 1: if name == "webkit":\n', out)
+        self.assertIn(f'      {WEBKIT_CMD}{self.PICKED}', out)
+
+    def test_a_deleted_file_counts_the_webkit_lines_it_had(self):
+        out = engine_diff(ENGINE_CONFTEST, self.SHEET_HEAD,
+                          engines='a = 1\nif name == "webkit":\n    b = 2\n')
+        self.assertIn(f'    {ENGINES}: line 2 at BASE: if name == "webkit":\n', out)
+        self.assertIn(f'      {WEBKIT_CMD}{self.PICKED}', out)
+        out = engine_diff(ENGINE_CONFTEST, self.SHEET_HEAD, engines='a = 1\n')
+        self.assertNotIn('--browser webkit', out)
+
+    def test_stdin_counts_every_line_of_a_changed_file(self):
+        tree = {**TREE, CONFTEST: ENGINE_CONFTEST}
+        out = run(CONFTEST, 'server/ui/tests/browser/test_dashboard.py', tree=tree)
+        self.assertIn(f'    {CONFTEST}: line 10: if not _chromium(page):\n', out)
+        self.assertIn(f'      {WEBKIT_CMD}ui/tests/browser/test_dashboard.py\n', out)
+        out = run('server/ui/tests/browser/test_dashboard.py', tree=tree)
+        self.assertNotIn('--browser webkit', out)
+
+    def test_only_python_of_the_browser_folder_counts(self):
+        text = 'if browser_name == "webkit":\n    x = 1\n'
+        tree = {**TREE, 'server/ui/tests/test_engines.py': text,
+                'server/ui/tests/browser/engines.txt': text}
+        out = run('server/ui/tests/test_engines.py', 'server/ui/tests/browser/engines.txt',
+                  'website/settings.php', 'server/ui/tests/browser/test_dashboard.py',
+                  tree=tree)
+        self.assertIn('Chromium alone (D150)', out)
+        tree['server/ui/tests/browser/engines.py'] = text
+        out = run('server/ui/tests/browser/engines.py',
+                  'server/ui/tests/browser/test_dashboard.py', tree=tree)
+        self.assertIn('engines.py: line 1: if browser_name == "webkit":\n', out)
+
+    def assert_webkit_twin(self, head, postgres, wrapper, pg, targets):
+        """load_repeats() with `webkit` prints the Chromium command of
+        `targets`, then the same one with --browser webkit; without it, no
+        WebKit line."""
+        files = {**TREE, HELPERS: D101_HELPERS}
+
+        def module_text(name):
+            return files.get('server/' + name.replace('.', '/') + '.py')
+
+        out = '\n'.join(TOOL.load_repeats(TIMER, D101_BASE, head, module_text, postgres,
+                                          webkit=True)) + '\n'
+        self.assertIn(f'      {wrapper} tools/pytest-under-load.sh {pg}-m browser '
+                      f'-n 4 --count 25 {targets}'
+                      f'      {wrapper} tools/pytest-under-load.sh {pg}--browser '
+                      f'webkit -m browser -n 4 --count 25 {targets}', out)
+        out = '\n'.join(TOOL.load_repeats(TIMER, D101_BASE, head, module_text,
+                                          postgres)) + '\n'
+        self.assertNotIn('webkit', out)
+
+    def test_the_webkit_line_repeats_the_picked_tests(self):
+        self.assert_webkit_twin(self.SHEET_HEAD, False, 'tools/dev.sh --lock', '',
+                                self.PICKED)
+
+    def test_the_webkit_line_runs_on_postgres_with_the_chromium_line(self):
+        self.assert_webkit_twin(self.SHEET_HEAD, True, 'tools/dev.sh --lock --pg',
+                                '--postgres ', self.PICKED)
+
+    def test_the_webkit_line_repeats_a_whole_file_fallback(self):
+        self.assert_webkit_twin(edit('LANES = 4', 'LANES = 6'), False, 'tools/dev.sh --lock',
+                                '', f'{TIMER}\n')
+
+    def test_each_engine_condition_names_its_side(self):
+        """True: the condition holds only under WebKit; False: only under
+        Chromium; None: it tests no engine."""
+        cases = {
+            'name == "webkit"': True, '"webkit" == name': True,
+            'name != "chromium"': True, 'not _chromium(page)': True,
+            'name == "chromium"': False, 'name != "webkit"': False,
+            '_chromium(page)': False, 'not name != "chromium"': False,
+            'not not _chromium(page)': False, 'conftest._chromium(page)': False,
+            'name == "firefox"': None, 'name == other': None,
+            'name < "webkit"': None, 'name in ("webkit",)': None,
+            'a == "webkit" == b': None, '"chromium" == "webkit"': None,
+            'chromium(page)': None, 'page': None, '-_chromium(page)': None,
+        }
+        self.assertEqual({source: TOOL.webkit_side(ast.parse(source, mode='eval').body)
+                          for source in cases}, cases)
+
+    def test_each_kind_of_webkit_code_counts_and_its_neighbours_do_not(self):
+        cases = (
+            ('a = 1', 'a = 10', None),
+            ('b = 2', 'b = 20', None),
+            ('c = 3', 'c = 30', 'line 6: c = 30'),
+            ('if name == "chromium"', 'if "chromium" == name',
+             'line 3: if "chromium" == name:'),
+            ('        4\n', '        40\n', 'line 8: 40'),
+            ('if name == "webkit"', 'if "webkit" == name', 'line 9: if "webkit" == name'),
+            ('else 5', 'else 50', None),
+            ('"chromium": 6', '"chromium": 60', None),
+            ('"webkit": 7', '"webkit": 70', 'line 14: "webkit": 70,'),
+            ('"x": 8', '"x": 80', None),
+            ('return 9', 'return 90', 'line 21: return 90'),
+            ('return 10', 'return 100', None),
+            ('k = 11', 'k = 110', 'line 29: k = 110'),
+            ('TEXT = 12', 'TEXT = 120', 'line 32: WEBKIT_TEXT = 120'),
+            ('MS: int = 13', 'MS: int = 130', 'line 33: WEBKIT_MS: int = 130'),
+            ('int = 14', 'int = 140', None),
+            ('15, 16', '15, 160', None),
+            ('p = 17', 'p = 170', None),
+        )
+        self.assertEqual(
+            [(old, TOOL.webkit_change(ENGINE_KINDS, edit(old, new, ENGINE_KINDS)))
+             for old, new, _ in cases],
+            [(old, expected) for old, _, expected in cases])
+
+    def test_a_removed_webkit_line_counts_at_base(self):
+        text = 'if name == "webkit":\n    a = 1\n    b = 2\n'
+        self.assertEqual(TOOL.webkit_change(text, edit('    b = 2\n', '', text)),
+                         'line 3 at BASE: b = 2')
+        self.assertIsNone(TOOL.webkit_change(text, text))
+
+    def test_a_file_that_cannot_be_parsed_counts(self):
+        self.assertEqual(TOOL.webkit_change('x = 1\n', 'def broken(:\n'),
+                         "it can't be parsed")
+        self.assertEqual(TOOL.webkit_change('def broken(:\n', 'x = 1\n'),
+                         "it can't be parsed")
+
+
 # Each way a module statement binds a name, run through Python itself
 # (plan/AGENT-BRIEF.md: a rule that mirrors a parser is built from a sweep).
 # #320's bindings() missed a module-level walrus until review (H4).
