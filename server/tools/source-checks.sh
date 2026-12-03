@@ -112,6 +112,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider "${quick[@]}" 
   tests/test_php_cite_lines.py \
   tests/test_clamp_claims.py \
   tests/test_deviations.py \
+  tests/test_dev_image_ships.py \
   tests/test_parity_gate_ci.py \
   tests/test_pytest_under_load.py \
   tests/test_network_changed.py \

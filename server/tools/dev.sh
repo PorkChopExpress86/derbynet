@@ -49,7 +49,8 @@
 #   --network NET  joins the network NET, which the caller made and
 #                removes, instead of making one, so the command reaches a
 #                container of the caller's by name, as the verify skill's
-#                helpers reach its server (#552).
+#                helpers reach its server (#552).  --pg refuses `host`,
+#                `bridge` and `none`, which resolve no container name.
 #   --detach NAME  needs --network and takes no --pg: runs COMMAND in the
 #                background as the container NAME, with no --rm, and exits 0
 #                once docker has started it, leaving it to the caller to
@@ -131,6 +132,15 @@ done
 # What dev.sh makes goes when it exits, and a detached container outlives it.
 if [ -n "$DETACH" ] && { [ -z "$JOIN" ] || [ -n "$PG_WANTED" ]; }; then
   die "--detach needs --network and takes no --pg: what dev.sh makes goes when it exits"
+fi
+# Docker's own networks resolve no container name, so DATABASE_URL's host
+# would not resolve: #577's load run on `host` errored on all 4900 tests
+# (#577 retro).
+if [ -n "$PG_WANTED" ]; then
+  case "$JOIN" in
+    host|bridge|none)
+      die "--pg takes no --network $JOIN: Docker's host, bridge and none networks resolve no container name, so no test reaches Postgres" ;;
+  esac
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -270,12 +280,14 @@ fi
 if [ -z "$JOIN" ] && ! docker network create "${LABELS[@]}" "$NETWORK" >/dev/null; then
   # Docker's error above says why. Two #554 reviewers met `all predefined
   # address pools have been fully subnetted`, every pool taken by some 30
-  # networks, and one retried for 75 s without knowing why (#554 retro).
+  # networks, and one retried for 75 s without knowing why (#554 retro);
+  # #572's runs got through with --network host (#572 retro).
   die "cannot create the network $NETWORK. When docker's error above names" \
       "the address pools, every pool is taken until a network goes:" \
       "\`docker network ls\` lists who holds them; remove your own that no run" \
-      "uses (a SIGKILL leaves $PREFIX-dev-*). The host's fix, default-address-pools" \
-      "in /etc/docker/daemon.json, is the owner's call"
+      "uses (a SIGKILL leaves $PREFIX-dev-*). Without --pg, rerun at once with" \
+      "--network host, which needs no new network. The host's fix," \
+      "default-address-pools in /etc/docker/daemon.json, is the owner's call"
 fi
 if [ ${#LABELS[@]} -gt 0 ]; then
   # A volume `docker run -v` makes carries no label; create names an
