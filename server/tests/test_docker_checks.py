@@ -13,6 +13,7 @@ gave 4 passed in #58's retro review (tests/workflow_steps.py).
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -732,10 +733,12 @@ def run_checks(tmp_path: Path, *args: str, **env: str) -> subprocess.CompletedPr
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     # `docker ps --format` lists DOCKER_PS_NAMES as the running containers,
-    # and each listing cleanup reads lists DOCKER_LEFT_NAMES.
+    # each listing cleanup reads lists DOCKER_LEFT_NAMES, and dev.sh's
+    # `docker run` exits DEV_RUN_STATUS.
     (bin_dir / "docker").write_text(
         f'#!/bin/sh\necho "$*" >> {tmp_path / "docker.log"}\n'
         'case "$*" in "ps --format "*) printf %s "${DOCKER_PS_NAMES:-}" ;;\n'
+        '  "run --rm -i --init "*) exit "${DEV_RUN_STATUS:-0}" ;;\n'
         '  "ps -a "*|"volume ls "*|"network ls "*)\n'
         '    printf %s "${DOCKER_LEFT_NAMES:-}" ;;\n'
         "esac\nexit 0\n"
@@ -794,6 +797,8 @@ def test_cleanup_spares_what_a_dev_sh_run_under_the_prefix_made(tmp_path):
     assert done.stderr == "FAILED: no check named nosuch\n"
     removals = [c for c in docker_calls(tmp_path) if c.split()[:2] != ["run", "--rm"]]
     removals = [c for c in removals if c.startswith(("rm ", "volume rm", "network rm"))]
+    # dev_image's dev.sh removes the container it made itself, by its pid.
+    removals = [c for c in removals if not re.match(r"rm -f -v t561a-dev-\d+ ", c)]
     assert removals == [
         "rm -f t561a-tls1",
         "volume rm t561a-tls1",
@@ -871,3 +876,745 @@ def test_a_port_held_by_no_listener_is_free(tmp_path, taken_port):
             README_HTTPS_PORT="0",
         )
     assert "is taken" not in done.stderr
+
+
+# The tools checks.sh may run on the host.  D146 names docker, bash, git
+# and gh; then coreutils; and, beyond D146's list and pending the owner's
+# confirmation (#579), the Debian-essential grep, sed, awk, find, xargs, tar
+# and cmp, which most of checks.sh's assertions use and which would each
+# cost a container start in the dev image, and hostname, which the README's
+# own commands need on the user's host.  Every other tool runs in the dev
+# image, through checks.sh's in_dev.
+COREUTILS = set(
+    "basename cat chmod chown cp cut date dd df dirname du echo env expr false"
+    " head id install ln ls md5sum mkdir mktemp mv nice nproc od paste printf"
+    " readlink realpath rm rmdir seq sha256sum sleep sort stat tail tee test"
+    " timeout touch tr true uname uniq wc whoami yes".split()
+)
+HOST_BASELINE = (
+    {"docker", "bash", "git", "gh"}
+    | COREUTILS
+    | {"grep", "sed", "awk", "find", "xargs", "tar", "cmp", "hostname"}
+)
+BUILTINS = set(
+    ". : [ [[ break builtin cd command compgen continue declare eval exec exit"
+    " export local printf pwd read readonly return set shift source trap type"
+    " umask unset wait".split()
+)
+# The words after these are a command, but after for and case.
+KEYWORDS = set(
+    "if then else elif fi do done while until case esac for ! { } time".split()
+)
+# Commands that run the next command word they are given as a program, so a
+# function of checks.sh's there is a host tool of the same name.
+RUNS_NEXT = {"timeout", "xargs", "env", "command", "exec", "nice"}
+BARE = re.compile(r"[A-Za-z][\w.+-]*")
+ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+# What code_only() puts in place of a quote, a comment's text and the like.
+QUOTED = "\x01"
+FUNCTION_DEF = re.compile(r"^\s*([A-Za-z_][\w-]*)\(\) \{", re.M)
+TOKEN = re.compile(
+    r"(?P<redir>\d*(?:<<<|<<-?|>>|>&|<&|&>|>\||<>|<|>)(?:\d+-?|-)?)"
+    r"|(?P<op>\$\(|;;|&&|\|\||[|;&()\n])"
+    r"|(?P<space>[ \t\v]+)"
+    r"|(?P<word>[^\s|;&()<>]+)"
+)
+
+
+def code_only(text: str, strings: list[str]) -> str:
+    """The script with its comments and quoted heredoc bodies gone, and each
+    quoted text, `${...}` and arithmetic expansion, and `[[ ]]`'s own
+    parentheses, `&&` and `||`, made QUOTED, keeping each `$(...)` inside a
+    double quote or an unquoted heredoc.  A backquote is read as `$(` and
+    `)`.  A quote starts with QUOTED, its index in `strings` and `\\x02`,
+    and `strings` gets its text.  A line break inside any of these, or after
+    a `\\`, is `\\v`, so lines keep their numbers."""
+    out: list[str] = []
+    stack = ["code"]
+    depth = [0]
+    quotes: list[tuple[int, int]] = []
+    heredocs: list[tuple[str, bool]] = []
+    i = 0
+
+    def skip_to(end: int) -> None:
+        nonlocal i
+        out.append(QUOTED + "\v" * text.count("\n", i, end))
+        i = end
+
+    def quote(body: str) -> str:
+        strings.append(body)
+        return f"{QUOTED}{len(strings) - 1}\x02"
+
+    def matching(start: int, open_: str, close: str) -> int:
+        level, j = 0, start
+        while True:
+            if text[j] == open_:
+                level += 1
+            elif text[j] == close:
+                level -= 1
+                if level == 0:
+                    return j + 1
+            j += 1
+
+    while i < len(text):
+        c, state = text[i], stack[-1]
+        if c == "`":
+            if state == "bq":
+                stack.pop()
+                out.append(")")
+            else:
+                stack.append("bq")
+                out.append("$(")
+            i += 1
+        elif state == "dq":
+            if c == '"':
+                stack.pop()
+                index, start = quotes.pop()
+                strings[index] = text[start + 1 : i]
+                out.append(QUOTED)
+                i += 1
+            elif c == "\\":
+                skip_to(i + 2)
+            elif text.startswith("${", i):
+                skip_to(matching(i + 1, "{", "}"))
+            elif text.startswith("$(", i) and not text.startswith("$((", i):
+                stack.append("subst")
+                depth.append(0)
+                out.append("$(")
+                i += 2
+            else:
+                skip_to(i + 1)
+        elif c == "\n":
+            out.append(c)
+            i += 1
+            for delimiter, quoted in heredocs:
+                last = re.compile(rf"^[ \t]*{delimiter}[ \t]*$\n?", re.M).search(
+                    text, i
+                )
+                body, i = text[i : last.start()], last.end()
+                if quoted:
+                    out.append("\v" * body.count("\n"))
+                else:
+                    # The host expands its `$(...)`, as in a double quote.
+                    inner = code_only('"' + body.replace('"', '\\"') + '"', strings)
+                    out.append(": " + inner.replace("\n", "\v") + " ;")
+                out.append("\v")
+            heredocs.clear()
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;|&("):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif c == "\\":
+            # An escaped letter is that letter: `\\curl` runs curl.
+            after = text[i + 1 : i + 2]
+            out.append("\v" if after == "\n" else after if after.isalnum() else QUOTED)
+            i += 2
+        elif c == "'":
+            end = text.index("'", i + 1)
+            out.append(quote(text[i + 1 : end]))
+            skip_to(end + 1)
+        elif text.startswith("$'", i):
+            j = i + 2
+            while text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            out.append(quote(text[i + 2 : j]))
+            skip_to(j + 1)
+        elif c == '"':
+            stack.append("dq")
+            out.append(quote(""))
+            quotes.append((len(strings) - 1, i))
+            i += 1
+        elif text.startswith("$((", i) or text.startswith("((", i):
+            skip_to(matching(i + (c == "$"), "(", ")"))
+        elif text.startswith("${", i):
+            skip_to(matching(i + 1, "{", "}"))
+        elif text.startswith("$(", i):
+            stack.append("subst")
+            depth.append(0)
+            out.append("$(")
+            i += 2
+        elif text.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+        elif text.startswith("<<", i):
+            heredoc = re.compile(r"<<-?\s*(['\"]?)(\w+)\1").match(text, i)
+            heredocs.append((heredoc.group(2), bool(heredoc.group(1))))
+            out.append("<<" + QUOTED)
+            i = heredoc.end()
+        elif text.startswith("[[", i):
+            stack.append("dbracket")
+            depth.append(0)
+            out.append("[[")
+            i += 2
+        elif state == "dbracket" and text.startswith("]]", i):
+            stack.pop()
+            depth.pop()
+            out.append("]]")
+            i += 2
+        elif state == "dbracket" and (c in "()" or text[i : i + 2] in ("&&", "||")):
+            skip_to(i + (1 if c in "()" else 2))
+        elif state == "subst" and c in "()":
+            if c == "(":
+                depth[-1] += 1
+            elif depth[-1]:
+                depth[-1] -= 1
+            else:
+                stack.pop()
+                depth.pop()
+            out.append(c)
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+MARK = re.compile(QUOTED + r"(\d+)\x02")
+# find's actions that run the word after them as a program.
+FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
+def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
+    """`line: what` for each program the script runs on the host that
+    HOST_BASELINE leaves out, its functions and the shell's own words aside:
+    a command word, quoted or not; the program a RUNS_NEXT command or find's
+    -exec runs; a path run as a command, but server/tools/dev.sh; the script
+    `bash` or `sh` runs; and what the string of `bash -c`, `sh -c` or `eval`
+    and an unquoted heredoc's `$(...)` run.  Backquotes count as `$(...)`."""
+    functions = functions | set(FUNCTION_DEF.findall(text))
+    strings: list[str] = []
+    code = code_only(text, strings)
+    tokens = [
+        (m.lastgroup, m.group(), m.start())
+        for m in TOKEN.finditer(code)
+        if m.lastgroup != "space"
+    ]
+
+    def resolved(word: str) -> str:
+        """The word with each quote's text in place of its mark."""
+        return MARK.sub(lambda m: strings[int(m.group(1))], word).replace(QUOTED, "")
+
+    def inner(word: str, line: int) -> list[str]:
+        """What the word, run as a script, runs: rows by this file's lines."""
+        return [
+            f"{int(row.split(':')[0]) + line - 1}:{row.split(':', 1)[1]}"
+            for row in host_tools(resolved(word), frozenset(functions))
+        ]
+
+    found = []
+    # Per `$(` or `(`: whether a command word comes next, and how the words
+    # up to the next separator are read.
+    frames = [{"command": True, "mode": None}]
+    target = False
+    for index, (kind, value, start) in enumerate(tokens):
+        frame = frames[-1]
+        here = 1 + code.count("\n", 0, start) + code.count("\v", 0, start)
+        if kind == "redir":
+            target = not re.search(r"&[\d-]+$", value)
+            continue
+        if kind == "op":
+            target = False
+            if frame["mode"] == "pattern":
+                if value == ")":
+                    frame.update(mode=None, command=True)
+                continue
+            if value in ("$(", "("):
+                array = value == "(" and frame["mode"] == "array"
+                frames.append({"command": not array, "mode": None})
+            elif value == ")":
+                frames.pop()
+                if frames[-1]["mode"] == "array":
+                    frames[-1].update(mode=None)
+            elif value == ";;":
+                frame.update(mode="pattern", command=False)
+            else:
+                frame.update(command=True, mode=None)
+            continue
+        if target:
+            target = False
+            continue
+        mode = frame["mode"]
+        if mode == "pattern" and value == "esac":
+            frame.update(mode=None, command=False)
+            continue
+        if mode == "case":
+            # The word after `case`; its `in` and patterns follow.
+            frame.update(mode="pattern")
+            continue
+        if mode == "shell":
+            if frame.get("option"):
+                frame.update(option=False)
+            elif value.startswith("-"):
+                frame.update(script="c" not in value, option="o" in value)
+            elif frame.get("script", True):
+                where = resolved(value)
+                found.append(f"{here}: {frame['shell']} runs {where} on the host")
+                frame.update(mode=None)
+            else:
+                found.extend(inner(value, here))
+                frame.update(mode=None)
+            continue
+        if mode == "eval":
+            found.extend(inner(value, here))
+            frame.update(mode=None)
+            continue
+        if mode == "find":
+            if value in FIND_RUNS:
+                frame.update(mode="find-exec")
+            continue
+        if mode == "find-exec":
+            frame.update(mode="find")
+            if BARE.fullmatch(value) and value not in HOST_BASELINE:
+                found.append(f"{here}: {value}, through find")
+            continue
+        if mode == "runs":
+            if (
+                value.startswith("-")
+                or re.fullmatch(r"\d+[smhd]?", value)
+                or ASSIGN.match(value)
+            ):
+                continue
+            frame.update(mode=None)
+            if BARE.fullmatch(value) and value not in HOST_BASELINE:
+                found.append(f"{here}: {value}, through the command before it")
+            continue
+        nxt = tokens[index + 1][1] if index + 1 < len(tokens) else ""
+        if ASSIGN.fullmatch(value):
+            frame.update(mode="array")
+            continue
+        if not frame["command"]:
+            continue
+        if ASSIGN.match(value):
+            continue
+        # `name (` defines a function: its `{` is a command's place.
+        if nxt == "(":
+            continue
+        if value in KEYWORDS:
+            if value == "for":
+                frame.update(command=False)
+            elif value == "case":
+                frame.update(mode="case", command=False)
+            continue
+        frame.update(command=False)
+        word = resolved(value)
+        if word in RUNS_NEXT:
+            frame.update(mode="runs")
+        elif word in ("bash", "sh"):
+            frame.update(mode="shell", shell=word, script=True, option=False)
+        elif word == "eval":
+            frame.update(mode="eval")
+        elif word == "find":
+            frame.update(mode="find")
+        if word in BUILTINS:
+            continue
+        if "/" in word and not word.endswith("server/tools/dev.sh"):
+            found.append(f"{here}: runs {word} on the host")
+        elif BARE.fullmatch(word) and word not in HOST_BASELINE | functions:
+            found.append(f"{here}: {word}")
+    return list(dict.fromkeys(found))
+
+
+def test_checks_sh_runs_no_host_tool_beyond_the_baseline():
+    assert host_tools(CHECKS.read_text()) == [], (
+        "run it in the dev image with in_dev (`in_dev curl ...`, `... | in_dev"
+        " -i jq ...`); a tool that must stay on the host goes to the owner"
+        " first, since HOST_BASELINE already reaches past D146's list"
+    )
+
+
+DEV_SH = ROOT / "server" / "tools" / "dev.sh"
+# dev.sh, which checks.sh runs on the host, walks its parents with ps for a
+# `timeout` (D146 keeps dev.sh on the host).
+DEV_SH_OWN = {"ps"}
+
+
+def test_dev_sh_runs_no_host_tool_beyond_the_baseline_and_ps():
+    found = host_tools(DEV_SH.read_text())
+    assert [row for row in found if row.split(": ")[1] not in DEV_SH_OWN] == []
+
+
+def test_a_host_curl_added_to_checks_sh_is_found():
+    """The ticket's case: a curl on the host, beside the in_dev ones."""
+    text = CHECKS.read_text()
+    at = text.index("check_tls() {\n") + len("check_tls() {\n")
+    added = text[:at] + '    curl -m 120 -sS "http://127.0.0.1/"\n' + text[at:]
+    line = added[:at].count("\n") + 1
+    assert host_tools(added) == [f"{line}: curl"]
+
+
+def test_each_way_of_running_a_tool_on_the_host_is_found():
+    text = (
+        'x="$(curl -m 1 -s "$url" | jq -r .a)"\n'
+        "timeout 30 openssl s_client -connect a:443 </dev/null\n"
+        "printf '%s\\n' a | xargs -r wget -q\n"
+        '(cd "$work" && bash testing/reset-database.sh "$url")\n'
+        "/usr/bin/curl -m 1 -s url\n"
+        'case "$x" in a) ;; *) ;; esac\n'
+        "python3 -I -c 'print(1)'\n"
+        'local a=(one two) b="$(xmllint --format - <<<"$x")"\n'
+        "f() {\n    perl -e 1\n}\n"
+        "cat <<'EOF'\ncurl in a heredoc\nEOF\n"
+        "for t in $(seq 3); do nc -z a $t; done\n"
+        'echo "a $(md5 x)" \\\n'
+        '    "b $(base64 y)"\n'
+        'grep -q x <<<"$(dig a)" && openssl version\n'
+    )
+    assert host_tools(text) == [
+        "1: curl",
+        "1: jq",
+        "2: openssl, through the command before it",
+        "3: wget, through the command before it",
+        "4: bash runs testing/reset-database.sh on the host",
+        "5: runs /usr/bin/curl on the host",
+        "7: python3",
+        "8: xmllint",
+        "10: perl",
+        "15: nc",
+        "16: md5",
+        "17: base64",
+        "18: dig",
+        "18: openssl",
+    ]
+
+
+def test_a_tool_run_in_the_dev_image_or_a_container_and_prose_pass():
+    text = (
+        'x="$(in_dev curl -m 1 -s "$url" | in_dev -i jq -r .a)"\n'
+        "in_dev timeout 30 openssl s_client -connect a:443 </dev/null\n"
+        'docker exec "$name" curl -m 1 -s http://127.0.0.1/ | grep -q x\n'
+        'docker run --rm --entrypoint sh "$IMAGE" -c "openssl version && jq ."\n'
+        "# curl -s http://x/ in a comment\n"
+        'echo "curl --cacert root.crt https://$https/: $code"\n'
+        "awk '{print $1}' 'curl'\n"
+        "while IFS='|' read -r a b; do\n    say \"$a\"\ndone <<'EOF'\ncurl|jq\nEOF\n"
+        'case "$check" in\n    curl) check_curl ;;\n    *) fail "no $check" ;;\nesac\n'
+        'for tool in curl jq; do echo "$tool"; done\n'
+        "local compose=(docker compose -p x curl)\n"
+        '[[ "$out" =~ ^(curl|jq)$ && -n "$out" ]] || fail x\n'
+        "(( n > 2 )) && echo $(( n + 1 ))\n"
+        "check_curl() { :; }\n"
+        "in_dev() { :; }\nsay() { :; }\nfail() { :; }\nsuite() { :; }\n"
+        'timeout 60 docker run --rm "$IMAGE" 2>&1\n'
+        "printf '%s\\n' a | xargs -r docker rm -f >/dev/null\n"
+        'suite "$2" "$1" reset-database.sh import-roster.sh >"$2/log" 2>&1\n'
+        "echo $(true) curl\n"
+        'timeout 60 "${compose[@]}" run --rm caddy\n'
+        "say curl\n"
+        "find . -exec grep -q x {} +\n"
+        '"$ROOT"/server/tools/dev.sh --network host true\n'
+    )
+    assert host_tools(text) == []
+
+
+# ----- in_dev and suite (#579) -----------------------------------------------
+
+
+def run_in_dev(tmp_path: Path, script: str) -> tuple[subprocess.CompletedProcess, str]:
+    """`script` after checks.sh's in_dev and suite, with ROOT a folder whose
+    server/tools/dev.sh logs its arguments, folder, prefix and stdin to
+    dev.log, then runs what follows its `--` on that stdin."""
+    root = tmp_path / "root"
+    (root / "server" / "tools").mkdir(parents=True)
+    log = tmp_path / "dev.log"
+    stub = root / "server" / "tools" / "dev.sh"
+    stub.write_text(
+        "#!/bin/bash\n"
+        'input="$(cat)"\n'
+        f'printf "args: %s\\ncwd: %s\\nprefix: %s\\nstdin: %s\\n" "$*" "$PWD" '
+        f'"$DERBYNET_TEST_PREFIX" "$input" >> {log}\n'
+        'while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\n'
+        'printf %s "$input" | "$@"\n'
+    )
+    stub.chmod(0o755)
+    done = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -e -E -u -o pipefail\n"
+            f"ROOT={root} PREFIX=t579x RUNNER_TEMP_DIR={tmp_path}\n"
+            f"{shell_function('in_dev')}\n{shell_function('suite')}\n{script}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return done, log.read_text()
+
+
+def test_in_dev_runs_the_command_through_dev_sh_on_the_host_network(tmp_path):
+    done, log = run_in_dev(tmp_path, "in_dev echo -m 5 x")
+    assert done.stdout == "-m 5 x\n", done.stderr
+    assert log == (
+        f"args: --network host -v {tmp_path}:{tmp_path} -- echo -m 5 x\n"
+        f"cwd: {tmp_path / 'root'}\n"
+        "prefix: t579x\n"
+        "stdin: \n"
+    )
+
+
+def test_in_dev_reads_stdin_only_with_i(tmp_path):
+    """dev.sh passes its stdin on, so a run without -i in a `while read`
+    loop would take the loop's lines, and the loop would end after it."""
+    done, log = run_in_dev(
+        tmp_path,
+        "while read -r line; do in_dev echo \"$line\"; done <<<$'a\\nb'\n"
+        "echo piped | in_dev -i cat\n",
+    )
+    assert done.stdout == "a\nb\npiped", done.stderr
+    assert re.findall(r"stdin: (.*)", log) == ["", "", "piped"]
+    assert re.findall(r"args: .* -- (.*)", log) == ["echo a", "echo b", "cat"]
+
+
+def test_suite_runs_each_script_once_the_one_before_passed(tmp_path):
+    work = tmp_path / "work"
+    (work / "testing").mkdir(parents=True)
+    for name, status in (("a.sh", 0), ("b.sh", 3), ("c.sh", 0)):
+        (work / "testing" / name).write_text(
+            f'echo "{name} $1 $PWD" >> {tmp_path / "ran"}\nexit {status}\n'
+        )
+    done, _ = run_in_dev(tmp_path, f"suite {work} http://h:1 a.sh b.sh c.sh")
+    assert done.returncode == 3
+    assert (tmp_path / "ran").read_text() == (
+        f"a.sh http://h:1 {work}\nb.sh http://h:1 {work}\n"
+    )
+
+
+def test_each_tool_of_the_baseline_and_each_shell_word_passes():
+    """D146's docker, bash, git and gh, coreutils, and the tier the lead
+    named for #579 (grep, sed, awk, find, xargs, tar, cmp, hostname)."""
+    tools = (
+        "docker bash git gh grep sed awk find xargs tar cmp hostname"
+        " basename cat chmod chown cp cut date dd df dirname du echo env expr"
+        " false head id install ln ls md5sum mkdir mktemp mv nice nproc od paste"
+        " printf readlink realpath rm rmdir seq sha256sum sleep sort stat tail"
+        " tee test timeout touch tr true uname uniq wc whoami yes"
+    ).split()
+    builtins = (
+        ". : [ [[ break builtin cd compgen continue declare eval exit export"
+        " local printf pwd read readonly return set shift source trap type"
+        " umask unset wait"
+    ).split()
+    # bash runs the word after it, and eval and the RUNS_NEXT commands too.
+    runs = {"bash", "eval", "timeout", "xargs", "env", "nice", "command", "exec"}
+    text = "".join(f"{tool} curl\n" for tool in tools if tool not in runs)
+    text += "".join(
+        f"{word} curl\n" for word in builtins if word not in runs | {"[", "[["}
+    )
+    text += "bash -c true; eval true\n"
+    text += "[ curl ]\n[[ curl ]]\n"
+    text += "if true; then :; elif true; then :; else :; fi\n"
+    text += "while read -r x; do :; done; until [ $i -ge 1 ]; do i=$((i + 1)); done\n"
+    text += "! true; { true; }; time true\n"
+    text += "case x in x) ;; esac; for x in y; do :; done\n"
+    text += "timeout 5 docker ps; xargs -r docker rm; env A=b true; nice true\n"
+    text += "command true; exec true\n"
+    assert host_tools(text) == []
+
+
+def test_each_command_that_runs_the_next_runs_a_host_tool():
+    text = (
+        "timeout 5 curl -m 1 x\n"
+        "xargs -r curl\n"
+        "env A=b curl x\n"
+        "command curl x\n"
+        "exec curl x\n"
+        "nice -n 5 curl x\n"
+        "sh -c x testing/a.sh\n"
+        "/usr/local/bin/my_tool x\n"
+    )
+    assert host_tools(text) == [
+        "1: curl, through the command before it",
+        "2: curl, through the command before it",
+        "3: curl, through the command before it",
+        "4: curl, through the command before it",
+        "5: curl, through the command before it",
+        "6: curl, through the command before it",
+        "7: sh",
+        "7: x",
+        "8: runs /usr/local/bin/my_tool on the host",
+    ]
+
+
+def test_each_form_review_found_running_a_tool_is_found():
+    """#579's review found these forms passing at eec90dfa: backquotes, the
+    string of `bash -c`, `sh -c` and `eval`, find's -exec, a quoted script
+    path, `sh ./x`, a quoted command name and an unquoted heredoc's
+    `$(...)`.  A quoted heredoc's body runs nothing."""
+    text = (
+        "x=`curl -s u`\n"
+        "bash -c 'curl -m 1 u'\n"
+        'sh -c "jq . f"\n'
+        'eval "wget -q u"\n'
+        "find . -exec curl {} +\n"
+        'bash "testing/reset-database.sh"\n'
+        'bash "$TESTING/import-roster.sh" u\n'
+        '"$work"/testing/x.sh u\n'
+        "sh ./x\n"
+        "cat <<EOF\n$(curl u)\nEOF\n"
+        "cat <<'EOF'\n$(curl u)\nEOF\n"
+        '"curl" -m 1 u\n'
+        'echo `jq .` "`xmllint -`"\n'
+        'bash -euo pipefail -c "$lines"\n'
+    )
+    assert host_tools(text) == [
+        "1: curl",
+        "2: curl",
+        "3: sh",
+        "3: jq",
+        "4: wget",
+        "5: curl, through find",
+        "6: bash runs testing/reset-database.sh on the host",
+        "7: bash runs $TESTING/import-roster.sh on the host",
+        "8: runs $work/testing/x.sh on the host",
+        "9: sh",
+        "9: sh runs ./x on the host",
+        "11: curl",
+        "16: curl",
+        "17: jq",
+        "17: xmllint",
+    ]
+
+
+def test_a_curl_bash_runs_is_found_wherever_a_character_puts_it(tmp_path):
+    """The sweep of the input alphabet the Evidence rule asks of a rule that
+    mirrors a parser: each printable character before `curl`, alone or
+    after `x`, with and without blanks, and bash itself as the parser,
+    running each line with a curl and an x that log, in an empty folder, so
+    no glob matches.  Every line where bash ran curl is found; a line where
+    it did not may be found too."""
+    bin_dir, empty = tmp_path / "bin", tmp_path / "empty"
+    bin_dir.mkdir()
+    empty.mkdir()
+    for name in ("curl", "x"):
+        (bin_dir / name).write_text(f'#!/bin/sh\necho {name} >> "$LOG"\n')
+        (bin_dir / name).chmod(0o755)
+    lines = [
+        line
+        for c in map(chr, range(32, 127))
+        for line in (f"x{c}curl y", f"{c}curl y", f"x {c} curl y", f"x {c}curl y")
+    ]
+    missed, ran = [], []
+    BASH = shutil.which("bash")
+    for number, line in enumerate(lines):
+        log = tmp_path / f"{number}.log"
+        subprocess.run(
+            [BASH, "-c", line + "\nwait"],
+            env={"PATH": str(bin_dir), "LOG": str(log)},
+            capture_output=True,
+            timeout=10,
+            cwd=empty,
+        )
+        if "curl" not in (log.read_text() if log.exists() else ""):
+            continue
+        ran.append(line)
+        rows = host_tools(line + "\n")
+        if not any(row.split(": ", 1)[1].startswith("curl") for row in rows):
+            missed.append(line)
+    assert {"x;curl y", "x&curl y", "x|curl y", "\\curl y"} <= set(ran), ran
+    assert missed == []
+
+
+def test_the_dev_image_is_built_and_timed_before_the_first_check(tmp_path):
+    """#579's review: the first in_dev's build was bounded by nothing."""
+    done = run_checks(tmp_path, "nosuch", DERBYNET_TEST_PREFIX="t579x")
+    assert done.stderr == "FAILED: no check named nosuch\n"
+    assert re.fullmatch(r"== the dev image is ready, after \d+ s\n", done.stdout)
+    dev = [c for c in docker_calls(tmp_path) if c.startswith("run --rm -i --init")]
+    assert len(dev) == 1 and dev[0].endswith(" true"), docker_calls(tmp_path)
+    assert " --network host " in dev[0]
+
+
+def test_a_dev_image_that_does_not_start_stops_the_run(tmp_path):
+    done = run_checks(tmp_path, "tls", DERBYNET_TEST_PREFIX="t579x", DEV_RUN_STATUS="1")
+    assert done.returncode == 1
+    assert done.stderr.endswith(
+        "FAILED: server/tools/dev.sh did not build and start the dev image within"
+        " 1800 s\n"
+    ), done.stderr
+    assert not [c for c in docker_calls(tmp_path) if c.startswith("run -d")]
+
+
+def test_code_only_keeps_the_code_and_marks_each_quote():
+    """code_only()'s docstring, construct by construct: a `#` inside a word
+    and an escaped letter stay; a comment, a quoted heredoc's body and
+    `[[ ]]`'s `&&`, `||` and parentheses go; each `$(...)` stays, in a
+    double quote, an unquoted heredoc and backquotes too."""
+    text = (
+        "a#b # gone\n"
+        "\\curl \\( x \\\n"
+        "y\n"
+        "'one\n"
+        'two\' $\'it\\\'s\' "q ${v} $(p "r" (s)) \\" t" $((1+(2))) ((3)) ${w:-x}\n'
+        "cat <<<x; cat <<'E'; cat <<F\n"
+        "$(gone)\n"
+        "E\n"
+        "k $(h)\n"
+        "F\n"
+        '[[ a && (b) || c ]] `bq` "`dq`"\n'
+        "echo ]]\n"
+    )
+    q = QUOTED
+    strings: list[str] = []
+    assert code_only(text, strings) == (
+        "a#b \n"
+        f"curl {q} x \vy\n"
+        f"{q}0\x02{q}\v {q}1\x02{q} {q}2\x02{q * 4}$(p {q}3\x02{q * 2} (s)){q * 5}"
+        f" {q} {q} {q}\n"
+        f"cat <<<x; cat <<{q}; cat <<{q}\n"
+        f"\v\v: {q}4\x02{q * 2}$(h){q}\v{q} ;\v"
+        f"[[ a {q} {q}b{q} {q} c ]] $(bq) {q}5\x02$(dq){q}\n"
+        "echo ]]\n"
+    )
+    assert strings == [
+        "one\ntwo",
+        "it\\'s",
+        'q ${v} $(p "r" (s)) \\" t',
+        "r",
+        "k $(h)\n",
+        "`dq`",
+    ]
+
+
+def test_code_only_drops_a_comment_at_either_end():
+    assert code_only("#a\n# b", []) == "\n"
+
+
+def test_each_shape_the_command_frames_read_is_found():
+    """Where a command word stands: in `[[ ]]`, after a redirection, a case
+    pattern, an assignment, `$(...)`, an array, a function's `{`, find's
+    -execdir, -ok and -okdir, and in a `$(...)` after an empty assignment,
+    whose output bash runs."""
+    text = (
+        "[[ -n $(curl u) ]]\n"
+        ">out curl -s u\n"
+        "2>&1 curl u\n"
+        "<<'E' curl u\nbody\nE\n"
+        "case $x in a) curl u ;; esac\n"
+        "x=$(true) curl u\n"
+        "a=(x $(curl u))\n"
+        "case $(true) in a) curl u ;; esac\n"
+        "true\necho in\ncurl u\n"
+        "bash esac\n"
+        "g() { curl u; }\n"
+        "h(){ true; }\n"
+        "find . -execdir curl {} +\n"
+        "find . -ok curl {} \\;\n"
+        "find . -okdir curl {} \\;\n"
+        "b= $(curl u)\n"
+    )
+    assert host_tools(text) == [
+        "1: curl",
+        "2: curl",
+        "3: curl",
+        "4: curl",
+        "7: curl",
+        "8: curl",
+        "9: curl",
+        "10: curl",
+        "13: curl",
+        "14: bash runs esac on the host",
+        "15: curl",
+        "17: curl, through find",
+        "18: curl, through find",
+        "19: curl, through find",
+        "20: curl",
+    ]
