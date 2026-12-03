@@ -3769,7 +3769,7 @@ class WebkitRepeats(unittest.TestCase):
 
     def assert_webkit_twin(self, head, postgres, wrapper, pg, targets):
         """load_repeats() with `webkit` prints the Chromium command of
-        `targets`, then the same one with --browser webkit; without it, no
+        `targets`, then that command with --browser webkit; without it, no
         WebKit line."""
         files = {**TREE, HELPERS: D101_HELPERS}
 
