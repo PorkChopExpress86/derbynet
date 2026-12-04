@@ -1,6 +1,7 @@
 """Lint the Django migration plan's issue bodies, read live from GitHub.
 
 Usage: python3 -I plan/lint-issues.py [--repo OWNER/NAME] [--labels L,...] [--file N=PATH ...]
+                                     [--write [--title TITLE]]
 
 Reads every issue labeled django-migration, then checks each body for:
 - style: no em or en dashes, curly quotes, mid-sentence colons, or filler words
@@ -33,6 +34,16 @@ Reads every issue labeled django-migration, then checks each body for:
 checked before `gh issue edit N --body-file PATH`. A draft for an issue not
 created yet takes `--file 0=PATH`: it is linted as a new open issue with the
 labels `--labels` names (default kind:ticket). Exits 1 on any finding.
+
+--write then puts each draft with no finding of its own on GitHub, from the
+bytes the lint read: `gh issue edit N` for issue N, and for `--file 0=` a new
+issue, `gh issue create --title TITLE` with the django-migration label and
+those `--labels` name. A draft whose file changed after the lint read it is
+not written. It exits 0 when every draft was written; other issues' findings
+are printed, not counted. #550's lead linted six follow-up drafts, a fix round
+edited two, and the lead filed them 25 min later: #607 and #609 went up with
+three mid-sentence colons and a path only #550's branch had, and plan-checks
+failed on every PR until the lead edited them (#550 retro).
 """
 import glob, json, os, re, subprocess, sys
 
@@ -44,7 +55,10 @@ GH = os.environ.get('GH', 'gh')
 args = sys.argv[1:]
 repo = 'PorkChopExpress86/derbynet'
 drafts = {}
+paths = {}
 new_labels = ['kind:ticket']
+write = False
+title = None
 while args:
     a = args.pop(0)
     if a == '--repo':
@@ -53,9 +67,20 @@ while args:
         new_labels = [l for l in args.pop(0).split(',') if l]
     elif a == '--file':
         n, path = args.pop(0).split('=', 1)
+        paths[int(n)] = path
         drafts[int(n)] = open(path, encoding='utf-8').read()
+    elif a == '--write':
+        write = True
+    elif a == '--title':
+        title = args.pop(0)
     else:
         sys.exit(__doc__)
+if write and not drafts:
+    sys.exit('--write takes a --file N=PATH to write')
+if write and 0 in drafts and not title:
+    sys.exit('--write of --file 0= makes a new issue, which takes --title TITLE')
+if title is not None and not (write and 0 in drafts):
+    sys.exit('--title names the new issue --write makes from --file 0=')
 
 def gh(*argv):
     """The output of a gh call. A failed call (rate limit, no network, not
@@ -460,4 +485,35 @@ for f in findings:
     print(f)
 print(f'{len(findings)} findings, {len(set(notes))} allowed missing paths, {len(issues)} issues, '
       f'{sum(len(v) for v in deps.values())} dependency edges')
-sys.exit(1 if findings else 0)
+if not write:
+    sys.exit(1 if findings else 0)
+
+
+def own(n, finding):
+    """Whether `finding` holds draft n back: it starts `#n:`, or is a cycle,
+    which a draft's Dependencies may have made."""
+    return bool(re.match(rf'#{n}:', finding)) or finding.startswith('dependency cycle')
+
+
+unwritten = 0
+for n, body in sorted(drafts.items()):
+    if any(own(n, f) for f in findings):
+        print(f'not written, #{n}: its findings are above')
+        unwritten += 1
+        continue
+    with open(paths[n], encoding='utf-8') as f:
+        if f.read() != body:
+            print(f'not written, #{n}: {paths[n]} changed after the lint read it; lint it again')
+            unwritten += 1
+            continue
+    if n == 0:
+        argv = ['issue', 'create', '--repo', repo, '--title', title, '--body-file', '-']
+        for name in ['django-migration', *new_labels]:
+            argv += ['--label', name]
+    else:
+        argv = ['issue', 'edit', str(n), '--repo', repo, '--body-file', '-']
+    done = subprocess.run([GH, *argv], input=body, capture_output=True, text=True)
+    if done.returncode:
+        sys.exit(f'gh {argv[0]} {argv[1]} failed, so #{n} was not written:\n{done.stderr.strip()}')
+    print(f'wrote #{n}: {done.stdout.strip()}')
+sys.exit(1 if unwritten else 0)

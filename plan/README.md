@@ -28,11 +28,10 @@ The plan lives in GitHub issues on PorkChopExpress86/derbynet, labeled `django-m
 mkdir -p ~/.cache/derbynet-drafts/N
 gh issue view N --repo PorkChopExpress86/derbynet --json body --jq .body > ~/.cache/derbynet-drafts/N/body.md
 # edit ~/.cache/derbynet-drafts/N/body.md
-server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file "N=$HOME/.cache/derbynet-drafts/N/body.md"
-gh issue edit N --repo PorkChopExpress86/derbynet --body-file ~/.cache/derbynet-drafts/N/body.md
+server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file "N=$HOME/.cache/derbynet-drafts/N/body.md" --write
 ```
 
-The lint runs in the dev image (D146), which sees the checkout and the drafts folder, so the body lives in one of them.
+The lint runs in the dev image (D146), which sees the checkout and the drafts folder, so the body lives in one of them. `--write` edits issue N from the bytes the lint read, and only when the draft has no finding of its own and its file has not changed since. A new issue is `--file 0=PATH --write --title TITLE` with its `--labels`. A lint now and a `gh issue edit` or `gh issue create` later posts whatever the file holds by then: #550's follow-ups #607 and #609 went up with findings a fix round's edits had added after the lint (#550 retro).
 
 A ticket's Goal states the symptom to make pass, and leaves the mechanism to the first Scope box. When Current PHP behavior or Scope marks an observation or a cause unverified ("not yet verified", "observed once", "not reproduced", "suspect"), the lint flags each Goal line that asserts a cause as fact ("can land", "because", "caused by", "due to"). #282's Goal said CI's run "can land it on one worker" while its Current PHP behavior called the failure "observed once" and its suspect "not yet verified", and the mechanism proved false.
 
@@ -58,6 +57,6 @@ A row that cites another decision names which part of it applies (D130). D123's 
 ## Ship a PR
 
 ```bash
-plan/bin/pr-wait 82     # exits 1 if any check pr-merge counts failed; 2 head moved, 3 timed out, 4 a bad bound
+plan/bin/pr-wait 82     # exits 1 if any check pr-merge counts failed; 2 head moved, 3 timed out, 4 a bad bound or argument
 plan/bin/pr-merge 82     # squashes and deletes the branch unless given a method
 ```

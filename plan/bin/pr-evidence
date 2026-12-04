@@ -711,16 +711,24 @@ def gh_json(args: list[str], what: str) -> dict:
 
 
 def issue_body(number: str) -> str:
+    """Issue <number>'s body. `gh issue view` reads a PR too, so a PR's
+    number is refused: #550's lead was briefed `pr-evidence 603 --check`,
+    PR #603's number where the ticket's, 550, goes (#550 retro)."""
     gh = os.environ.get("GH", "gh")
     repo = os.environ.get("REPO", "PorkChopExpress86/derbynet")
     done = subprocess.run(
-        [gh, "issue", "view", number, "--repo", repo, "--json", "body", "--jq", ".body"],
+        [gh, "issue", "view", number, "--repo", repo, "--json", "body,url",
+         "--jq", '.url + "\\n" + .body'],
         capture_output=True,
         text=True,
     )
     if done.returncode:
         sys.exit(f"pr-evidence: gh could not read #{number}:\n{done.stderr.strip()}")
-    return done.stdout.replace("\r", "")
+    url, _, body = done.stdout.replace("\r", "").partition("\n")
+    if "/pull/" in url:
+        sys.exit(f"pr-evidence: #{number} is a pull request; give its ticket's number, "
+                 f"and the PR with --pr {number}")
+    return body
 
 
 def issue_number(text: str) -> str:

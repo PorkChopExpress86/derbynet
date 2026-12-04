@@ -180,6 +180,40 @@ class Driver(unittest.TestCase):
         loads = (out / 'load.log').read_text().splitlines()
         self.assertEqual(result['load'].split(), [loads[0].split()[1]] * 3)
 
+    def others(self, docker, command=('true',)):
+        """result's `others` line and load.log's line count for one run of
+        `command`, with `docker` as the docker on PATH and t608a as this
+        run's prefix."""
+        bin_dir = Path(tempfile.mkdtemp())
+        (bin_dir / 'docker').write_text('#!/bin/sh\n' + docker)
+        (bin_dir / 'docker').chmod(0o755)
+        out = Path(tempfile.mkdtemp()) / 'run'
+        run = subprocess.run(
+            ['bash', str(DRIVER), str(out), *command], cwd=DRIVER.parent,
+            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+            env={**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+                 'DERBYNET_TEST_PREFIX': 't608a'})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = dict(line.split(' ', 1) for line in (out / 'result').read_text().splitlines())
+        return result['others'], len((out / 'load.log').read_text().splitlines())
+
+    def test_it_names_the_dev_containers_of_other_prefixes(self):
+        """#550 retro: two of #608's timed runs overlapped #550's t550c
+        dev.sh runs, found only by a `docker ps` run by hand."""
+        self.assertEqual(self.others(
+            'printf "%s\\n" t550c-dev-41 plex t608a-dev-7 t608a-dev-pg-7 t550c-dev-pg-41 '
+            't550c-dev:abc t608-dev-9\n')[0],
+            't550c-dev-41,t550c-dev-pg-41,t608-dev-9')
+
+    def test_with_no_other_prefix_running_it_says_none_and_samples_on(self):
+        """A sample that matches no container left the sampler running: a
+        grep with no match, under set -e, ended it after one sample."""
+        self.assertEqual(self.others('printf "%s\\n" t608a-dev-7 plex\n', ('sleep', '11')),
+                         ('none', 2))
+
+    def test_a_docker_it_cannot_read_is_said_unread(self):
+        self.assertEqual(self.others('exit 1\n')[0], 'unread')
+
     def start(self, out, command):
         """The driver running bash COMMAND, in a session of its own, once
         COMMAND has printed `started`."""
@@ -221,7 +255,8 @@ class Driver(unittest.TestCase):
         driver.send_signal(signal.SIGTERM)
         self.assertEqual(driver.wait(timeout=30), 143)
         self.assert_none_left(driver.pid, 1)
-        self.assertEqual(sorted(os.listdir(out)), ['load.log', 'run.log', 'timeline'])
+        self.assertEqual(sorted(set(os.listdir(out)) - {'others.log'}),
+                         ['load.log', 'run.log', 'timeline'])
 
     def test_a_sigkill_to_its_group_leaves_nothing_and_the_next_run_works(self):
         """#550's re-review: COMMAND and the sampler ran in groups of their

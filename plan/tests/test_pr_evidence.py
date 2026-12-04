@@ -105,6 +105,7 @@ class IssueStandIn:
         gh.write_text(f'#!{sys.executable}\n'
                       'import sys\n'
                       f'assert sys.argv[1:4] == ["issue", "view", "61"], sys.argv\n'
+                      f'print("https://github.com/o/r/issues/61")\n'
                       f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
         gh.chmod(0o755)
         # The claims check reads this checkout's diff (ClaimsCheck tests it):
@@ -132,6 +133,24 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(),
                          [*(f'- {k.rstrip(".")}: ' for k in KEYS),
                           '8 open lines of #61 ask for evidence in the PR'])
+
+    def test_a_pull_request_s_number_is_refused(self):
+        """#550's lead was briefed `pr-evidence 603 --check`; gh reads a PR
+        as an issue, so PR #603's body stood in for #550's (#550 retro)."""
+        gh = self.tmp / 'gh-pr'
+        gh.write_text(f'#!{sys.executable}\n'
+                      'print("https://github.com/o/r/pull/61")\n'
+                      f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
+        gh.chmod(0o755)
+        self.env['GH'] = str(gh)
+        (self.tmp / 'body.md').write_text(evidence(KEYS) + 'Closes #61.\n')
+        for argv in ([], ['--check', str(self.tmp / 'body.md')]):
+            with self.subTest(argv=argv):
+                done = self.run_tool(*argv)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(done.stdout, '')
+                self.assertIn('pr-evidence: #61 is a pull request; give its ticket\'s number, '
+                              'and the PR with --pr 61', done.stderr)
 
     def test_a_body_without_the_checklist_is_refused(self):
         """#61's draft left out the timer guide's checklist (#61 retro)."""
@@ -286,6 +305,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
                       f'    print(json.dumps({{"headRefOid": {PR_HEAD!r}}}))\n'
                       '    sys.exit(0)\n'
                       'assert sys.argv[1:4] == ["issue", "view", "61"], sys.argv\n'
+                      f'print("https://github.com/o/r/issues/61")\n'
                       f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
 
     def commits(self, shas, merges=()):

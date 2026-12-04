@@ -18,8 +18,10 @@
 #
 # Exits 0 when every counted check passed; 1 on a failed check, a rejected
 # workflow or a failed read of the runs; 2 when the head moved (rerun it);
-# 3 on a timeout; 4 on a bound that is no whole number, which is a typo, not
-# a red check (#417 retro).
+# 3 on a timeout; 4 on a bound that is no whole number, or an argument it
+# does not take, which is a typo, not a red check (#417 retro).  The repo is
+# $REPO, not a --repo: #550's lead ran `pr-wait 611 --repo R`, read as a
+# bound of `R`, and its chain went on to `gh pr ready` (#550 retro).
 #
 # A branch names its PR, as `gh pr checks` takes it, so an implementer waits
 # on every workflow of its head: #58's own waiter watched image.yml alone and
@@ -36,14 +38,25 @@
 # a PR reset to an older commit fails fast instead of looking hung (#396).  A stale origin/<branch>, older than the PR's
 # head or not in this clone, changes nothing.
 set -euo pipefail
-PR=${1:?usage: pr-wait <pr or branch> [--timeout-min N]}
-TIMEOUT_MIN=${3:-90}
+usage='usage: pr-wait <pr or branch> [--timeout-min N], the repo in $REPO'
+PR=${1:?$usage}
+shift
+TIMEOUT_MIN=90
+case $PR in
+  -*) echo "pr-wait: the PR or branch comes first, not '$PR'; $usage" >&2; exit 4 ;;
+esac
+while [ $# -gt 0 ]; do
+  case $1 in
+    --timeout-min) TIMEOUT_MIN=${2-}; shift $(( $# < 2 ? 1 : 2 )) ;;
+    *) echo "pr-wait: takes no '$1'; $usage" >&2; exit 4 ;;
+  esac
+done
 PUSH_MIN=${PR_WAIT_PUSH_MIN:-5}
 # Bash drops a command whose arithmetic fails and goes on with no failed
 # status, so a bound like `5m`, or `08`, which reads as octal, must stop
 # here (#417 retro).
 case "$TIMEOUT_MIN" in
-  *[!0-9]* | 0?*) echo "pr-wait: --timeout-min takes a whole number of minutes, not '$TIMEOUT_MIN'" >&2; exit 4 ;;
+  '' | *[!0-9]* | 0?*) echo "pr-wait: --timeout-min takes a whole number of minutes, not '$TIMEOUT_MIN'" >&2; exit 4 ;;
 esac
 case "$PUSH_MIN" in
   *[!0-9]* | 0?*) echo "pr-wait: PR_WAIT_PUSH_MIN takes a whole number of minutes, not '$PUSH_MIN'" >&2; exit 4 ;;

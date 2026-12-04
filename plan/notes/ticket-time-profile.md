@@ -118,7 +118,7 @@ Not proposed: collection (17 to 20 s of each full run, all workers at once), the
 
 ## 6. Reproducing the numbers
 
-From `server/` in a clone, with `DERBYNET_TEST_PREFIX` set. Each command writes a new folder under `var/ticket-time/`, which it makes (git ignores `var/`, and the dev image sees it at its host path). `ticket-time.sh` exports `DERBYNET_TIMELINE_DIR`, which `dev.sh` passes on, and the plugin needs its folder on `PYTHONPATH`. A run's `result` gives its wall-clock and load, its `run.log` the `--durations=50` lines and the stamped phases, and `ticket_timeline.py` on its `timeline/` the rest: the time before the first test, each worker's busy time and end, the tail and the share of worker time in tests. Each row of `ticket-time-runs.tsv` is those two.
+From `server/` in a clone, with `DERBYNET_TEST_PREFIX` set. Each command writes a new folder under `var/ticket-time/`, which it makes (git ignores `var/`, and the dev image sees it at its host path). `ticket-time.sh` exports `DERBYNET_TIMELINE_DIR`, which `dev.sh` passes on, and the plugin needs its folder on `PYTHONPATH`. A run's `result` gives its wall-clock, its load, and the dev.sh containers of other prefixes that ran beside it (`others`; a run with any is timed again), its `run.log` the `--durations=50` lines and the stamped phases, and `ticket_timeline.py` on its `timeline/` the rest: the time before the first test, each worker's busy time and end, the tail and the share of worker time in tests. Each row of `ticket-time-runs.tsv` is those two.
 
 ### The timed runs (section 1)
 

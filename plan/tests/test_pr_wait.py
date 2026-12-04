@@ -117,6 +117,23 @@ class PrWait(unittest.TestCase):
                 self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
                 self.assertEqual(done.stderr, f'pr-wait: {named}\n')
 
+    def test_an_argument_it_does_not_take_is_refused_by_name(self):
+        """#550's lead ran `pr-wait 611 --repo R`; pr-wait read `R` as the
+        bound and named --timeout-min, which the lead never typed."""
+        gh = self.tmp / 'no-gh'  # refused before any gh call
+        for argv, named in [
+                (['7', '--repo', 'o/r'], "takes no '--repo'"),
+                (['7', '5'], "takes no '5'"),
+                (['7', '--timeout-min', '5', '--quiet'], "takes no '--quiet'"),
+                (['--repo', 'o/r', '7'], "the PR or branch comes first, not '--repo'"),
+                (['7', '--timeout-min'], "--timeout-min takes a whole number of minutes, not ''")]:
+            with self.subTest(argv=argv):
+                done = subprocess.run(['bash', str(PR_WAIT), *argv],
+                                      env={**os.environ, 'GH': str(gh)},
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
+                self.assertIn(f'pr-wait: {named}', done.stderr)
+
 
 # Answers each `pr view` with the next head in HEADS, and the last for
 # ever after, and `pr checks` with the checks of the head it last answered.
