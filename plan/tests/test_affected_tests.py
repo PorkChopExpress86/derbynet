@@ -939,6 +939,19 @@ class TestFile(unittest.TestCase):
                                      'tools/pytest-under-load.sh '), plain)
         self.assertNotIn('--flake-ticket', plain)
 
+    def test_the_repeats_under_load_say_they_run_after_review(self):
+        """D155: the hand-off before review runs no repeats under load; they
+        run once, at the fix-round hand-off or at the head review found no
+        high or medium finding in, and a flake ticket's at every hand-off.
+        An implementer runs what this prints at each hand-off, so the
+        printout says when (#568, #606 and #601 each threw a run away)."""
+        out = repeats(run('server/ui/tests/browser/test_dashboard.py'))
+        self.assertIn('Repeats under load (D85), once: at the fix-round hand-off, or at the '
+                      'head review found no high or medium finding in; the hand-off before '
+                      'review leaves them out, and a flake ticket runs them at every '
+                      'hand-off (D155).\n', 'Repeats under load' + out)
+        self.assertIn('test_dashboard.py: 25 repeats, involves timing', out)
+
     def test_a_test_file_the_root_conftest_imports_leaves_the_full_run_to_ci(self):
         tree = {**TREE, 'server/conftest.py': 'from ui.tests.test_mixed import x\n',
                 'server/ui/tests/test_reads_mixed.py': 'from ui.tests.test_mixed import x\n'}
