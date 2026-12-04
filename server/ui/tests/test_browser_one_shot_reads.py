@@ -316,6 +316,7 @@ def test_each_known_evaluate_read_is_still_there():
 
 
 def test_the_known_evaluate_reads_only_shrink():
-    """An entry added for a new test, unmarked reads and all, fails here."""
-    assert len(EVALUATE_KNOWN) <= KNOWN_TESTS
-    assert sum(EVALUATE_KNOWN.values()) <= KNOWN_READS
+    """An entry added for a new test, unmarked reads and all, fails here,
+    and so does a cap left above the list once an entry goes (#601 retro)."""
+    assert len(EVALUATE_KNOWN) == KNOWN_TESTS, "set KNOWN_TESTS to its size"
+    assert sum(EVALUATE_KNOWN.values()) == KNOWN_READS, "set KNOWN_READS to its sum"
