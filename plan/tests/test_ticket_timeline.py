@@ -232,11 +232,16 @@ class Driver(unittest.TestCase):
 
     def start(self, out, command):
         """The driver running bash COMMAND, in a session of its own, once
-        COMMAND has printed `started`."""
+        COMMAND has printed `started`. Its docker lists no container, so
+        others.log holds no sample."""
+        bin_dir = Path(tempfile.mkdtemp())
+        (bin_dir / 'docker').write_text('#!/bin/sh\n')
+        (bin_dir / 'docker').chmod(0o755)
         driver = subprocess.Popen(
             ['bash', str(DRIVER), str(out), 'bash', '-c', command],
             cwd=DRIVER.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, start_new_session=True)
+            stdin=subprocess.DEVNULL, start_new_session=True,
+            env={**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
         self.addCleanup(lambda: os.killpg(driver.pid, signal.SIGKILL)
                         if session_pids(driver.pid) else None)
         wait_for(lambda: 'started' in read(out / 'run.log'), 30)
