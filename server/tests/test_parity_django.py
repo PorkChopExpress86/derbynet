@@ -17,8 +17,11 @@ LOGGER = """#! /bin/bash
 args="$*"
 echo "NAME ${args//$'\\n'/ }" >> "$STUB_LOG"
 """
+# A server answers only once runserver is up, which dev.sh's line names too:
+# answering sooner let the suite's line land ahead of the server's (#606).
 CURL = """#! /bin/bash
-[ -z "${STUB_NO_SERVER:-}" ]
+[ -z "${STUB_NO_SERVER:-}" ] || exit 1
+until grep -q runserver "$STUB_LOG" || [ "$SECONDS" -ge 60 ]; do sleep 0.01; done
 """
 SUITE = """#! /bin/bash
 echo "run-suite.sh $* $DERBYNET_PARITY_URL $DERBYNET_PARITY_DIR" >> "$STUB_LOG"
