@@ -137,8 +137,10 @@ def _perms(request) -> dict:
 def accept_token(request):
     """The QR code's link, `/checkin/?tok=...` (#16): a valid token grants
     check-in, un-pass and photo upload for this session, and the page opens
-    without the token in its URL. Runs before the page's guard."""
-    if request.method == "GET" and "tok" in request.GET:
+    without the token in its URL. Runs before the page's guard, for a HEAD
+    too, since `website/mcheckin.php:6` grants on any request that carries
+    `tok` (#568)."""
+    if "tok" in request.GET:
         if grant_mcheckin_token(request):
             return redirect("checkin")
     return None

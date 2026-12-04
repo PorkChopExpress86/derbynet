@@ -49,7 +49,7 @@ extend-exclude = ["racing/engine/scheduling/generator_tables.py"]
 select = ["E", "F", "W", "I", "UP", "B", "DJ", "TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"django.views.decorators.http.require_GET".msg = "it answers HEAD with 405, where Apache gives PHP's GET status: use require_safe (#568)"
+"django.views.decorators.http.require_GET".msg = "it answers HEAD with 405, where PHP's server gives GET's status: use require_safe (#568)"
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "derbynet.settings"
