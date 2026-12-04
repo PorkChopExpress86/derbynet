@@ -214,6 +214,22 @@ class Driver(unittest.TestCase):
     def test_a_docker_it_cannot_read_is_said_unread(self):
         self.assertEqual(self.others('exit 1\n')[0], 'unread')
 
+    def test_a_command_that_ends_before_the_first_sample_still_reads_docker(self):
+        """#612's review: `true` ended before the sampler's first `others`
+        sample, and result said `none` beside another prefix's run. The
+        docker here answers only once its first call has ended, so the
+        sampler's sample comes too late."""
+        marker = Path(tempfile.mkdtemp()) / 'called'
+        self.assertEqual(self.others(
+            f'[ -e {marker} ] || {{ : >{marker}; sleep 2; exit 0; }}\n'
+            'printf "%s\\n" t550c-dev-41\n')[0], 't550c-dev-41')
+
+    def test_a_docker_that_hangs_is_said_unread_within_its_timeout(self):
+        """#612's review: a hung `docker ps` stalled the sampler."""
+        started = time.monotonic()
+        self.assertEqual(self.others('exec sleep 300\n')[0], 'unread')
+        self.assertLess(time.monotonic() - started, 30)
+
     def start(self, out, command):
         """The driver running bash COMMAND, in a session of its own, once
         COMMAND has printed `started`."""
@@ -255,8 +271,8 @@ class Driver(unittest.TestCase):
         driver.send_signal(signal.SIGTERM)
         self.assertEqual(driver.wait(timeout=30), 143)
         self.assert_none_left(driver.pid, 1)
-        self.assertEqual(sorted(set(os.listdir(out)) - {'others.log'}),
-                         ['load.log', 'run.log', 'timeline'])
+        self.assertEqual(sorted(os.listdir(out)),
+                         ['load.log', 'others.log', 'run.log', 'timeline'])
 
     def test_a_sigkill_to_its_group_leaves_nothing_and_the_next_run_works(self):
         """#550's re-review: COMMAND and the sampler ran in groups of their
