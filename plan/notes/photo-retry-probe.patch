@@ -1,0 +1,40 @@
+diff --git a/server/ui/tests/browser/test_photos.py b/server/ui/tests/browser/test_photos.py
+index 55387c4a..5d1e5d99 100644
+--- a/server/ui/tests/browser/test_photos.py
++++ b/server/ui/tests/browser/test_photos.py
+@@ -240,6 +240,11 @@ def test_bulk_upload_retries_a_failed_file(
+             route.continue_()
+ 
+     page.route("**/photos/head/upload/", handle)
++    page.evaluate("""() => { window.__st = []; window.__last = {}; const t0 = performance.now();
++      new MutationObserver(() => { for (const li of document.querySelectorAll('[data-upload-item]')) {
++        const k = li.querySelector('span').textContent; const v = li.dataset.state + '/' + li.querySelector('[data-upload-status]').textContent;
++        if (window.__last[k] !== v) { window.__last[k] = v; window.__st.push([Math.round(performance.now()-t0), k, v]); } } })
++      .observe(document.querySelector('[data-upload-items]'), {subtree: true, attributes: true, childList: true, characterData: true}); }""")
+     page.locator("[data-upload-input]").set_input_files([str(f) for f in files])
+     items = page.locator("[data-upload-item]")
+     expect(items).to_have_count(count)
+@@ -254,9 +259,21 @@ def test_bulk_upload_retries_a_failed_file(
+     )
+     expect(pool(page)).to_have_count(count - 1)
+     shoot(page, f"photos-upload-progress-{count}")
+-
++    page.evaluate("""() => { const t0 = performance.now(); window.__probe = {};
++      requestAnimationFrame(() => requestAnimationFrame(() => { window.__probe.raf = Math.round(performance.now() - t0); }));
++      const c = document.createElement('canvas'); c.width = 600; c.height = 800; c.getContext('2d').fillRect(0, 0, 10, 10);
++      c.toBlob(() => { window.__probe.toblob = Math.round(performance.now() - t0); }, 'image/jpeg', 0.9);
++      createImageBitmap(c).then(() => { window.__probe.bitmap = Math.round(performance.now() - t0); });
++      setTimeout(() => { window.__probe.timeout0 = Math.round(performance.now() - t0); }, 0); }""")
++    page.wait_for_function("() => ['raf','toblob','bitmap','timeout0'].every(k => k in window.__probe)", timeout=60_000)
++
++    page.evaluate("() => window.__st.push([Math.round(performance.now()), 'CLICK', ''])")
+     failed.get_by_role("button", name=f"Retry {failing}").click()
+-    expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(count)
++    expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(count, timeout=60_000)
++    import json as _j, os as _o, uuid as _u
++    _o.makedirs("var/shrink-565", exist_ok=True)
++    open(f"var/shrink-565/{_u.uuid4().hex}.json", "w").write(_j.dumps(page.evaluate("() => window.__st")))
++    open(f"var/shrink-565/{_u.uuid4().hex}.probe", "w").write(_j.dumps(page.evaluate("() => window.__probe")))
+     expect(pool(page)).to_have_count(count)
+     stored = sorted(p.name for p in (folders / "racers").glob("*.jpg"))
+     assert stored == sorted(f.name for f in files)
