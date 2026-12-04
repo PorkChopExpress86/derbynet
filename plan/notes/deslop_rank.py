@@ -3,12 +3,18 @@
 Run from server/, after the commands in plan/notes/deslop.md wrote DIR:
 
     python3 -I ../plan/notes/deslop_rank.py DIR > ../plan/notes/deslop-ranking.tsv
+    python3 -I ../plan/notes/deslop_rank.py --top 20 ../plan/notes/deslop-ranking.tsv
     python3 -I ../plan/notes/deslop_rank.py --self-check
 
 DIR holds report.txt (coverage report -m), vulture.txt, pylint.txt
 (R0801 and R0915, parseable) and jscpd/jscpd-report.json. It prints one TSV
 row per app file, ranked: dead names first, then duplicate blocks, long
-functions and one-caller wrappers together, then unreached statements.
+functions and one-caller wrappers together, then unreached statements. The
+row's place is its rank; no column numbers it, so a change that moves one
+module changes that module's row and no other (#556 module 2 retro).
+
+`--top N TSV` prints the note's table of the TSV's first N rows;
+plan/tests/test_deslop_rank.py checks the note's table against it.
 
 `--self-check` runs the classifier and the wrapper finder on FIXTURE, a
 small tree held below, and exits 1 on any answer that differs from
@@ -377,14 +383,31 @@ def main(out_dir):
                       "; ".join(dead), dup, "; ".join(long[path]), len(wrapped),
                       "; ".join(wrapped), "; ".join(tests_only)]))
     rows.sort()
-    print("\t".join(["rank", "module", "lines", "statements", "unreached", "vulture",
+    print("\t".join(["module", "lines", "statements", "unreached", "vulture",
                      "dead", "dead names", "duplicate blocks", "long functions",
                      "wrappers", "one-caller wrappers", "names only tests read"]))
-    for i, (_, row) in enumerate(rows, 1):
-        print("\t".join(str(v) for v in [i, *row]))
+    for _, row in rows:
+        print("\t".join(str(v) for v in row))
+
+
+def top(n, tsv):
+    head, *rows = [line.rstrip("\n").split("\t") for line in open(tsv)]
+    print("| # | Module | Lines | Dead names | Duplicate blocks | Long functions"
+          " | One-caller wrappers | Unreached | vulture |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for i, row in enumerate(rows[:n], 1):
+        r = dict(zip(head, row))
+        names = r["dead names"]
+        dead = ", ".join(f"`{name}`" for name in names.split("; ")) if names else 0
+        print(f"| {i} | `{r['module']}` | {r['lines']} | {dead}"
+              f" | {r['duplicate blocks']} | {r['long functions'] or 0}"
+              f" | {r['one-caller wrappers'] or 0} | {r['unreached']} of {r['statements']}"
+              f" | {r['vulture']} |")
 
 
 if sys.argv[1:] == ["--self-check"]:
     self_check()
+elif sys.argv[1:2] == ["--top"]:
+    top(int(sys.argv[2]), Path(sys.argv[3]))
 else:
     main(Path(sys.argv[1]))
