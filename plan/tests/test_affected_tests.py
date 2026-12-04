@@ -871,7 +871,7 @@ class TestFile(unittest.TestCase):
         out = run(path, tree=tree)
         self.assertIn('test_layout.py: 5 repeats, deterministic', out)
         self.assertIn('DERBYNET_BROWSER_FONT="DejaVu Sans" tools/dev.sh --lock tools/pytest-under-load.sh '
-                      '-m browser -n 4 --count 5', out)
+                      '-m browser -n 8 --count 5', out)
 
     def test_a_kiosk_layout_test_repeats_5_in_the_default_font_only_under_load(self):
         out = run('server/ui/tests/browser/test_kiosk_ondeck_labels.py')
@@ -1640,7 +1640,7 @@ MOVED_SHEET = ('"""The sheet."""\n\nfrom playwright.sync_api import expect\n\n'
                'from ui.tests.browser.helpers import bound, ready\n' + TEST)
 BASE_HELPERS = '"""Shared helpers."""\n\nfrom playwright.sync_api import expect\n'
 MOVED_HELPERS = BASE_HELPERS + MOVED
-LOAD_RUN = 'pytest-under-load.sh -m browser -n 4 --count 25 ui/tests/browser/test_sheet.py'
+LOAD_RUN = 'pytest-under-load.sh -m browser -n 8 --count 25 ui/tests/browser/test_sheet.py'
 AUTOUSE = ('\n\n@pytest.fixture(autouse=True)\ndef slow_network(page):\n'
            '    page.route("**", lambda r: r.continue_())\n')
 
@@ -3446,7 +3446,7 @@ class FontUnderLoad(unittest.TestCase):
                     postgres=postgres)
         self.assertIn(f'{self.KIOSK}: 5 repeats, deterministic', out)
         wrapper = 'tools/dev.sh --lock --pg' if postgres else 'tools/dev.sh --lock'
-        self.assertIn(f'      {wrapper} tools/pytest-under-load.sh {pg}-m browser -n 4 '
+        self.assertIn(f'      {wrapper} tools/pytest-under-load.sh {pg}-m browser -n 8 '
                       f'--count 5 {self.KIOSK}::TestBoard::test_one\n', out)
         self.assertIn(self.NOTE, out)
         self.assertEqual(dejavu_commands(out), [])
@@ -3472,7 +3472,7 @@ class FontUnderLoad(unittest.TestCase):
         self.assertNotIn('D133', out)
 
     def test_another_file_that_measures_text_keeps_both_fonts_under_load(self):
-        run = (f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 '
+        run = (f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 --count 5 '
                f'{TIMER}::TestBoard::test_one\n')
         out = lines(MEASURING_HEAD, base=MEASURING_BASE)
         self.assertIn(f'      {run}', out)
@@ -3502,14 +3502,14 @@ class FontUnderLoad(unittest.TestCase):
         out = run('server/ui/tests/browser/test_kiosk_ondeck_labels.py')
         file = 'ui/tests/browser/test_kiosk_ondeck_labels.py'
         self.assertIn(f'{file}: 5 repeats, deterministic', out)
-        self.assertIn(f'      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 {file}\n', out)
+        self.assertIn(f'      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 --count 5 {file}\n', out)
         self.assertIn(self.NOTE, out)
         self.assertEqual(dejavu_commands(out), [self.HAND_OFF.strip()])
         self.assertIn(self.HAND_OFF, commands(out))
 
     def test_another_measuring_file_still_gets_the_dejavu_load_run_beside_the_hand_off(self):
         out = run(f'server/{self.LAYOUT}', tree=self.layout_tree())
-        load = f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 5 {self.LAYOUT}'
+        load = f'tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 --count 5 {self.LAYOUT}'
         self.assertEqual(dejavu_commands(out), [
             f'{self.DEJAVU} {load}',
             f'{self.DEJAVU} tools/dev.sh --lock tools/pytest-under-load.sh --no-load -n auto -m browser '
@@ -3542,7 +3542,7 @@ class LoadRepeats(unittest.TestCase):
                       '        TestBoard::test_two: reads start\n'
                       f'      a flake ticket repeats the whole file {TIMER} 25 times '
                       'instead, on the database it failed on (D101)\n'
-                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 25 '
+                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 --count 25 '
                       f'{TIMER}::test_races {TIMER}::TestBoard::test_two\n', out)
 
     def test_a_deterministic_file_keeps_5_per_font(self):
@@ -3550,7 +3550,7 @@ class LoadRepeats(unittest.TestCase):
             .replace('locator("#board")', 'locator("#board").bounding_box()')
         head = edit('assert self.n\n', 'assert self.n == 1\n', base)
         out = lines(head, base=base, postgres=True)
-        run = (f'tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres -m browser -n 4 --count 5 '
+        run = (f'tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres -m browser -n 8 --count 5 '
                f'{TIMER}::TestBoard::test_one\n')
         self.assertIn(f'{TIMER}: 5 repeats, deterministic', out)
         self.assertIn(f'      {run}', out)
@@ -3561,7 +3561,7 @@ class LoadRepeats(unittest.TestCase):
         self.assertIn('      the whole file (D101): the module-level LANES is new or '
                       'changed, and it is no import-only move (D97: line 6 is new or '
                       'changed)\n'
-                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 --count 25 '
+                      '      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 --count 25 '
                       f'{TIMER}\n', out)
         self.assertNotIn('a flake ticket', out)
 
@@ -3623,7 +3623,7 @@ def settle(page):
 '''
 ENGINES = 'server/ui/tests/browser/engines.py'
 WEBKIT_CMD = ('tools/dev.sh --lock tools/pytest-under-load.sh --browser webkit -m browser '
-              '-n 4 --count 25 ')
+              '-n 8 --count 25 ')
 # Each kind of code webkit_lines() reads, beside code it leaves to both engines.
 ENGINE_KINDS = '''def f(page, name):
     a = 1
@@ -3718,7 +3718,7 @@ class WebkitRepeats(unittest.TestCase):
         self.assertIn('  It changes code that runs only under WebKit, so each command '
                       'also runs with --browser webkit (D150):\n'
                       f'    {CONFTEST}: line 11: page.wait_for_timeout(50)\n', out)
-        self.assertIn('      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 4 '
+        self.assertIn('      tools/dev.sh --lock tools/pytest-under-load.sh -m browser -n 8 '
                       f'--count 25 {self.PICKED}'
                       f'      {WEBKIT_CMD}{self.PICKED}', out)
         self.assertEqual(out.count('--browser webkit -m'), 1)
@@ -3800,9 +3800,9 @@ class WebkitRepeats(unittest.TestCase):
         out = '\n'.join(TOOL.load_repeats(TIMER, D101_BASE, head, module_text, postgres,
                                           webkit=True)) + '\n'
         self.assertIn(f'      {wrapper} tools/pytest-under-load.sh {pg}-m browser '
-                      f'-n 4 --count 25 {targets}'
+                      f'-n 8 --count 25 {targets}'
                       f'      {wrapper} tools/pytest-under-load.sh {pg}--browser '
-                      f'webkit -m browser -n 4 --count 25 {targets}', out)
+                      f'webkit -m browser -n 8 --count 25 {targets}', out)
         out = '\n'.join(TOOL.load_repeats(TIMER, D101_BASE, head, module_text,
                                           postgres)) + '\n'
         self.assertNotIn('webkit', out)

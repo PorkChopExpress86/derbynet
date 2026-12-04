@@ -204,7 +204,7 @@ def plan(text, per_shard=5, flake_ticket=False, trial_count=None, workers=None,
             f'no load command: affected-tests printed no {SCRIPT} line to repeat for this '
             f'head ({len(skipped)} skipped), so CI load has nothing to run. Repeats a ticket '
             'asks of a test file affected-tests gives none, such as a flake ticket on a '
-            f'file that is no browser test, run locally: {SCRIPT}{flag} -n 4 '
+            f'file that is no browser test, run locally: {SCRIPT}{flag} -n 8 '
             '--count N FILE, adding --postgres when it failed on Postgres, with the log '
             'pasted in the PR')
     if len(shards) > MAX_SHARDS:

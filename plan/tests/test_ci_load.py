@@ -210,7 +210,7 @@ class Plan(unittest.TestCase):
         """#529's flake ticket changed tests/test_mutate.py, no browser test:
         the run planned nothing and its summary job failed on a missing plan.json."""
         text = 'Repeats under load: no browser test file changed.\n'
-        local = ('run locally: tools/pytest-under-load.sh{} -n 4 --count N '
+        local = ('run locally: tools/pytest-under-load.sh{} -n 8 --count N '
                  'FILE, adding --postgres when it failed on Postgres, with the log pasted in the PR')
         with self.assertRaisesRegex(ValueError, r'\(0 skipped\), so CI load has nothing') as caught:
             TOOL.plan(text)

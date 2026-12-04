@@ -2723,10 +2723,11 @@ def load_repeats(rel, base, head, module_text, postgres=False, script=SCRIPT,
             f'the database it failed on (D101){twin}')
         targets = ' '.join(f'{rel}::{key}' for key, _ in picked)
     pg = '--postgres ' if postgres else ''
-    run = f'{load_run(script, postgres)} {pg}-m browser -n 4 --count {count} {targets}'
+    # D153: the repeats under load run 8 xdist workers.
+    run = f'{load_run(script, postgres)} {pg}-m browser -n 8 --count {count} {targets}'
     say(f'      {run}')
     if webkit:
-        say(f'      {load_run(script, postgres)} {pg}--browser webkit -m browser -n 4 '
+        say(f'      {load_run(script, postgres)} {pg}--browser webkit -m browser -n 8 '
             f'--count {count} {targets}')
     if text_hit(head, MEASURES):
         if KIOSK_BROWSER_FILE.fullmatch(rel):
