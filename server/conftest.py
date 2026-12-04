@@ -89,12 +89,15 @@ def pytest_terminal_summary(terminalreporter, config):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config):
-    """xdist workers steal work unless the run names another `--dist`, so a
-    slow file handed out late holds no worker past the others (#610,
-    tests/test_worksteal.py). It is set here, before xdist reads it, and not
-    in `addopts`, which `-p no:xdist` would refuse."""
-    if getattr(config.option, "dist", None) == "no":
-        config.option.dist = "worksteal"
+    """A run with xdist workers (`-n`) steals work unless it names another
+    scheduler with `--dist`, so a slow file handed out late holds no worker
+    past the others (#610, tests/test_worksteal.py). xdist would pick `load`
+    here. It is set before xdist reads it, and not in `addopts`, which
+    `-p no:xdist` would refuse. A run with no workers keeps `--dist no`,
+    which plan/notes/ticket_timeline.py reads to tell it from a controller."""
+    option = config.option
+    if getattr(option, "numprocesses", None) and option.dist == "no":
+        option.dist = "worksteal"
 
 
 def _restore_seeded_rows_after_a_flush():
