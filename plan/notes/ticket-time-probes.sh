@@ -50,6 +50,14 @@ fixed_tree() {
 }
 
 cd "$root/server"
+# Set before any step that starts a process, so a signal during the
+# worktree add or the interpreter probe's syncs waits for that step and stops
+# the script rather than leaving the step running. The run itself goes in the
+# background, so a SIGTERM or SIGINT reaches it at once: bash defers a trapped
+# signal while a foreground child runs. The trap ignores a second one until
+# the run has stopped.
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 143' TERM
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 130' INT
 case $name in
   *-fixed|*-fixed-*) fixed_tree; cd "$fixed/server" ;;
 esac
@@ -91,11 +99,6 @@ case $name in
   *) echo "no probe named '$name'" >&2; exit 2 ;;
 esac
 
-# In the background, so a SIGTERM or SIGINT here reaches the run: bash dies
-# on an untrapped one and defers a trapped one while a foreground child runs.
-# The trap ignores a second one until the run has stopped.
-trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 143' TERM
-trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 130' INT
 "${run[@]}" &
 status=0
 wait "$!" || status=$?

@@ -11,9 +11,9 @@
 # sees at its host path; its parents are made when missing. It gets run.log,
 # load.log, timeline/ (exported as DERBYNET_TIMELINE_DIR, which dev.sh passes
 # on, for ticket_timeline.py) and result, which holds the head, the exit
-# status, the wall-clock seconds and the 1-minute load average's minimum,
-# median and maximum over the run. COMMAND reads no stdin. It exits with
-# COMMAND's status.
+# status, the wall-clock seconds and the 1-minute load average's first
+# sample, lower median and maximum over the run. COMMAND reads no stdin.
+# It exits with COMMAND's status.
 #
 # The sampler and COMMAND run in the background in the script's own process
 # group, so a kill of the caller's group takes them too, and the script waits
@@ -22,6 +22,8 @@
 # sends a SIGTERM to every process below it and waits for its children. The
 # loop that stamps the output ignores both, so it keeps what COMMAND prints
 # while it stops.
+# A process below it that ignores SIGTERM and keeps the output open keeps
+# it waiting with no time limit; a SIGKILL to the group ends the run then.
 
 set -e -o pipefail
 
@@ -81,8 +83,8 @@ wall=${wall##* }
   echo "head $(git rev-parse HEAD)"
   echo "status $status"
   echo "wall $wall"
-  echo "load $(awk '{print $2}' "$out/load.log" | sort -n |
-    awk '{v[NR]=$1} END {print v[1], v[int((NR+1)/2)], v[NR]}')"
+  echo "load $(awk 'NR == 1 {print $2}' "$out/load.log") $(awk '{print $2}' "$out/load.log" |
+    sort -n | awk '{v[NR]=$1} END {print v[int((NR+1)/2)], v[NR]}')"
 } >"$out/result"
 cat "$out/result"
 exit "$status"
