@@ -17,8 +17,13 @@ LOGGER = """#! /bin/bash
 args="$*"
 echo "NAME ${args//$'\\n'/ }" >> "$STUB_LOG"
 """
+# A server answers only once runserver is up: answering sooner let the suite's
+# line land ahead of the server's (#606). Without DERBYNET_DEV_TOOLS no uv
+# line is logged, and the wait ends on the runserver in dev.sh's own line.
 CURL = """#! /bin/bash
-[ -z "${STUB_NO_SERVER:-}" ]
+[ -z "${STUB_NO_SERVER:-}" ] || exit 1
+until grep -q runserver "$STUB_LOG" || [ "$SECONDS" -ge 10 ]; do sleep 0.01; done
+grep -q runserver "$STUB_LOG"
 """
 SUITE = """#! /bin/bash
 echo "run-suite.sh $* $DERBYNET_PARITY_URL $DERBYNET_PARITY_DIR" >> "$STUB_LOG"
