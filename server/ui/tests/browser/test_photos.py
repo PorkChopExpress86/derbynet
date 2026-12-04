@@ -216,8 +216,8 @@ def test_bulk_upload_retries_a_failed_file(
     full-page screenshot just before Retry can hold up the retry's downscale
     under load. The test holds the retried request for RETRY_HOLD_S, longer
     than expect's default wait, so the wait after Retry must allow for a slow
-    retry. Its slack is RETRY_WAIT_MS - 1000 * RETRY_HOLD_S - the slowest
-    retry downscale #565 measured under load."""
+    retry. Its slack is RETRY_WAIT_MS less the hold less the slowest retry
+    downscale #565 measured under load."""
     page_errors.allow(FAILED_UPLOAD)
     files = [
         jpeg(tmp_path / f"photo-{n:02d}.jpg", (20 * n, 100, 200 - 10 * n))
