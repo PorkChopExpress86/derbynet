@@ -13,7 +13,7 @@ import mimetypes
 from django.conf import settings
 from django.http import FileResponse, Http404
 from django.shortcuts import render
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from ui.docs.build import GUIDES, IMAGES, INDEX
 from ui.navigation import requires_page
@@ -28,7 +28,7 @@ def _read(name: str) -> dict:
         raise Http404(NOT_BUILT) from None
 
 
-@require_GET
+@require_safe
 @requires_page("docs")
 def index(request):
     """The list of guides. Unbuilt, as in a checkout before `build_docs`, it
@@ -42,7 +42,7 @@ def index(request):
     )
 
 
-@require_GET
+@require_safe
 @requires_page("docs")
 def page(request, slug):
     if slug not in GUIDES:
@@ -55,7 +55,7 @@ def page(request, slug):
     )
 
 
-@require_GET
+@require_safe
 @requires_page("docs")
 def image(request, name):
     # Only a name the build listed, so a URL never names another file.

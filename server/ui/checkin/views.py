@@ -18,7 +18,11 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import get_script_prefix, reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from accounts.permissions import Perm, allows, granted, role_allows
 from accounts.views import MCHECKIN, grant_mcheckin_token, make_mcheckin_token
@@ -133,8 +137,10 @@ def _perms(request) -> dict:
 def accept_token(request):
     """The QR code's link, `/checkin/?tok=...` (#16): a valid token grants
     check-in, un-pass and photo upload for this session, and the page opens
-    without the token in its URL. Runs before the page's guard."""
-    if request.method == "GET" and "tok" in request.GET:
+    without the token in its URL. Runs before the page's guard, for a HEAD
+    too, since `website/mcheckin.php:6` grants on any request that carries
+    `tok` (#568)."""
+    if "tok" in request.GET:
         if grant_mcheckin_token(request):
             return redirect("checkin")
     return None
@@ -148,7 +154,7 @@ def _list_context(request, listing, filters) -> dict:
     }
 
 
-@require_GET
+@require_safe
 def page(request):
     filters = Filters.from_request(request.GET)
     listing = state.build(_event(request), filters)
@@ -167,7 +173,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def listing(request):
     """The 10 s poll and the filter bar's fetch. 204 while the signature the
@@ -300,7 +306,7 @@ def weigh(request, racer_id):
     return toasted(request, message, level="ok" if weighed.passed else "info")
 
 
-@require_GET
+@require_safe
 @guard
 def weigh_fields(request):
     """The add sheet's weigh-in fields for the class picked (#70)."""
@@ -312,7 +318,7 @@ def weigh_fields(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def question_sheet(request, racer_id):
     """The D36 question again, from a card whose racer passed while the
@@ -586,7 +592,7 @@ def racer_edit(request, racer_id):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def number(request):
     """The car number's hint as the volunteer types or picks the class: the
@@ -760,7 +766,7 @@ def _repo(request, repo: str) -> photos.Repository:
     return found
 
 
-@require_GET
+@require_safe
 @guard
 def photo_sheet(request, racer_id, repo):
     """The photo sheet: the file input with `capture` is the main path, so it
@@ -850,7 +856,7 @@ def _stored_name(racer: Racer, repo: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
-@require_GET
+@require_safe
 @guard
 def crop_sheet(request, racer_id, repo):
     """The crop sheet for the racer's photo: Cropper.js at the 3:4 autocrop
@@ -908,7 +914,7 @@ def rotate(request, racer_id, repo, direction):
 # ----- a racer's voting code ---------------------------------------------------------
 
 
-@require_GET
+@require_safe
 @guard
 def voting_code(request, racer_id):
     """The racer's voting code (#206, D86): a QR code of the vote link that
@@ -934,7 +940,7 @@ def voting_code(request, racer_id):
 # ----- the QR code for other phones --------------------------------------------------
 
 
-@require_GET
+@require_safe
 @guard
 def qr_sheet(request):
     """A QR code that opens this page on another phone with a signed token

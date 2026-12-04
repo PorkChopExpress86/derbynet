@@ -45,7 +45,11 @@ from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import get_script_prefix
 from django.utils import timezone
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from accounts.permissions import Perm, allows
 from accounts.views import page_requires
@@ -122,7 +126,7 @@ def changed(request, message: str) -> HttpResponse:
     )
 
 
-@require_GET
+@require_safe
 def page(request):
     html, _ = board_html(request)
     return render(
@@ -141,7 +145,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def board(request):
     """The 2 s poll. 204 while the board is what the page sent the

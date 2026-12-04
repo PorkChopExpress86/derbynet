@@ -14,7 +14,7 @@ import json
 
 from django.http import Http404
 from django.shortcuts import render
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from core.models import RaceSettings
 from roster.services.groups import labels
@@ -128,17 +128,17 @@ def _page(request, kind: str):
     )
 
 
-@require_GET
+@require_safe
 def roster_page(request):
     return _page(request, "roster")
 
 
-@require_GET
+@require_safe
 def awards_page(request):
     return _page(request, "awards")
 
 
-@require_GET
+@require_safe
 def results_page(request):
     return _page(request, "results")
 

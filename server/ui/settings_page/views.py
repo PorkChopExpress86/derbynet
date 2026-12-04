@@ -11,7 +11,7 @@ number outside its field's range is refused, where PHP stores any (D80).
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.template.loader import render_to_string
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from core import diagnostics, settings_page
 from core.settings_page import Kind, SaveRefused
@@ -27,7 +27,7 @@ guard = requires_page("settings")
 LANE_KEYS = ("n-lanes",)
 
 
-@require_GET
+@require_safe
 @guard
 def page(request):
     return render(

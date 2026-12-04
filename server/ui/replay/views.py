@@ -14,7 +14,7 @@ with a 301 to them, query string kept (D20, `ui.redirects`).
 
 from django.shortcuts import render
 from django.urls import reverse
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from core.models import RaceSettings
 from racing.services import replay
@@ -63,7 +63,7 @@ def _settings_rows(settings: RaceSettings) -> list[tuple[str, str, str]]:
     ]
 
 
-@require_GET
+@require_safe
 def page(request):
     settings, config = _config(request)
     return render(
@@ -79,7 +79,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 def camera(request):
     _, config = _config(request)
     return render(

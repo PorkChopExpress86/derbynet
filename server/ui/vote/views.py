@@ -20,14 +20,14 @@ the page asks for a code.
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from awards import balloting
 from ui.responses import active_event
 from ui.vote import state
 
 
-@require_GET
+@require_safe
 def page(request):
     order = state.order_of(request.GET.get("order"))
     found = state.build(
@@ -54,7 +54,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 def token_link(request, token):
     """The vote link a racer's QR code carries (#206, D86). A token of a
     racer of the active event goes into the session, and the vote page
@@ -71,7 +71,7 @@ def token_link(request, token):
     return render(request, "ui/vote/bad_code.html", {"page_title": "Vote"}, status=404)
 
 
-@require_GET
+@require_safe
 def status(request):
     """Whether balloting is open, for anyone. With no event open, it is
     closed."""
