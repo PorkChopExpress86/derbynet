@@ -29,9 +29,9 @@ from ui.tests.race import add_racers
 HEADSHOTS = Path(__file__).resolve().parents[4] / "testing" / "data" / "headshots"
 FAILED_UPLOAD = r"Failed to load resource: the server responded with a status of 503"
 # How long the bulk upload test holds the retried file's request, and how
-# long it then waits for the retry to finish (#565).
+# long it waits for the uploads, the retry's included, to finish (#565).
 RETRY_HOLD_S = 6
-RETRY_WAIT_MS = 20_000
+UPLOAD_WAIT_MS = 20_000
 
 
 @pytest.fixture
@@ -216,8 +216,8 @@ def test_bulk_upload_retries_a_failed_file(
     full-page screenshot just before Retry can hold up the retry's downscale
     under load. The test holds the retried request for RETRY_HOLD_S, longer
     than expect's default wait, so the wait after Retry must allow for a slow
-    retry. Its slack is RETRY_WAIT_MS less the hold less the slowest retry
-    downscale #565 measured under load."""
+    retry. Its slack is UPLOAD_WAIT_MS minus (the hold plus the slowest retry
+    downscale #565 measured under load)."""
     page_errors.allow(FAILED_UPLOAD)
     files = [
         jpeg(tmp_path / f"photo-{n:02d}.jpg", (20 * n, 100, 200 - 10 * n))
@@ -258,7 +258,7 @@ def test_bulk_upload_retries_a_failed_file(
     items = page.locator("[data-upload-item]")
     expect(items).to_have_count(count)
     expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(
-        count - 1, timeout=20_000
+        count - 1, timeout=UPLOAD_WAIT_MS
     )
     failed = page.locator('[data-upload-item][data-state="failed"]')
     expect(failed).to_have_count(1)
@@ -272,7 +272,7 @@ def test_bulk_upload_retries_a_failed_file(
     clicked = time.monotonic()
     failed.get_by_role("button", name=f"Retry {failing}").click()
     expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(
-        count, timeout=RETRY_WAIT_MS
+        count, timeout=UPLOAD_WAIT_MS
     )
     assert time.monotonic() - clicked >= RETRY_HOLD_S
     expect(pool(page)).to_have_count(count)
