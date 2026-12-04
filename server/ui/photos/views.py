@@ -418,6 +418,25 @@ def upload(request, repo):
     return JsonResponse({"name": result.uploaded})
 
 
+def upload_for_racer(request, repository: photos.Repository, racer):
+    """The capture sheet's upload (#42) for the racer, here and on check-in:
+    the result and the toast's message. Raises `photos.Refused` when the
+    service refuses the upload, or stores it and cannot assign it."""
+    result = photos.upload_photo(
+        _event(request),
+        repository,
+        request.FILES.get("photo"),
+        autocrop_requested=php_truthy(request.POST.get("autocrop", "")),
+        selector=photos.ByRacerId(str(racer.pk)),
+    )
+    if result.failure is not None:
+        raise photos.Refused(*result.failure)
+    message = f"{state.REPO_NOUNS[repository.name]} saved for {name_of(racer)}."
+    if result.warning:
+        message += f" {result.warning}"
+    return result, message
+
+
 @require_safe
 @guard
 def capture_sheet(request, repo, racer_id):
@@ -449,20 +468,9 @@ def capture_upload(request, repo, racer_id):
     repository = _repo(request, repo)
     racer = event_racer(request, racer_id)
     try:
-        result = photos.upload_photo(
-            _event(request),
-            repository,
-            request.FILES.get("photo"),
-            autocrop_requested=php_truthy(request.POST.get("autocrop", "")),
-            selector=photos.ByRacerId(str(racer.pk)),
-        )
+        result, message = upload_for_racer(request, repository, racer)
     except photos.Refused as failure:
         return refused(request, failure)
-    if result.failure is not None:
-        return service_error(request, result.failure[1])
     html = _crop_html(request, repository, result.uploaded)
-    message = f"{state.REPO_NOUNS[repo]} saved for {name_of(racer)}."
-    if result.warning:
-        message += f" {result.warning}"
     notice = render_to_string("ui/checkin/notice.html", {"message": message}, request)
     return sheet_reply(request, notice + html)

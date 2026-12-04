@@ -1,10 +1,8 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
-ui/photos/views.py	464	216	3	0	0		2		0		
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
 ui/static/ui/camera-signaling.js	170	0	0	0	0		2		0		
 roster/services/preferences.py	564	327	50	12	0		0	dump (59)	0		
-ui/checkin/views.py	948	459	24	1	0		1		0		
 awards/editing.py	573	330	15	0	0		0	import_award (42)	0		
 transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
 legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
@@ -28,6 +26,7 @@ ui/templates/ui/groups/editor.html	161	0	0	0	0		1		0
 legacy_api/history_formatter.py	621	360	49	39	0		0		0		
 media/photos.py	1304	699	42	1	0		0		0		
 transfer/legacy/tables.py	774	326	27	0	0		0		0		
+ui/checkin/views.py	944	455	23	1	0		0		0		
 racing/services/polls.py	961	422	19	0	0		0		0		
 ui/dashboard/views.py	859	471	17	0	0		0		0		
 ui/css_build.py	180	105	14	0	0		0		0		
@@ -42,7 +41,7 @@ legacy_api/views.py	251	146	8	0	0		0		0
 racing/services/finals.py	504	197	8	1	0		0		0		
 racing/engine/scheduling/adjuster.py	542	324	7	1	0		0		0		NodeBudget (server/racing/engine/tests/reschedule_replay.py, server/racing/engine/tests/test_adjuster.py, server/racing/engine/tests/test_close_lanes.py, server/racing/engine/tests/test_reschedule_determinism.py, server/racing/engine/tests/test_reschedule_properties.py, server/racing/engine/tests/test_reschedule_quirks.py, server/racing/services/tests/test_reschedule.py, server/racing/services/tests/test_reschedule_replay.py, server/ui/tests/test_kiosk_pages.py)
 transfer/snapshot.py	601	168	7	0	0		0		0		
-ui/groups/views.py	737	351	7	0	0		0		0		
+ui/groups/views.py	741	351	7	0	0		0		0		
 awards/listing.py	306	138	6	0	0		0		0		
 core/diagnostics.py	286	120	6	0	0		0		0		
 racing/services/result_import.py	139	76	6	0	0		0		0		
@@ -55,7 +54,7 @@ legacy_api/handlers/racers.py	306	157	5	6	0		0		0
 roster/models.py	257	88	5	14	0		0		0		
 transfer/batch_import.py	334	158	5	6	0		0		0		
 transfer/export.py	198	90	5	0	0		0		0		
-ui/playlist/views.py	402	176	5	0	0		0		0		
+ui/playlist/views.py	406	176	5	0	0		0		0		
 accounts/config_roles.py	207	123	4	0	0		0		0		
 core/settings_form.py	278	124	4	0	0		0		0		
 core/settings_page.py	609	168	4	1	0		0		0		
@@ -64,7 +63,7 @@ kiosks/services.py	490	231	4	2	0		0		0
 legacy_api/handlers/setup.py	108	62	4	4	0		0		0		
 media/views.py	128	80	4	0	0		0		0		
 transfer/backups.py	120	64	4	0	0		0		0		
-ui/setup/views.py	245	136	4	1	0		0		0		
+ui/setup/views.py	249	136	4	1	0		0		0		
 awards/eligibility.py	103	54	3	0	0		0		0		
 core/race_settings.py	143	69	3	0	0		0		0		
 core/slides.py	63	31	3	0	0		0		0		
@@ -88,7 +87,7 @@ transfer/legacy/embedded.py	165	95	2	0	0		0		0
 transfer/legacy/photos.py	291	146	2	0	0		0		0		
 transfer/legacy/upgrade.py	254	74	2	0	0		0		0		
 transfer/management/commands/export_event.py	39	22	2	3	0		0		0		
-ui/awards/views.py	259	112	2	0	0		0		0		
+ui/awards/views.py	263	112	2	0	0		0		0		
 ui/events/views.py	136	68	2	0	0		0		0		
 ui/groups/state.py	255	106	2	5	0		0		0		
 ui/imports/views.py	238	77	2	3	0		0		0		
@@ -96,6 +95,7 @@ ui/judging/state.py	297	141	2	1	0		0		0
 ui/management/commands/build_docs.py	27	15	2	3	0		0		0		
 ui/management/commands/build_timer.py	41	21	2	3	0		0		0		
 ui/navigation.py	600	77	2	2	0		0		0		
+ui/photos/views.py	476	219	2	0	0		0		0		
 ui/responses.py	169	67	2	0	0		0		0		
 ui/server_urls.py	60	30	2	1	0		0		0		preferred_urls (server/ui/tests/test_server_urls.py)
 ui/timer/views.py	424	193	2	2	0		0		0		
@@ -265,7 +265,7 @@ ui/kiosk_pages/views.py	163	67	0	1	0		0		0
 ui/kiosks/__init__.py	0	0	0	0	0		0		0		
 ui/kiosks/state.py	300	89	0	2	0		0		0		
 ui/kiosks/urls.py	18	3	0	0	0		0		0		
-ui/kiosks/views.py	304	125	0	0	0		0		0		
+ui/kiosks/views.py	308	125	0	0	0		0		0		
 ui/management/__init__.py	0	0	0	0	0		0		0		
 ui/management/commands/__init__.py	0	0	0	0	0		0		0		
 ui/management/commands/build_css.py	36	19	0	3	0		0		0		

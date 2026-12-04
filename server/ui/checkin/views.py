@@ -42,6 +42,7 @@ from roster.services.weigh_in import WeighInFailure
 from ui.checkin import state
 from ui.checkin.state import Filters
 from ui.navigation import requires_page
+from ui.photos.views import upload_for_racer
 from ui.responses import active_event as _event
 from ui.responses import (
     closing_sheet,
@@ -821,20 +822,9 @@ def photo_upload(request, racer_id, repo):
     racer = _racer(request, racer_id)
     repository = _repo(request, repo)
     try:
-        result = photos.upload_photo(
-            _event(request),
-            repository,
-            request.FILES.get("photo"),
-            autocrop_requested=php_truthy(request.POST.get("autocrop", "")),
-            selector=photos.ByRacerId(str(racer.pk)),
-        )
+        result, message = upload_for_racer(request, repository, racer)
     except photos.Refused as failure:
         return refused(request, failure)
-    if result.failure is not None:
-        return service_error(request, result.failure[1])
-    message = f"{REPOS[repo]} saved for {name_of(racer)}."
-    if result.warning:
-        message += f" {result.warning}"
     if php_truthy(request.POST.get("checkin", "")):
         try:
             racers.pass_racer(racer, True)
