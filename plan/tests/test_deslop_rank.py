@@ -14,7 +14,8 @@ from pathlib import Path
 
 import k_patterns  # noqa: F401  a -k that matches no test is refused
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'notes' / 'deslop_rank.py'
+NOTES = Path(__file__).resolve().parents[1] / 'notes'
+SCRIPT = NOTES / 'deslop_rank.py'
 
 
 class SelfCheck(unittest.TestCase):
@@ -24,6 +25,24 @@ class SelfCheck(unittest.TestCase):
                                 stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('WRONG', result.stdout)
+
+
+class TopRows(unittest.TestCase):
+    """The note's table is `--top 20` of the committed TSV, so a #556
+    module's PR regenerates it with the command, not by hand, and a review
+    reads one diff (#556 module 2 rebuilt it with a throwaway snippet)."""
+
+    def test_the_notes_table_is_the_tsvs_top_20(self):
+        result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--top', '20',
+                                 str(NOTES / 'deslop-ranking.tsv')],
+                                capture_output=True, text=True, timeout=60,
+                                stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        note = (NOTES / 'deslop.md').read_text().split('\n## The top of the ranking at', 1)[1]
+        table = [line for line in note.split('\n## ', 1)[0].splitlines()
+                 if line.startswith('|')]
+        self.assertEqual(table, result.stdout.splitlines(),
+                         'paste `deslop_rank.py --top 20` under the heading')
 
 
 if __name__ == '__main__':
