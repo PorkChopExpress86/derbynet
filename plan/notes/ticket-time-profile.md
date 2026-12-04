@@ -26,7 +26,7 @@ Wall-clock seconds from the command's start to its exit, `dev.sh`'s container st
 
 | Run | Runs | Median s | Range s | Load start / median / max (range over runs) | Limiter |
 |---|---|---|---|---|---|
-| Pre-push hook, first push of a branch that changes `plan/` | 4 | 911 | 886 to 947 | 2.4 to 10.1 / 1.4 to 3.7 / 8.6 to 10.7 | `tests/test_pytest_under_load.py` on one core, 617 s of the pytest half's 664 s of test time; plan/tests on one core, 182 to 188 s |
+| Pre-push hook, first push of a branch that changes `plan/` | 4 | 911 | 886 to 947 | 2.4 to 10.1 / 1.4 to 3.7 / 8.6 to 10.7 | `tests/test_pytest_under_load.py` on one core (617 s of 664 s of test time in the pytest half of the probe `p-sourcechecks`, section 3.1); plan/tests on one core, 182 to 188 s |
 | Full SQLite, `pytest -n auto` | 4 | 580 | 568 to 666 | 1.6 to 5.7 / 4.9 to 6.8 / 17.8 to 22.4 | one worker's tail of `tests/test_pytest_under_load.py`, 417 to 499 s after the first worker ran out; median worker end 153 to 181 s |
 | Full Postgres, `pytest-postgres.sh -n auto` | 4 | 705 | 668 to 720 | 6.8 to 12.4 / 3.9 to 7.1 / 21.9 to 25.3 | the same tail, 453 to 518 s; median worker end 197 to 221 s |
 | Browser suite, `pytest -n auto -m browser ui` | 4 | 188 | 176 to 195 | 1.8 to 3.5 / 13.5 to 16.0 / 15.3 to 22.7 | the 16 workers, each test mostly waiting on its page, with 23% CPU contention (section 3.3); a 32 s test that starts late adds a 33 to 51 s tail |

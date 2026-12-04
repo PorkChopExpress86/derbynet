@@ -15,12 +15,15 @@
 # median and maximum over the run. COMMAND reads no stdin. It exits with
 # COMMAND's status.
 #
-# The sampler and COMMAND each run in a process group of their own (set -m),
-# and the script kills both groups when it exits, a SIGTERM or SIGINT
-# included, then waits for COMMAND: a bash EXIT trap does not run on a
-# signal the script does not trap.
+# The sampler and COMMAND run in the background in the script's own process
+# group, so a kill of the caller's group takes them too, and the script waits
+# on them: bash runs a trap only once a foreground child ends, but a `wait`
+# returns at the signal. On a SIGTERM or SIGINT it ignores both from then on,
+# sends a SIGTERM to every process below it and waits for its children. The
+# loop that stamps the output ignores both, so it keeps what COMMAND prints
+# while it stops.
 
-set -e -o pipefail -m
+set -e -o pipefail
 
 out=$1
 shift
@@ -34,27 +37,43 @@ since() {
   awk -v now="$EPOCHREALTIME" -v start="$1" 'BEGIN { printf "%8.1f", now - start }'
 }
 
-while :; do
-  echo "$(date -u +%T) $(</proc/loadavg)"
-  sleep 10
-done >"$out/load.log" 2>/dev/null &
-sampler=$!
-trap 'kill -- -"$sampler" ${command:+-"$command"} 2>/dev/null || :; wait; rm -f "$out/output"' EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
+# Each process below PID, from /proc's parent links; one forked meanwhile
+# can be missed.
+below() {
+  local child
+  for child in $(pgrep -P "$1"); do
+    echo "$child"
+    below "$child"
+  done
+}
+
+stop() {
+  trap '' TERM INT
+  kill -TERM $(below $$) 2>/dev/null || :
+  wait
+}
+trap stop EXIT
+trap 'stop; exit 143' TERM
+trap 'stop; exit 130' INT
+
+# `read -t` on a pipe nobody writes is a sleep with no child to outlive it.
+(
+  exec {never}<> <(:)
+  while :; do
+    echo "$(date -u +%T) $(</proc/loadavg)"
+    read -r -t 10 -u "$never" || :
+  done
+) >"$out/load.log" 2>/dev/null &
 
 start=$EPOCHREALTIME
-mkfifo "$out/output"
-while IFS= read -r line; do
-  printf '%s %s\n' "$(since "$start")" "$line"
-done <"$out/output" >"$out/run.log" &
-stamper=$!
-"$@" </dev/null >"$out/output" 2>&1 &
-command=$!
-set +m
+"$@" </dev/null 2>&1 | {
+  trap '' TERM INT
+  while IFS= read -r line; do
+    printf '%s %s\n' "$(since "$start")" "$line"
+  done
+} >"$out/run.log" &
 status=0
-wait "$command" || status=$?
-wait "$stamper"
+wait "$!" || status=$?
 wall=$(since "$start")
 wall=${wall##* }
 

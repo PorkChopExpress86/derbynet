@@ -32,6 +32,10 @@ tt=$root/plan/notes/ticket-time.sh
 harness=(-n auto -m browser ui/tests/browser/test_harness.py -p ticket_timeline --durations=20)
 cd "$root/server"
 
+# Each run in the background, so a SIGTERM or SIGINT here reaches it. The
+# trap ignores a second one until the run has stopped.
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 143' TERM
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 130' INT
 failed=0
 for i in $(seq "$rounds"); do
   for side in "$@"; do
@@ -51,11 +55,8 @@ for i in $(seq "$rounds"); do
           uv run --locked pytest "${harness[@]}") ;;
       *) echo "no side named '$side'" >&2; exit 2 ;;
     esac
-    # In the background, so a SIGTERM or SIGINT here reaches the run.
     "${run[@]}" &
-    child=$!
-    trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child"; exit 143' TERM INT
-    wait "$child" || failed=1
+    wait "$!" || failed=1
   done
 done
 exit "$failed"

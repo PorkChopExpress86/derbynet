@@ -39,6 +39,8 @@ flake=tests/test_parity_django.py::test_where_uv_is_at_hand_it_runs_the_server_r
 # A `-fixed` probe's worktree: made, patched, and removed when the script
 # exits.
 fixed_tree() {
+  # One a SIGKILL left behind.
+  git -C "$root" worktree remove --force "$fixed" 2>/dev/null || :
   git -C "$root" worktree add -q --detach "$fixed" HEAD
   trap 'git -C "$root" worktree remove --force "$fixed"' EXIT
   sed -i 's/if folder.is_dir() and list(folder.glob("test_\*.py")):/if folder.is_dir():/' \
@@ -91,11 +93,12 @@ esac
 
 # In the background, so a SIGTERM or SIGINT here reaches the run: bash dies
 # on an untrapped one and defers a trapped one while a foreground child runs.
+# The trap ignores a second one until the run has stopped.
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 143' TERM
+trap 'trap "" TERM INT; kill -TERM $(jobs -p) 2>/dev/null || :; wait; exit 130' INT
 "${run[@]}" &
-child=$!
-trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child"; exit 143' TERM INT
 status=0
-wait "$child" || status=$?
+wait "$!" || status=$?
 if [[ $name == *-fixed* ]]; then
   mkdir -p "$root/server/var/ticket-time"
   cp -r "$out" "$root/server/$out"

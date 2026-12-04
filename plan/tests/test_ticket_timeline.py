@@ -180,26 +180,64 @@ class Driver(unittest.TestCase):
         loads = (out / 'load.log').read_text().splitlines()
         self.assertEqual(result['load'].split(), [loads[0].split()[1]] * 3)
 
-    def test_a_sigterm_leaves_no_child_running(self):
-        """#550's review: a SIGTERM skipped the EXIT trap, and the load
-        sampler and the timed command ran on."""
-        out = Path(tempfile.mkdtemp()) / 'run'
+    def start(self, out, command):
+        """The driver running bash COMMAND, in a session of its own, once
+        COMMAND has printed `started`."""
         driver = subprocess.Popen(
-            ['bash', str(DRIVER), str(out), 'bash', '-c', 'echo started; sleep 300 & sleep 300'],
+            ['bash', str(DRIVER), str(out), 'bash', '-c', command],
             cwd=DRIVER.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(lambda: os.killpg(driver.pid, signal.SIGKILL)
                         if session_pids(driver.pid) else None)
-        deadline = time.monotonic() + 30
-        while 'started' not in read(out / 'run.log') and time.monotonic() < deadline:
-            time.sleep(0.1)
+        wait_for(lambda: 'started' in read(out / 'run.log'), 30)
         self.assertIn('started', read(out / 'run.log'))
+        return driver
+
+    def assert_none_left(self, sid, grace):
+        wait_for(lambda: not session_pids(sid), grace)
+        self.assertEqual(session_pids(sid), [])
+
+    def test_a_sigterm_leaves_no_child_running(self):
+        """#550's review: a SIGTERM skipped the EXIT trap, and the load
+        sampler and the timed command ran on."""
+        out = Path(tempfile.mkdtemp()) / 'run'
+        driver = self.start(out, 'echo started; sleep 300 & sleep 300')
         driver.send_signal(signal.SIGTERM)
         self.assertEqual(driver.wait(timeout=30), 143)
-        deadline = time.monotonic() + 5
-        while session_pids(driver.pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(session_pids(driver.pid), [])
+        self.assert_none_left(driver.pid, 5)
+
+    def test_a_second_sigterm_does_not_cut_the_stop_short(self):
+        """#550's re-review: a second SIGTERM while COMMAND stopped ended
+        the script at once; COMMAND ran on and the fifo stayed in OUT.
+        COMMAND here takes 4 s to stop, and 1 s after the script exits is
+        far less."""
+        out = Path(tempfile.mkdtemp()) / 'run'
+        driver = self.start(out, 'trap "echo stopping; sleep 4; exit 1" TERM\n'
+                                 'echo started; sleep 300 & wait')
+        driver.send_signal(signal.SIGTERM)
+        wait_for(lambda: 'stopping' in read(out / 'run.log'), 30)
+        self.assertIn('stopping', read(out / 'run.log'))
+        driver.send_signal(signal.SIGTERM)
+        self.assertEqual(driver.wait(timeout=30), 143)
+        self.assert_none_left(driver.pid, 1)
+        self.assertEqual(sorted(os.listdir(out)), ['load.log', 'run.log', 'timeline'])
+
+    def test_a_sigkill_to_its_group_leaves_nothing_and_the_next_run_works(self):
+        """#550's re-review: COMMAND and the sampler ran in groups of their
+        own, outlived a SIGKILL to the caller's group, and the sampler
+        looped on."""
+        out = Path(tempfile.mkdtemp()) / 'run'
+        driver = self.start(out, 'echo started; sleep 300 & sleep 300')
+        os.killpg(driver.pid, signal.SIGKILL)
+        driver.wait(timeout=30)
+        self.assert_none_left(driver.pid, 5)
+        again = out.with_name('again')
+        run = subprocess.run(['bash', str(DRIVER), str(again), 'echo', 'done'],
+                             cwd=DRIVER.parent, capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([line.split(None, 1)[1] for line in read(again / 'run.log').splitlines()],
+                         ['done'])
 
 
 class InterpreterProbe(unittest.TestCase):
@@ -262,6 +300,12 @@ def read(path):
         return path.read_text()
     except FileNotFoundError:
         return ''
+
+
+def wait_for(ready, seconds):
+    deadline = time.monotonic() + seconds
+    while not ready() and time.monotonic() < deadline:
+        time.sleep(0.1)
 
 
 def session_pids(sid):
