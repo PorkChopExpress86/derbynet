@@ -1,13 +1,13 @@
 from django.conf import settings
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_http_methods, require_safe
 
 from accounts.permissions import first_run
 from ui.responses import service_error, toast
 
 
-@require_GET
+@require_safe
 def home(request):
     """The home menu, as `index.php`: the role's entries grouped by section,
     in two columns on a desktop for a role with SET_UP. A new install with no
@@ -17,7 +17,7 @@ def home(request):
     return render(request, "ui/home.html")
 
 
-@require_GET
+@require_safe
 def placeholder(request):
     """A registry page whose ticket has not landed yet."""
     return render(request, "ui/placeholder.html")
@@ -28,7 +28,7 @@ def _components_enabled():
         raise Http404
 
 
-@require_GET
+@require_safe
 def components(request):
     """Every #39 component, for developers and the browser tests. Served only
     with DERBYNET_DEBUG or DERBYNET_ENABLE_TEST_ENDPOINTS."""

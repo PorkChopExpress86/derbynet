@@ -16,7 +16,11 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from accounts.permissions import Perm, allows
 from accounts.views import page_requires
@@ -91,7 +95,7 @@ def changed(request, message: str, *, level="ok", undo_url="") -> HttpResponse:
 # ----- the page --------------------------------------------------------------------
 
 
-@require_GET
+@require_safe
 def page(request):
     return render(
         request,
@@ -367,7 +371,7 @@ def _scheduling(request, *, error="") -> HttpResponse:
     )
 
 
-@require_GET
+@require_safe
 @guard
 def scheduling(request):
     """The scheduling method and the lanes in use, a partial this page and

@@ -7,7 +7,9 @@ covered the day its URL exists (#41 retro):
   names come from the string constants in the view's module, so a view that
   parses a new parameter is fuzzed with it too;
 - a junk POST that changes nothing stored answers no success toast (#47
-  retro): #47's Delete said "deleted" for a name that named no photo.
+  retro): #47's Delete said "deleted" for a name that named no photo;
+- a HEAD to a view that takes only GET gets GET's status, as PHP's server
+  gives (#568). Those views come from every URL conf, not only `ui`'s.
 """
 
 import ast
@@ -19,9 +21,10 @@ from contextlib import contextmanager
 from itertools import product
 
 import pytest
+from django.conf import settings
 from django.db import connections
 from django.test import Client
-from django.urls import URLPattern, URLResolver, get_resolver
+from django.urls import URLResolver, get_resolver
 
 from awards.editing import set_winner
 from awards.models import Award
@@ -40,15 +43,21 @@ JUNK = ["zzz", "", "nan", "-1", "1e999"]
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 
 
-def ui_patterns(patterns=None, prefix=""):
-    """(route, view) for every URL whose view lives in the `ui` app."""
+def url_patterns(patterns=None, prefix=""):
+    """(route, callback) for every URL the URL confs register."""
     for p in patterns if patterns is not None else get_resolver().url_patterns:
         if isinstance(p, URLResolver):
-            yield from ui_patterns(p.url_patterns, prefix + str(p.pattern))
-        elif isinstance(p, URLPattern):
-            view = inspect.unwrap(p.callback)
-            if getattr(view, "__module__", "").split(".")[0] == "ui":
-                yield prefix + str(p.pattern), view
+            yield from url_patterns(p.url_patterns, prefix + str(p.pattern))
+        else:
+            yield prefix + str(p.pattern), p.callback
+
+
+def ui_patterns():
+    """(route, view) for every URL whose view lives in the `ui` app."""
+    for route, callback in url_patterns():
+        view = inspect.unwrap(callback)
+        if getattr(view, "__module__", "").split(".")[0] == "ui":
+            yield route, view
 
 
 ROUTES = sorted({route: view for route, view in ui_patterns()}.items())
@@ -264,3 +273,70 @@ def test_a_junk_post_that_changes_nothing_claims_no_success(
                 )
             claims = response.status_code < 300 and OK_TOAST in response.content
             assert not (claims and not writes), (url, junk, response.content[:300])
+
+
+def methods_allowed(view) -> list[str] | None:
+    """The methods a `require_http_methods` wrapper in the view's decorator
+    chain lets through, or None when no wrapper limits them."""
+    while view is not None:
+        found = inspect.getclosurevars(view).nonlocals
+        if "request_method_list" in found:
+            return found["request_method_list"]
+        view = getattr(view, "__wrapped__", None)
+    return None
+
+
+def get_only_patterns():
+    """(route, view) for every URL, in any app, whose view limits its
+    methods and refuses POST."""
+    for route, callback in url_patterns():
+        methods = methods_allowed(callback)
+        if methods and "POST" not in methods:
+            yield route, inspect.unwrap(callback)
+
+
+GET_ONLY = sorted(get_only_patterns())
+GET_ONLY_DECORATORS = re.compile(r"^@require_(GET|safe)$", re.MULTILINE)
+
+
+# A GET-only view no URL conf routes today. Only a registry entry with no
+# view serves `placeholder` (`ui.navigation._view`), and every entry names its
+# view now; test_placeholder.py checks its HEAD.
+UNROUTED = {"ui.views.placeholder"}
+
+
+def test_every_get_only_view_is_found():
+    """Each `@require_safe` (or `@require_GET`) line under server/ is a view
+    `GET_ONLY` reaches or a view `UNROUTED` names, so the HEAD test below
+    skips none."""
+    lines = sum(
+        len(GET_ONLY_DECORATORS.findall(path.read_text()))
+        for path in settings.BASE_DIR.rglob("*.py")
+        # CI's `uv sync` puts the dependencies in server/.venv.
+        if ".venv" not in path.parts
+    )
+    views = {f"{view.__module__}.{view.__qualname__}" for _, view in GET_ONLY}
+    assert not views & UNROUTED
+    assert len(views) + len(UNROUTED) == lines
+
+
+def test_the_page_checks_read_every_get_only_ui_url():
+    """`ROUTES` and `GET_ONLY` come from one walk; only `/favicon.ico`,
+    `core`'s view, is GET-only outside `ui`."""
+    get_only = {route for route, _ in GET_ONLY}
+
+    assert get_only - {route for route, _ in ROUTES} == {"favicon.ico"}
+
+
+@pytest.mark.parametrize("logged_in", [False, True], ids=["visitor", "coordinator"])
+@pytest.mark.parametrize(("route", "view"), GET_ONLY, ids=[r for r, _ in GET_ONLY])
+def test_a_head_gets_get_s_status(coordinator, race, route, view, logged_in):
+    """A HEAD answers what a GET does, less the body. PHP's server runs a
+    page for a HEAD and sends GET's status, for a visitor and a logged-in user
+    alike (#568's php-scratch.sh run), where `require_GET` refused HEAD."""
+    client = coordinator if logged_in else Client(raise_request_exception=False)
+    for word in words_for(route, view):
+        url = fill(route, race, word)
+        head = client.head(url, HTTP_HX_REQUEST="true")
+        get = client.get(url, HTTP_HX_REQUEST="true")
+        assert head.status_code == get.status_code, (url, head.status_code)

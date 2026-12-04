@@ -12,7 +12,11 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from awards import editing
 from awards.editing import AwardFailure
@@ -82,7 +86,7 @@ def changed(request, message: str) -> HttpResponse:
 # ----- the page -----
 
 
-@require_GET
+@require_safe
 def page(request):
     return render(
         request,
@@ -194,7 +198,7 @@ def award_edit(request, award_id):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def partitions(request):
     """The sheet's partition list for the group or subgroup just picked:

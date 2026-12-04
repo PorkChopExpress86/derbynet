@@ -15,7 +15,7 @@ from pathlib import Path
 from django.conf import settings as django_settings
 from django.http import FileResponse, Http404
 from django.shortcuts import render
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from core import events
 from core.models import Event
@@ -39,7 +39,7 @@ def _context(**extra) -> dict:
     }
 
 
-@require_GET
+@require_safe
 @guard
 def page(request):
     return render(request, "ui/events/page.html", _context())
@@ -116,7 +116,7 @@ def reopen(request, pk: int):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def export(request, pk: int):
     """The event's zip, as `manage.py export_event` writes it."""

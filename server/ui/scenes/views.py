@@ -20,7 +20,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_http_methods, require_safe
 
 from kiosks import parameters, services
 from kiosks.models import SceneKiosk
@@ -78,7 +78,7 @@ def _sheet(request, template: str, context: dict) -> HttpResponse:
     )
 
 
-@require_GET
+@require_safe
 def page(request):
     event = _event(request)
     editor = state.editor(event, _scene_id(request))

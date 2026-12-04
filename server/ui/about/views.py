@@ -7,7 +7,7 @@ from anonymous visitors. The local URLs, user agent and JavaScript
 version of `about.php` are left out (D80)."""
 
 from django.shortcuts import render
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from accounts.permissions import Perm, allows
 from core import diagnostics
@@ -19,7 +19,7 @@ from ui.version import build_version, timer_version
 guard = requires_page("about")
 
 
-@require_GET
+@require_safe
 @guard
 def page(request):
     event = active_event_or_none(request)
