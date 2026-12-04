@@ -42,7 +42,7 @@ RUN XDG_CACHE_HOME=/tmp/tailwind python3 -I /tmp/css_build.py fetch \
  && rm -rf /tmp/tailwind /tmp/css_build.py
 # The base compiles little of its standard library, and the runtime user
 # cannot write there, so each process compiled what it imported again
-# (#607).  Last of the build's steps, so the layers above are reused.
+# (#607).  After every step that downloads, so their layers are reused.
 RUN python3 -m compileall -q /usr/local/lib/python3.14
 # HOME and the volumes' mount points belong to the runtime user, whom the
 # entrypoint makes owner of them; the rest of the image stays root's.
