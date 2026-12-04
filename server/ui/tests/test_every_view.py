@@ -320,6 +320,14 @@ def test_every_get_only_view_is_found():
     assert len(views) + len(UNROUTED) == lines
 
 
+def test_the_page_checks_read_every_get_only_ui_url():
+    """`ROUTES` and `GET_ONLY` come from one walk; only `/favicon.ico`,
+    `core`'s view, is GET-only outside `ui`."""
+    get_only = {route for route, _ in GET_ONLY}
+
+    assert get_only - {route for route, _ in ROUTES} == {"favicon.ico"}
+
+
 @pytest.mark.parametrize("logged_in", [False, True], ids=["visitor", "coordinator"])
 @pytest.mark.parametrize(("route", "view"), GET_ONLY, ids=[r for r, _ in GET_ONLY])
 def test_a_head_gets_get_s_status(coordinator, race, route, view, logged_in):
