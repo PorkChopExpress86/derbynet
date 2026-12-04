@@ -204,8 +204,8 @@ class Driver(unittest.TestCase):
 
 class InterpreterProbe(unittest.TestCase):
     def test_it_counts_the_standard_library_with_and_without_site_packages(self):
-        """#550's review: 1059 .py held site-packages, and the standard
-        library alone was fewer."""
+        """#550's review: the report's .py count held site-packages, and
+        the standard library alone was fewer."""
         stdlib = Path(tempfile.mkdtemp())
         for name in ('json/__init__.py', 'json/__pycache__/__init__.cpython-314.pyc', 'os.py',
                      'site-packages/pip/__init__.py', 'site-packages/pip/__pycache__/x.pyc'):
