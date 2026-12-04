@@ -2896,10 +2896,13 @@ def report(plan, tree):
         say('Measures text: none of the browser tests it runs.')
     say('')
     webkit = webkit_changes(plan, tree)
+    # D155: a flake ticket's repeats of a file that is no browser test take
+    # no command below, so the timing prints whatever the diff changes.
+    say('Repeats under load, once: at the fix-round hand-off, or at the head '
+        'review found no high or medium finding in; the hand-off before review '
+        'leaves them out. A flake ticket runs them at every hand-off, the one '
+        'before review included, and no more on a clean review (D155).')
     if plan.changed_browser_tests:
-        say('Repeats under load (D85), once: at the fix-round hand-off, or at the head '
-            'review found no high or medium finding in; the hand-off before review '
-            'leaves them out, and a flake ticket runs them at every hand-off (D155).')
         say('On the changed test files only: the tests '
             'each adds or changes, by node id, and those that read a helper it adds '
             'or changes (D101); none for an import-only move (D97). A flake ticket '
