@@ -281,14 +281,14 @@ def methods_allowed(view) -> list[str] | None:
 
 
 def get_only_patterns(patterns=None, prefix=""):
-    """(route, view) for every URL, in any app, whose view refuses POST
-    and takes GET."""
+    """(route, view) for every URL, in any app, whose view limits its
+    methods and refuses POST."""
     for p in patterns if patterns is not None else get_resolver().url_patterns:
         if isinstance(p, URLResolver):
             yield from get_only_patterns(p.url_patterns, prefix + str(p.pattern))
         else:
             methods = methods_allowed(p.callback)
-            if methods and "GET" in methods and "POST" not in methods:
+            if methods and "POST" not in methods:
                 yield prefix + str(p.pattern), inspect.unwrap(p.callback)
 
 
