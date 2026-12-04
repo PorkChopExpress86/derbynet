@@ -29,8 +29,7 @@ class SelfCheck(unittest.TestCase):
 
 class TopRows(unittest.TestCase):
     """The note's table is `--top 20` of the committed TSV, so a #556
-    module's PR regenerates it with the command, not by hand, and a review
-    reads one diff (#556 module 2 rebuilt it with a throwaway snippet)."""
+    module's PR regenerates it with the command, not by hand (#556 retro)."""
 
     def test_the_notes_table_is_the_tsvs_top_20(self):
         result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--top', '20',
