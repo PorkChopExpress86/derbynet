@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from django.shortcuts import render
 from django.urls import reverse
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from ui.navigation import requires_page
 from ui.responses import active_event
@@ -23,7 +23,7 @@ def _view(request) -> str:
     return value[:40] if isinstance(value, str) else ""
 
 
-@require_GET
+@require_safe
 def page(request):
     return render(
         request,
@@ -32,7 +32,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def listing(request):
     """The list for the select's choice. The browser's address becomes the

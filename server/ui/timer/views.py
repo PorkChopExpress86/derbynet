@@ -39,7 +39,7 @@ from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from accounts.permissions import Perm, allows
 from accounts.views import page_requires
@@ -93,7 +93,7 @@ def status_html(request) -> tuple[str, str, state.Status]:
     return (*_signed(html, "timer-sig"), found)
 
 
-@require_GET
+@require_safe
 def page(request):
     event = _event(request)
     html, _, found = status_html(request)
@@ -114,7 +114,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @status_guard
 def status_poll(request):
     """The 2 s poll. 204 while the card is what the page sent the signature
@@ -157,7 +157,7 @@ def remote_logging(request):
     )
 
 
-@require_GET
+@require_safe
 @status_guard
 def log_tail(request):
     """`query=timer.log` for the log tail: the log from byte `seek`. The page
@@ -175,7 +175,7 @@ def log_tail(request):
 # ----- the settings sheet ----------------------------------------------------------
 
 
-@require_GET
+@require_safe
 @status_guard
 def settings_sheet(request):
     return render(
@@ -237,7 +237,7 @@ def test_html(request) -> tuple[str, str]:
     return _signed(html, "timer-test-sig")
 
 
-@require_GET
+@require_safe
 def test_page(request):
     html, _ = test_html(request)
     status, _, found = status_html(request)
@@ -256,7 +256,7 @@ def test_page(request):
     )
 
 
-@require_GET
+@require_safe
 @test_guard
 def test_live(request):
     """The 500 ms poll of the test heat."""
@@ -335,7 +335,7 @@ def _url_if_open(request, key: str) -> str:
     return reverse(key) if can_open(request, navigation.entry(key)) else ""
 
 
-@require_GET
+@require_safe
 def fake_page(request):
     """D98: the intro links the race dashboard and the timer test only for a
     session that can open them, and names them as plain text otherwise.
@@ -364,7 +364,7 @@ def fake_page(request):
 _hosting = page_requires(Perm.TIMER_MESSAGE)
 
 
-@require_GET
+@require_safe
 @_hosting
 def browser_timer(request):
     """`timer.php`, from `templates/timer.html`. The Timer settings button
@@ -380,7 +380,7 @@ def browser_timer(request):
     )
 
 
-@require_GET
+@require_safe
 @_hosting
 def no_serial(request):
     """What a browser without Web Serial gets instead of the timer. A page
@@ -407,7 +407,7 @@ def _asset(folder: str, path: str):
     return None
 
 
-@require_GET
+@require_safe
 def browser_asset(request, folder: str, path: str):
     """A file the browser timer loads by a relative path: `js/`, `css/` or
     `img/` under `ui/static/timer/`, or under its collected copy, which is

@@ -19,7 +19,11 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from awards.services import partition_choice, set_partition_list_by_id
 from core.settings_form import (
@@ -158,7 +162,7 @@ def _page(request, open_url: str = ""):
     )
 
 
-@require_GET
+@require_safe
 def page(request):
     return _page(request)
 
@@ -590,7 +594,7 @@ def _partitions_body(
     )
 
 
-@require_GET
+@require_safe
 @guard
 def partitions(request):
     """The partitions sheet, with its own URL so check-in's "Edit

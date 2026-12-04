@@ -17,7 +17,7 @@ from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import get_script_prefix
 from django.utils.safestring import mark_safe
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from racing.services.racer_results import results_by_racer
 from ui.navigation import requires_page
@@ -47,7 +47,7 @@ def rounds_html(request) -> tuple[str, str]:
     return mark_safe(sig_input + html), sig  # noqa: S308
 
 
-@require_GET
+@require_safe
 def page(request):
     html, _ = rounds_html(request)
     return render(
@@ -61,7 +61,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def rounds(request):
     """The 1 s poll. 204 while the rounds are what the page sent the

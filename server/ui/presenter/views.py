@@ -12,7 +12,7 @@ current award as a side effect: only Clear does. No GET writes anything.
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from awards import presentation
 from awards.editing import AwardFailure
@@ -41,7 +41,7 @@ def _shown(request) -> HttpResponse:
     )
 
 
-@require_GET
+@require_safe
 def page(request):
     event = _event(request)
     return render(
@@ -57,7 +57,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def current(request):
     """The 1 s poll of the award being presented. 204 while what it shows
