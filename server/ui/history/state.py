@@ -62,9 +62,6 @@ class Retrospective:
     debug: bool
 
 
-NOT_ENOUGH = "There isn't enough evidence to assess lane bias."
-
-
 def _bias(event) -> Bias | None:
     found = lane_bias(event)
     if found is None:
