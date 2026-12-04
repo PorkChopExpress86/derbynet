@@ -212,12 +212,12 @@ def test_bulk_upload_retries_a_failed_file(
     upload, the failed one shows Retry, and Retry succeeds. Files go one at a
     time.
 
-    A retry may be slow, and the page still marks it done (#565): the
-    full-page screenshot just before Retry can hold up the retry's downscale
-    under load. The test holds the retried request for RETRY_HOLD_S, longer
-    than expect's default wait, so the wait after Retry must allow for a slow
-    retry. Its slack is UPLOAD_WAIT_MS minus (the hold plus the slowest retry
-    downscale #565 measured under load)."""
+    A retry may be slow, and the page still marks it done (#565): under load
+    the retry's downscale is sometimes slow, more often after the full-page
+    screenshot just before Retry. The test holds the retried request for
+    RETRY_HOLD_S, longer than expect's default wait, so the wait after Retry
+    must allow for a slow retry. Its slack is UPLOAD_WAIT_MS minus (the hold
+    plus the slowest retry downscale #565 measured under load)."""
     page_errors.allow(FAILED_UPLOAD)
     files = [
         jpeg(tmp_path / f"photo-{n:02d}.jpg", (20 * n, 100, 200 - 10 * n))
