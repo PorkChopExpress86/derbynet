@@ -58,14 +58,34 @@ ISSUES = [{'number': 2, 'state': 'OPEN', 'body': 'Roadmap.', 'labels': []},
            'body': ticket('`fake-timer.php` links them for every role.'),
            'labels': [{'name': 'kind:ticket'}]}]
 
-FAKE_GH = '''import json, sys
+FAKE_GH = '''import json, os, sys
 issues = {issues!r}
-if sys.argv[1:3] == ['issue', 'list'] and '--label' in sys.argv:
+# Issues an earlier `issue create` made, as GitHub keeps them: #700 on.
+log = os.environ.get('GH_WRITES', '')
+made = [w['argv'] for w in map(json.loads, open(log)) if w['argv'][1] == 'create'] \\
+    if os.path.exists(log) else []
+if sys.argv[1:3] in (['issue', 'create'], ['issue', 'edit']):
+    with open(log, 'a') as f:
+        f.write(json.dumps({{'argv': sys.argv[1:], 'body': sys.stdin.read()}}) + '\\n')
+    if os.environ.get('GH_WRITE_FAILS'):
+        sys.exit('HTTP 502 after the write')
+    n = 700 + len(made) if sys.argv[2] == 'create' else sys.argv[3]
+    print(f'https://github.com/o/r/issues/{{n}}')
+elif sys.argv[1:3] == ['issue', 'list'] and '--label' in sys.argv:
+    if os.environ.get('GH_EDITS_DRAFT'):
+        # A fix round editing the draft while the lint runs (#550 retro).
+        with open(os.environ['GH_EDITS_DRAFT'], 'a') as f:
+            f.write('Run it: now.\\n')
     print(json.dumps(issues))
 elif sys.argv[2] == 'list' and 'closingIssuesReferences' in ' '.join(sys.argv):
     print('[]')
+elif sys.argv[1:3] == ['pr', 'list']:
+    print(json.dumps([{{'number': 612, 'state': 'OPEN', 'title': 'A PR'}}]))
 else:
-    print(json.dumps([{{'number': i['number']}} for i in issues]))
+    print(json.dumps([{{'number': i['number'], 'state': i['state'], 'title': f'Issue {{i["number"]}}'}}
+                      for i in issues]
+                     + [{{'number': 700 + k, 'state': 'OPEN', 'title': argv[argv.index('--title') + 1]}}
+                        for k, argv in enumerate(made)]))
 '''
 
 
@@ -104,6 +124,183 @@ class LintIssues(Lint):
         """A spec draft is checked against the spec sections."""
         done = self.lint(TICKET, '--labels', 'kind:spec')
         self.assertIn("!= ['Summary',", done.stdout)
+
+
+class Write(Lint):
+    """--write puts a draft on GitHub from the bytes the lint read. #550's
+    lead linted six follow-up drafts, a fix round edited two, and #607 and
+    #609 went up with mid-sentence colons and a path only #550's branch had,
+    which failed plan-checks on every PR (#550 retro)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['GH_WRITES'] = str(self.tmp / 'writes.jsonl')
+
+    def writes(self):
+        log = self.tmp / 'writes.jsonl'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_a_clean_new_draft_is_created_with_its_title_and_labels(self):
+        done = self.lint(TICKET, '--write', '--title', 'A follow-up',
+                         '--labels', 'kind:ticket,ready-for-agent')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'created #700 from {self.tmp / "draft.md"}: '
+                      'https://github.com/o/r/issues/700', done.stdout)
+        self.assertEqual(self.writes(), [{
+            'argv': ['issue', 'create', '--repo', 'PorkChopExpress86/derbynet',
+                     '--title', 'A follow-up', '--body-file', '-',
+                     '--label', 'django-migration', '--label', 'kind:ticket',
+                     '--label', 'ready-for-agent'],
+            'body': TICKET}])
+
+    def test_a_clean_draft_of_an_issue_edits_it(self):
+        draft = self.tmp / 'seven.md'
+        draft.write_text(TICKET + '\n\nSee #2.')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
+                               '--write'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.writes(), [{
+            'argv': ['issue', 'edit', '7', '--repo', 'PorkChopExpress86/derbynet',
+                     '--body-file', '-'],
+            'body': TICKET + '\n\nSee #2.'}])
+
+    def test_a_draft_with_a_finding_is_not_written(self):
+        done = self.lint(TICKET + '\n\nRun it: now.', '--write', '--title', 'T')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('#0:33: mid-sentence colon', done.stdout)
+        self.assertIn('not written, #0: its findings are above', done.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_draft_edited_while_the_lint_runs_is_not_written(self):
+        self.env['GH_EDITS_DRAFT'] = str(self.tmp / 'draft.md')
+        done = self.lint(TICKET, '--write', '--title', 'T')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'not written, #0: {self.tmp / "draft.md"} changed after the lint read '
+                      'it; lint it again', done.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_another_issue_s_finding_does_not_hold_the_draft_back(self):
+        """#70's finding is not #7's, though its number starts the same."""
+        issues = [*ISSUES, {'number': 70, 'state': 'OPEN', 'body': TICKET + '\n\nSimply.',
+                            'labels': [{'name': 'kind:ticket'}]}]
+        gh = self.tmp / 'gh-70'
+        gh.write_text(f'#!{sys.executable}\n' + FAKE_GH.format(issues=issues))
+        gh.chmod(0o755)
+        self.env['GH'] = str(gh)
+        draft = self.tmp / 'seven.md'
+        draft.write_text(TICKET)
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
+                               '--write'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('#70:33: word Simply', done.stdout)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_a_new_draft_without_a_title_is_refused_before_any_gh_call(self):
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = self.lint(TICKET, '--write')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write of --file 0= makes a new issue, which takes --title TITLE',
+                      done.stderr)
+
+    def test_a_second_run_does_not_make_the_issue_again(self):
+        """#612's review: a rerun of a create that went through made it twice."""
+        first = self.lint(TICKET, '--write', '--title', 'T')
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        again = self.lint(TICKET, '--write', '--title', 'T')
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        self.assertIn("not written, #0: open issue #700 has the title 'T'; edit it with "
+                      '--file 700=PATH, or give another title', again.stdout)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_a_rerun_after_another_draft_s_finding_does_not_make_it_again(self):
+        bad = self.tmp / 'seven.md'
+        bad.write_text(TICKET + '\n\nRun it: now.')
+        for _ in range(2):
+            done = self.lint(TICKET, '--write', '--title', 'T', '--file', f'7={bad}')
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertIn('not written, #7: its findings are above', done.stdout)
+        self.assertIn('open issue #700 has the title', done.stdout)
+        self.assertEqual([w['argv'][1] for w in self.writes()], ['create'])
+
+    def test_a_create_gh_fails_after_is_not_called_unwritten_and_not_made_again(self):
+        self.env['GH_WRITE_FAILS'] = '1'
+        done = self.lint(TICKET, '--write', '--title', 'T')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('not written', done.stdout + done.stderr)
+        self.assertIn("gh issue create failed, and the issue titled 'T' may have been made; "
+                      'a rerun refuses it if it was:\nHTTP 502 after the write', done.stderr)
+        del self.env['GH_WRITE_FAILS']
+        again = self.lint(TICKET, '--write', '--title', 'T')
+        self.assertIn('open issue #700 has the title', again.stdout)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_an_edit_gh_fails_after_says_a_rerun_is_safe(self):
+        self.env['GH_WRITE_FAILS'] = '1'
+        draft = self.tmp / 'seven.md'
+        draft.write_text(TICKET)
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
+                               '--write'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('gh issue edit failed, and #7 may or may not have its new body; '
+                      'a rerun is safe', done.stderr)
+
+    def test_a_closed_issue_s_title_does_not_hold_a_new_one_back(self):
+        done = self.lint(TICKET, '--write', '--title', 'Issue 256')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_an_edit_beside_a_refused_new_draft_is_written(self):
+        seven = self.tmp / 'seven.md'
+        seven.write_text(TICKET)
+        self.lint(TICKET, '--write', '--title', 'T')
+        done = self.lint(TICKET, '--write', '--title', 'T', '--file', f'7={seven}')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('wrote #7: https://github.com/o/r/issues/7', done.stdout)
+        self.assertEqual([w['argv'][1] for w in self.writes()], ['create', 'edit'])
+
+    def test_write_without_a_draft_is_refused(self):
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--write'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write takes a --file N=PATH to write', done.stderr)
+
+    def test_a_title_with_only_an_edit_is_refused(self):
+        seven = self.tmp / 'seven.md'
+        seven.write_text(TICKET)
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={seven}',
+                               '--write', '--title', 'T'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--title names the new issue --write makes from --file 0=', done.stderr)
+
+    def test_a_pull_request_s_number_is_refused(self):
+        """#612's review: `--file 612=` ran `gh issue edit 612` and overwrote
+        PR #612's body."""
+        draft = self.tmp / 'pr.md'
+        draft.write_text(TICKET)
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'612={draft}',
+                               '--write'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write edits issues; #612 is a pull request', done.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_labels_with_only_an_edit_are_refused(self):
+        draft = self.tmp / 'seven.md'
+        draft.write_text(TICKET)
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
+                               '--write', '--labels', 'blocked'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--labels names the labels of the new issue --file 0= stands for',
+                      done.stderr)
+
+    def test_a_title_without_write_is_refused(self):
+        done = self.lint(TICKET, '--title', 'T')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--title names the new issue --write makes from --file 0=', done.stderr)
 
 
 # git's empty tree: a base that holds no file.

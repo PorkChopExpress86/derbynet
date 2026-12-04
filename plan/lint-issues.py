@@ -1,6 +1,7 @@
 """Lint the Django migration plan's issue bodies, read live from GitHub.
 
 Usage: python3 -I plan/lint-issues.py [--repo OWNER/NAME] [--labels L,...] [--file N=PATH ...]
+                                     [--write [--title TITLE]]
 
 Reads every issue labeled django-migration, then checks each body for:
 - style: no em or en dashes, curly quotes, mid-sentence colons, or filler words
@@ -33,6 +34,18 @@ Reads every issue labeled django-migration, then checks each body for:
 checked before `gh issue edit N --body-file PATH`. A draft for an issue not
 created yet takes `--file 0=PATH`: it is linted as a new open issue with the
 labels `--labels` names (default kind:ticket). Exits 1 on any finding.
+
+--write then puts each draft with no finding of its own on GitHub, from the
+bytes the lint read: `gh issue edit N` for issue N, and for `--file 0=` a new
+issue, `gh issue create --title TITLE` with the django-migration label and
+those `--labels` name. A draft whose file changed after the lint read it is
+not written, nor a new one whose title an open issue has, so a rerun never
+makes the issue twice, nor a draft for a pull request's number. It exits 0
+when every draft was written; other issues' findings are printed, not
+counted. #550's lead linted six follow-up drafts, a fix round
+edited two, and the lead filed them 25 min later: #607 and #609 went up with
+three mid-sentence colons and a path only #550's branch had, and plan-checks
+failed on every PR until the lead edited them (#550 retro).
 """
 import glob, json, os, re, subprocess, sys
 
@@ -44,18 +57,37 @@ GH = os.environ.get('GH', 'gh')
 args = sys.argv[1:]
 repo = 'PorkChopExpress86/derbynet'
 drafts = {}
+paths = {}
 new_labels = ['kind:ticket']
+write = False
+title = None
+labels_given = False
 while args:
     a = args.pop(0)
     if a == '--repo':
         repo = args.pop(0)
     elif a == '--labels':
         new_labels = [l for l in args.pop(0).split(',') if l]
+        labels_given = True
     elif a == '--file':
         n, path = args.pop(0).split('=', 1)
+        paths[int(n)] = path
         drafts[int(n)] = open(path, encoding='utf-8').read()
+    elif a == '--write':
+        write = True
+    elif a == '--title':
+        title = args.pop(0)
     else:
         sys.exit(__doc__)
+if write and not drafts:
+    sys.exit('--write takes a --file N=PATH to write')
+if write and 0 in drafts and not title:
+    sys.exit('--write of --file 0= makes a new issue, which takes --title TITLE')
+if title is not None and not (write and 0 in drafts):
+    sys.exit('--title names the new issue --write makes from --file 0=')
+if labels_given and 0 not in drafts:
+    sys.exit('--labels names the labels of the new issue --file 0= stands for; '
+             'an edit keeps its issue\'s labels')
 
 def gh(*argv):
     """The output of a gh call. A failed call (rate limit, no network, not
@@ -76,13 +108,19 @@ for n, body in drafts.items():
         {'name': name} for name in ['django-migration', *new_labels]]})['body'] = body
 
 
-def numbers(kind):
-    out = gh(kind, 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number')
-    return {i['number'] for i in json.loads(out)}
+def listed(kind):
+    out = gh(kind, 'list', '--repo', repo, '--state', 'all', '--limit', '1000',
+             '--json', 'number,state,title')
+    return json.loads(out)
 
 
-all_numbers = numbers('issue')
-prs = numbers('pr')
+listed_issues = listed('issue')
+all_numbers = {i['number'] for i in listed_issues}
+prs = {i['number'] for i in listed('pr')}
+# `gh issue edit` takes a PR's number too, and would overwrite its body.
+if write and drafts.keys() & prs:
+    sys.exit('--write edits issues; ' + ', '.join(f'#{n}' for n in sorted(drafts.keys() & prs))
+             + ' is a pull request')
 
 TICKET = ['Goal', 'Current PHP behavior', 'Scope', 'Out of scope', 'Acceptance criteria',
           'Risks and notes', 'Dependencies', 'References']
@@ -460,4 +498,50 @@ for f in findings:
     print(f)
 print(f'{len(findings)} findings, {len(set(notes))} allowed missing paths, {len(issues)} issues, '
       f'{sum(len(v) for v in deps.values())} dependency edges')
-sys.exit(1 if findings else 0)
+if not write:
+    sys.exit(1 if findings else 0)
+
+
+def own(n, finding):
+    """Whether `finding` holds draft n back: it starts `#n:`, or is a cycle,
+    which a draft's Dependencies may have made."""
+    return bool(re.match(rf'#{n}:', finding)) or finding.startswith('dependency cycle')
+
+
+unwritten = 0
+same_title = [i['number'] for i in listed_issues if i['state'] == 'OPEN' and i['title'] == title]
+for n, body in sorted(drafts.items()):
+    if any(own(n, f) for f in findings):
+        print(f'not written, #{n}: its findings are above')
+        unwritten += 1
+        continue
+    with open(paths[n], encoding='utf-8') as f:
+        if f.read() != body:
+            print(f'not written, #{n}: {paths[n]} changed after the lint read it; lint it again')
+            unwritten += 1
+            continue
+    if n == 0 and same_title:
+        print(f'not written, #0: open issue #{same_title[0]} has the title {title!r}; '
+              f'edit it with --file {same_title[0]}=PATH, or give another title')
+        unwritten += 1
+        continue
+    if n == 0:
+        argv = ['issue', 'create', '--repo', repo, '--title', title, '--body-file', '-']
+        for name in ['django-migration', *new_labels]:
+            argv += ['--label', name]
+    else:
+        argv = ['issue', 'edit', str(n), '--repo', repo, '--body-file', '-']
+    done = subprocess.run([GH, *argv], input=body, capture_output=True, text=True)
+    if done.returncode:
+        # GitHub may have made the change before gh failed.
+        if n == 0:
+            sys.exit(f'gh issue create failed, and the issue titled {title!r} may have been '
+                     f'made; a rerun refuses it if it was:\n{done.stderr.strip()}')
+        sys.exit(f'gh issue edit failed, and #{n} may or may not have its new body; '
+                 f'a rerun is safe:\n{done.stderr.strip()}')
+    url = done.stdout.strip()
+    if n == 0:
+        print(f'created #{url.rsplit("/", 1)[-1]} from {paths[0]}: {url}', flush=True)
+    else:
+        print(f'wrote #{n}: {url}', flush=True)
+sys.exit(1 if unwritten else 0)

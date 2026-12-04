@@ -37,7 +37,7 @@ These are the owner's standing rules. They are also stored as Claude memory file
 - **One PR per ticket, then an independent review before merge.** The reviewer is a separate agent that the author did not choose. It reproduces findings, or labels them unverified.
 - **Merge a PR when its checks pass on the current head and its review is clean.** The owner gave standing approval on 2026-10-28, so no per-PR ask. Use `plan/bin/pr-wait` and `plan/bin/pr-merge`, which pin the merge to the head that passed. Anything else that is hard to reverse still needs a confirmation.
 - **Owner decisions go in `plan/owner-decisions.md`** in the same change that edits the issues they touch.
-- **Edit issue bodies through the lint.** Fetch the body, edit it, run `plan/lint-issues.py --file N=PATH`, then `gh issue edit`. See `plan/README.md`.
+- **Write issue bodies through the lint.** Fetch the body, edit it, and write it with `server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file N=PATH --write` (`--file 0=PATH --write --title TITLE --labels L,...` for a new one). See `plan/README.md`.
 
 ## Setting up a new computer
 
