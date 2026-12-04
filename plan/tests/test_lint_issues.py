@@ -244,6 +244,37 @@ class Write(Lint):
         self.assertIn('gh issue edit failed, and #7 may or may not have its new body; '
                       'a rerun is safe', done.stderr)
 
+    def test_a_closed_issue_s_title_does_not_hold_a_new_one_back(self):
+        done = self.lint(TICKET, '--write', '--title', 'Issue 256')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_an_edit_beside_a_refused_new_draft_is_written(self):
+        seven = self.tmp / 'seven.md'
+        seven.write_text(TICKET)
+        self.lint(TICKET, '--write', '--title', 'T')
+        done = self.lint(TICKET, '--write', '--title', 'T', '--file', f'7={seven}')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('wrote #7: https://github.com/o/r/issues/7', done.stdout)
+        self.assertEqual([w['argv'][1] for w in self.writes()], ['create', 'edit'])
+
+    def test_write_without_a_draft_is_refused(self):
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--write'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write takes a --file N=PATH to write', done.stderr)
+
+    def test_a_title_with_only_an_edit_is_refused(self):
+        seven = self.tmp / 'seven.md'
+        seven.write_text(TICKET)
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={seven}',
+                               '--write', '--title', 'T'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--title names the new issue --write makes from --file 0=', done.stderr)
+
     def test_a_pull_request_s_number_is_refused(self):
         """#612's review: `--file 612=` ran `gh issue edit 612` and overwrote
         PR #612's body."""
