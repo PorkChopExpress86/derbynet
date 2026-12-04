@@ -22,8 +22,8 @@ SERVER = Path(__file__).resolve().parent.parent
 # Each test file whose tuple asserts predate this check, with how many it
 # holds; not reviewed against the rule. Lower a count or remove an entry
 # when its file changes; never add one or raise one. KNOWN_FILES and
-# KNOWN_ASSERTS are this list's size the day it was written, so an entry
-# added fails.
+# KNOWN_ASSERTS are this list's size, lowered with it, so an entry added
+# fails (#601 retro).
 KNOWN = {
     "accounts/tests/test_import_roles.py": 1,
     "awards/tests/test_judging.py": 8,
@@ -135,8 +135,8 @@ KNOWN = {
     "ui/tests/test_replay_pages.py": 1,
     "ui/tests/test_timer_pages.py": 2,
 }
-KNOWN_FILES = 110
-KNOWN_ASSERTS = 415
+KNOWN_FILES = 109
+KNOWN_ASSERTS = 412
 
 
 def constant(node: ast.expr) -> bool:
@@ -255,5 +255,5 @@ def test_the_known_tuple_asserts_only_shrink():
     assert stale(counts(), KNOWN) == {}, (
         "lower each count to what its file holds (known, held)"
     )
-    assert len(KNOWN) <= KNOWN_FILES
-    assert sum(KNOWN.values()) <= KNOWN_ASSERTS
+    assert len(KNOWN) == KNOWN_FILES, "set KNOWN_FILES to KNOWN's size"
+    assert sum(KNOWN.values()) == KNOWN_ASSERTS, "set KNOWN_ASSERTS to its sum"
