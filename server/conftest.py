@@ -87,6 +87,42 @@ def pytest_terminal_summary(terminalreporter, config):
         terminalreporter.write_line(line, yellow=True, bold=True)
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """xdist workers steal work unless the run names another `--dist`, so a
+    slow file handed out late holds no worker past the others (#610,
+    tests/test_worksteal.py). It is set here, before xdist reads it, and not
+    in `addopts`, which `-p no:xdist` would refuse."""
+    if getattr(config.option, "dist", None) == "no":
+        config.option.dist = "worksteal"
+
+
+def _restore_seeded_rows_after_a_flush():
+    """A `django_db(transaction=True, serialized_rollback=True)` test ends
+    with the rows the migrations seeded back in place. Django puts them back
+    only at the start of the next such test, so a plain `django_db` test
+    that a worker runs after it met no role and no award type (#610,
+    tests/test_worksteal.py). A flush with no `serialized_rollback`, as the
+    browser tests', is left as it was: a run of such tests alone keeps no
+    copy of the seeded rows to put back."""
+    from django.db import connections
+    from django.test import TransactionTestCase
+
+    flush = TransactionTestCase._fixture_teardown
+
+    def flush_and_restore(self):
+        flush(self)
+        if not self.serialized_rollback:
+            return
+        for name in self._databases_names(include_mirrors=False):
+            connection = connections[name]
+            connection.creation.deserialize_db_from_string(
+                connection._test_serialized_contents
+            )
+
+    TransactionTestCase._fixture_teardown = flush_and_restore
+
+
 def pytest_configure():
     """SIGINT and SIGQUIT get a terminal run's handling, though pytest may
     have started ignoring them, as a `&` job of a non-interactive bash does
@@ -105,6 +141,7 @@ def pytest_configure():
     # its first page hashed again with PBKDF2, slowly enough under load to
     # time the login out (#430, accounts/tests/test_login_cost.py).
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+    _restore_seeded_rows_after_a_flush()
 
 
 @pytest.fixture(autouse=True)
