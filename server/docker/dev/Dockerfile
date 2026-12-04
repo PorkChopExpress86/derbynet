@@ -40,6 +40,10 @@ RUN XDG_CACHE_HOME=/tmp/tailwind python3 -I /tmp/css_build.py fetch \
  && install -d -m 755 /opt/tailwind \
  && mv /tmp/tailwind/derbynet/tailwindcss-* /opt/tailwind/ \
  && rm -rf /tmp/tailwind /tmp/css_build.py
+# The base compiles little of its standard library, and the runtime user
+# cannot write there, so each process compiled what it imported again
+# (#607).  Last of the build's steps, so the layers above are reused.
+RUN python3 -m compileall -q /usr/local/lib/python3.14
 # HOME and the volumes' mount points belong to the runtime user, whom the
 # entrypoint makes owner of them; the rest of the image stays root's.
 # DERBYNET_DEV_TOOLS says python3 is 3.14 and uv is here, so plan/bin's
