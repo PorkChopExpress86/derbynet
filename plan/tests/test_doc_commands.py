@@ -41,6 +41,10 @@ IMAGE_SCRIPTS = {
 HOST_COMMANDS = {
     ('server/README.md', 'server/tools/load-run.sh'):
         'measures the desktop server that serves the race (D63), not a container',
+    ('plan/notes/ticket-time-profile.md', 'env -u PYTHONDONTWRITEBYTECODE'):
+        "times the harness on the host's own venv, the side the container is measured against (#550)",
+    ('plan/notes/ticket-time-profile.md', '../plan/notes/ticket-time-harness.sh'):
+        "its host sides time the host's own venv against the dev image's runs (#550)",
 }
 UNREAD = ('plan/owner-decisions.md', 'plan/retros/', 'website/')
 # In prose, a span after one of these words.
@@ -112,13 +116,23 @@ def commands(text):
         i += 1
 
 
+# env's options that take the next word, as `env -u VAR` does.
+ENV_ARGUMENT_OPTIONS = ('-u', '--unset', '-C', '--chdir')
+
+
 def programs(command):
-    """The program each part of a command line runs."""
+    """The program each part of a command line runs: env's options are
+    skipped (#550's review read `env -u VAR uv run` as the program `-u`)."""
     for part in re.split(r'&&|\|\||[;|&]|\$\(|\(', command):
         words = part.split()
         while words and (re.match(r'\w+=', words[0])
                          or words[0] in ('exec', 'sudo', 'env', 'bash', 'sh', 'time')):
-            words.pop(0)
+            word = words.pop(0)
+            if word == 'env':
+                while words and words[0].startswith('-'):
+                    option = words.pop(0)
+                    if option in ENV_ARGUMENT_OPTIONS and words:
+                        words.pop(0)
         if words:
             yield words[0].strip('\'"')
 
@@ -228,6 +242,17 @@ class DocCommands(unittest.TestCase):
         self.assertTrue(needs_host('set -e\nenv -u X uv run --locked pytest -q\n'))
         self.assertFalse(needs_host('exec tools/dev.sh uv run pytest\n'))
         self.assertFalse(needs_host('# uv run pytest\n'))
+
+    def test_env_s_options_and_assignments_are_not_the_program(self):
+        """ticket-time-profile.md's `env -u PYTHONDONTWRITEBYTECODE ... uv
+        run` read as the program `-u` (#550's review)."""
+        self.assertEqual(list(programs('env -u X Y=1 uv run pytest')), ['uv'])
+        self.assertEqual(list(programs('env -i --unset=X -C /tmp python3 -I x')), ['python3'])
+        self.assertEqual(list(programs('env -i python3 -I x')), ['python3'])
+        self.assertEqual(list(programs('env -i')), [])
+        self.assertEqual(list(programs('env -u')), [])
+        self.assertTrue(command_needs_host('env -u PYTHONDONTWRITEBYTECODE V=x uv run --locked pytest',
+                                           set()))
 
     def test_python_a_docker_call_runs_is_not_the_host_s(self):
         """As checks.sh's legacy_folder and build.sh's dump run it (#561)."""
