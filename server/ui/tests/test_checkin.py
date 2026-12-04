@@ -95,6 +95,15 @@ def test_the_qr_link_through_mcheckin_php_opens_check_in(client, event):
     assert client.get("/checkin/").status_code == 200
 
 
+def test_a_head_to_the_qr_link_grants_check_in_as_a_get_does(client, event):
+    """#568 review: `website/mcheckin.php:6` grants the token whatever the
+    method, so a HEAD opens check-in for the session as a GET does."""
+    head = client.head(f"/checkin/?tok={make_mcheckin_token()}")
+
+    assert head.status_code == 302 and head["Location"] == "/checkin/"
+    assert client.get("/checkin/").status_code == 200
+
+
 def test_the_qr_sheet_hands_out_a_working_link(crew, client, event):
     html = get(crew, "/checkin/qr/").content.decode()
     url = re.search(r"data-qr-url>([^<]+)<", html).group(1)

@@ -8,7 +8,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.urls import get_script_prefix
 from django.utils import timezone
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from racing.services import workbook_files
 from racing.services.workbook import export_all
@@ -31,7 +31,7 @@ def _download(body: bytes, content_type: str, filename: str) -> HttpResponse:
     return response
 
 
-@require_GET
+@require_safe
 def page(request):
     workbook = export_all(active_event(request))
     names = workbook_files.sheet_names(workbook)
@@ -45,7 +45,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def everything(request, kind: str):
     workbook = export_all(active_event(request))
@@ -58,7 +58,7 @@ def everything(request, kind: str):
     return _download(body, content_type, f"derbynet-{_stamp()}.{kind}")
 
 
-@require_GET
+@require_safe
 @guard
 def sheet(request, index: int):
     workbook = export_all(active_event(request))

@@ -24,7 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import urlencode
 from django.views.decorators.clickjacking import xframe_options_sameorigin
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 from kiosks import pages, services
 from kiosks.madlib import madlib
@@ -85,7 +85,7 @@ def _render(request, page: pages.KioskPage, params_text: str, **config):
     return render(request, page.template, context)
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def kiosk(request):
     if "address" not in request.GET and "page" not in request.GET:
@@ -113,7 +113,7 @@ def _standalone(request, key: str):
     return _render(request, pages.PAGES[key], "{}", standalone=True)
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def ondeck(request):
     """`ondeck.php` outside a kiosk: the on-deck page with a way home and no
@@ -121,14 +121,14 @@ def ondeck(request):
     return _standalone(request, "kiosks/ondeck.kiosk")
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def slideshow(request):
     """`slideshow.php` outside a kiosk."""
     return _standalone(request, "kiosks/slideshow.kiosk")
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def fullscreen(request):
     """`fullscreen.php`: a URL, `kiosk.php` beside this page by default, in a
@@ -141,7 +141,7 @@ def fullscreen(request):
     return render(request, "kiosk/fullscreen.html", {"kiosk_url": kiosk_url})
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def standings_list(request):
     """The standings kiosk's list for a catalog key, fetched when its `key`
@@ -151,7 +151,7 @@ def standings_list(request):
     return render(request, "kiosk/standings_list.html", {"standings": found})
 
 
-@require_GET
+@require_safe
 @xframe_options_sameorigin
 def check_in_list(request):
     """The please-check-in kiosk's list, fetched every 30 s where PHP

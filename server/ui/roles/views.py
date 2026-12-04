@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from django.http import Http404
 from django.shortcuts import render
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from accounts.models import Role
 from accounts.services import (
@@ -53,7 +53,7 @@ def _view(role: Role, defaults: set[str]) -> RoleView:
     )
 
 
-@require_GET
+@require_safe
 @guard
 def page(request):
     defaults = set(roles_with_default_password())

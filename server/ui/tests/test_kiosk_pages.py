@@ -67,6 +67,14 @@ def test_a_new_address_registers_and_shows_identify(event):
     assert "tv-1" in html
 
 
+def test_a_head_registers_a_new_address_as_a_get_does(event):
+    """#568: PHP's kiosk.php records the kiosk for a HEAD too (the PR's
+    php-scratch.sh run)."""
+    assert Client().head("/kiosk.php", {"address": "tv-1"}).status_code == 200
+
+    assert Kiosk.objects.get(event=event, address="tv-1").last_contact is not None
+
+
 def test_the_kiosks_page_and_parameters_render(event):
     Kiosk.objects.create(
         event=event,

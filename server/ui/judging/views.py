@@ -19,7 +19,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from awards import balloting, editing
 from awards.editing import AwardFailure
@@ -66,7 +66,7 @@ def _context(request, board) -> dict:
     }
 
 
-@require_GET
+@require_safe
 def page(request):
     """`?order=` is `judging.php`'s, so its links keep working."""
     board = state.build(_event(request), Filters.from_request(request.GET))
@@ -77,7 +77,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def board(request):
     """The 30 s poll and the filter bar's fetch. 204 while the signature the
@@ -91,7 +91,7 @@ def board(request):
 # ----- the sheets -----
 
 
-@require_GET
+@require_safe
 @guard
 def racer(request, racer_id):
     """A racer's sheet: each judged award, and why the racer cannot win the
@@ -102,7 +102,7 @@ def racer(request, racer_id):
     return render(request, "ui/judging/sheets/racer.html", {"sheet": sheet})
 
 
-@require_GET
+@require_safe
 @guard
 def award(request, award_id):
     """An award's sheet: its winner, and the racers who can win it."""
@@ -204,7 +204,7 @@ def _ballot_body(request, message: str, level: str = "ok") -> HttpResponse:
     )
 
 
-@require_GET
+@require_safe
 @guard
 def ballot(request):
     """The ballot sheet: Manage Ballot and the tallies of `judging.php`."""
