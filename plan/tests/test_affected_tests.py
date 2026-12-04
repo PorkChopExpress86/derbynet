@@ -939,6 +939,38 @@ class TestFile(unittest.TestCase):
                                      'tools/pytest-under-load.sh '), plain)
         self.assertNotIn('--flake-ticket', plain)
 
+    D155 = ('Repeats under load, once: at the fix-round hand-off, or at the head '
+            'review found no high or medium finding in; the hand-off before review '
+            'leaves them out. A flake ticket runs them at every hand-off, the one '
+            'before review included, and no more on a clean review (D155).\n')
+
+    def test_the_repeats_under_load_say_they_run_after_review(self):
+        """D155: the hand-off before review runs no repeats under load; they
+        run once, at the fix-round hand-off or at the head review found no
+        high or medium finding in, and a flake ticket's at every hand-off.
+        An implementer runs what this prints at each hand-off, so the
+        printout says when (#568, #606 and #601 each threw a run away), a
+        flake ticket's and an empty diff's included: a flake ticket's
+        repeats of a file that is no browser test take no printed command."""
+        browser = 'server/ui/tests/browser/test_dashboard.py'
+        plain = 'server/ui/tests/test_navigation.py'
+        for files, flags in [((browser,), ()), ((browser,), ('--flake-ticket',)),
+                             ((plain,), ('--flake-ticket',)), ((plain,), ()),
+                             ((), ('--flake-ticket',)), ((), ())]:
+            with self.subTest(files=files, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                for rel, text in TREE.items():
+                    (Path(tmp) / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / rel).write_text(text)
+                out = subprocess.run(
+                    [sys.executable, '-I', str(AFFECTED), '--stdin', '--root', tmp, *flags],
+                    input=''.join(f'{f}\n' for f in files), capture_output=True,
+                    text=True, check=True).stdout
+                self.assertEqual(out.count(self.D155), 1, out)
+                self.assertIn(self.D155, 'Repeats under load' + repeats(out))
+        self.assertIn('test_dashboard.py: 25 repeats, involves timing', repeats(run(browser)))
+        self.assertIn(self.D155 + 'Repeats under load: no browser test file changed.\n',
+                      run(plain))
+
     def test_a_test_file_the_root_conftest_imports_leaves_the_full_run_to_ci(self):
         tree = {**TREE, 'server/conftest.py': 'from ui.tests.test_mixed import x\n',
                 'server/ui/tests/test_reads_mixed.py': 'from ui.tests.test_mixed import x\n'}

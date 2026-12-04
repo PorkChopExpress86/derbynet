@@ -19,7 +19,8 @@ targets, then:
 - which browser tests measure text, and so also run with
   `DERBYNET_BROWSER_FONT="DejaVu Sans"`, which draws `system-ui` as CI does
   (#273's "Heat 100" failed only there);
-- the repeats under load each changed browser test file takes (D85): 25 for
+- the repeats under load each changed browser test file takes (D85), run
+  once, after review, and a flake ticket's at every hand-off (D155): 25 for
   one that involves timing, 5 per font for a deterministic one, read from
   the whole file, of the tests its diff adds or changes, by node id (D101,
   amending D85 beside D97). Compared by AST at BASE and HEAD, a top-level
@@ -2895,8 +2896,14 @@ def report(plan, tree):
         say('Measures text: none of the browser tests it runs.')
     say('')
     webkit = webkit_changes(plan, tree)
+    # D155: a flake ticket's repeats of a file that is no browser test take
+    # no command below, so the timing prints whatever the diff changes.
+    say('Repeats under load, once: at the fix-round hand-off, or at the head '
+        'review found no high or medium finding in; the hand-off before review '
+        'leaves them out. A flake ticket runs them at every hand-off, the one '
+        'before review included, and no more on a clean review (D155).')
     if plan.changed_browser_tests:
-        say('Repeats under load (D85), on the changed test files only: the tests '
+        say('On the changed test files only: the tests '
             'each adds or changes, by node id, and those that read a helper it adds '
             'or changes (D101); none for an import-only move (D97). A flake ticket '
             'keeps 25 of the whole file, on the database it failed on, whatever this '
