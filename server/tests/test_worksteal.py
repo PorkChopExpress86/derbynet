@@ -1,12 +1,12 @@
 """A run on xdist workers steals work, and any test order suits it (#610).
 
-Under `--dist load` a slow file handed out late kept one worker busy after
+Under `--dist load` a slow file handed out late kept a worker busy after
 the others ran out. `--dist worksteal` lets an idle worker take queued tests
-from a busy one, so a worker can run a `django_db(transaction=True)` test
+from a busy worker, which can then run a `django_db(transaction=True)` test
 and a plain `django_db` test after it, an order pytest-django's sort keeps
-out of a `--dist load` run. The flush that ends the first one removed the
-rows the migrations seeded, and the second one's login answered 401.
-conftest.py puts those rows back after the flush.
+out of a `--dist load` run. The flush that ends the transactional test
+removed the rows the migrations seeded, and the plain test found no role to
+log in as. conftest.py puts those rows back after the flush.
 
 The option is no `addopts` entry: `-p no:xdist` knows no `--dist`, and
 pytest then exits on a usage error (tools/mutate.py and
@@ -50,7 +50,7 @@ def test_probe_flushes_the_database():
 @probe
 def test_probe_reads_what_the_flush_left(django_db_blocker):
     """It takes no `django_db` mark, so pytest-django sorts it after the
-    transactional probe, and it reads the database that one left."""
+    transactional probe, and it reads the database that probe left."""
     from accounts.models import Role
     from awards.models import AwardType
 
