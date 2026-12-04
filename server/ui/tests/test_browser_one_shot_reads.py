@@ -35,8 +35,8 @@ KNOWN = {
 # Each test function whose unmarked `evaluate` reads predate the mark's
 # check (#494 retro), with how many it holds; not reviewed against the rule.
 # Lower a count or remove an entry when its test changes; never add one or
-# raise one. KNOWN_TESTS and KNOWN_READS are this list's size the day it was
-# written, so an entry added fails (#512 review).
+# raise one. KNOWN_TESTS and KNOWN_READS are this list's size, lowered with
+# it, so an entry added fails (#512 review, #601).
 EVALUATE_KNOWN = {
     ("test_checkin.py", "test_a_long_name_keeps_the_phone_list_one_screen_wide"): 1,
     ("test_checkin.py", "test_a_photo_over_plain_http_uploads_crops_and_shows"): 1,
@@ -113,8 +113,8 @@ EVALUATE_KNOWN = {
         "test_closing_from_another_session_shows_closed_within_six_seconds",
     ): 2,
 }
-KNOWN_TESTS = 48
-KNOWN_READS = 84
+KNOWN_TESTS = 47
+KNOWN_READS = 83
 
 MARK = "# one read:"
 

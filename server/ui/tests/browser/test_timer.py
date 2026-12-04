@@ -597,7 +597,7 @@ def test_the_log_tail_backs_off(login, event):
     expected = [50, 100, 200, 400, 800, 1000]
     assert len(gaps) >= len(expected), gaps
     # A loaded machine only adds delay, so each wait is a floor; the cap
-    # shows as the step after 800 ms staying well short of 1600 ms.
+    # shows as the step after 800 ms staying under its ceiling.
     for gap, want in zip(gaps, expected, strict=False):
         assert gap >= want - 10, (gaps, expected)
     assert gaps[5] < 1400, gaps
