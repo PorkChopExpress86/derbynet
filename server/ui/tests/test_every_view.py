@@ -299,15 +299,15 @@ GET_ONLY_DECORATORS = re.compile(r"^@require_(GET|safe)$", re.MULTILINE)
 # A GET-only view no URL conf routes today, and the test of its HEAD.
 UNROUTED = {
     # Served by a registry entry with no view (`ui.navigation._view`), and
-    # every entry has one now.
+    # every entry names its view now.
     "ui.views.placeholder": "ui/tests/test_placeholder.py",
 }
 
 
 def test_every_get_only_view_is_found():
-    """Each `@require_safe` (or `@require_GET`) line under server/ is one view
-    `GET_ONLY` reaches, or one in `UNROUTED`, so the HEAD test below skips
-    none."""
+    """Each `@require_safe` (or `@require_GET`) line under server/ is a view
+    `GET_ONLY` reaches or a view `UNROUTED` names, so the HEAD test below
+    skips none."""
     lines = sum(
         len(GET_ONLY_DECORATORS.findall(path.read_text()))
         for path in settings.BASE_DIR.rglob("*.py")
@@ -322,10 +322,9 @@ def test_every_get_only_view_is_found():
 @pytest.mark.parametrize("logged_in", [False, True], ids=["visitor", "coordinator"])
 @pytest.mark.parametrize(("route", "view"), GET_ONLY, ids=[r for r, _ in GET_ONLY])
 def test_a_head_gets_get_s_status(coordinator, race, route, view, logged_in):
-    """RFC 9110 section 9.3.2: a HEAD answers what a GET does, less the
-    body. Apache runs a PHP page for a HEAD and sends GET's status, for a
-    visitor and a logged-in user alike (#568's php-scratch.sh run), where
-    `require_GET` answers 405."""
+    """A HEAD answers what a GET does, less the body. Apache runs a PHP page
+    for a HEAD and sends GET's status, for a visitor and a logged-in user
+    alike (#568's php-scratch.sh run), where `require_GET` refused HEAD."""
     client = coordinator if logged_in else Client(raise_request_exception=False)
     for word in words_for(route, view):
         url = fill(route, race, word)
