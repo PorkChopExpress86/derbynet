@@ -12,7 +12,7 @@
 #
 # Usage: server/tools/pytest-under-load.sh [-h | --help] [--postgres] [--loops N] [--flake-ticket] [--no-load] [pytest argument ...]
 #
-#   server/tools/pytest-under-load.sh --postgres -m browser -n 4 --count 25 -k phone ui/tests/browser/test_photos.py
+#   server/tools/pytest-under-load.sh --postgres -m browser -n 8 --count 25 -k phone ui/tests/browser/test_photos.py
 #
 # -h or --help among its own options, which are read first, prints the Usage
 # line and exits 0 before any refusal and before the lock; given after the
