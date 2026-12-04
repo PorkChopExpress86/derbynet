@@ -102,7 +102,6 @@ EVALUATE_KNOWN = {
     ("test_results.py", "test_d37_a_closed_lanes_times_show_dropped"): 1,
     ("test_settings_ice_servers.py", "test_the_field_takes_what_chromium_takes"): 3,
     ("test_timer.py", "test_the_browser_timer_loads_every_file"): 2,
-    ("test_timer.py", "test_the_log_tail_backs_off"): 1,
     ("test_toasts.py", "test_a_toast_leaves_an_open_sheets_buttons_uncovered"): 1,
     ("test_toasts.py", "test_sortablejs_loads_only_on_a_page_with_a_sortable_list"): 1,
     (
@@ -114,8 +113,8 @@ EVALUATE_KNOWN = {
         "test_closing_from_another_session_shows_closed_within_six_seconds",
     ): 2,
 }
-KNOWN_TESTS = 48
-KNOWN_READS = 84
+KNOWN_TESTS = 47
+KNOWN_READS = 83
 
 MARK = "# one read:"
 

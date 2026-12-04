@@ -555,30 +555,41 @@ def test_identified_waits_for_hello(login, event, page_errors):
 def test_the_log_tail_backs_off(login, event):
     """timer-test.js:345-354: 50 ms after data, then twice the wait up to 1 s;
     each read starts at the last size seen. The whole log stays on the
-    page, as in PHP."""
+    page, as in PHP.
+
+    Each wait is read from the page's own resource timing, from one reply's
+    end to the next read's start, so the time a loaded runner takes to
+    answer a read is in no wait (#601). Slack on the capped wait:
+    1400 - 1000 = 400 ms."""
     page = login("RaceCoordinator")
-    reads = []
+    seeks = []
     big = "x" * 210_000 + "\n"
 
     def route(route):
         seek = int(route.request.url.split("seek=")[1])
-        reads.append((seek, page.evaluate("performance.now()")))
-        if len(reads) <= 2:
-            data = big if len(reads) == 1 else "end of log\n"
+        seeks.append(seek)
+        if len(seeks) <= 2:
+            data = big if len(seeks) == 1 else "end of log\n"
             route.fulfill(json={"found": True, "size": seek + len(data), "data": data})
         else:
             route.fulfill(json={"found": True, "size": seek})
 
     page.route("**/timer/log/?*", route)
     open_status(page)
-    for _ in range(60):
-        if len(reads) >= 8:
-            break
-        page.wait_for_timeout(100)
+    reads = page.wait_for_function(
+        """() => {
+          const reads = performance.getEntriesByType('resource')
+            .filter((entry) => entry.name.includes('/timer/log/?'));
+          return reads.length >= 8
+            && reads.slice(0, 8).map((entry) => [entry.startTime, entry.responseEnd]);
+        }"""
+    ).json_value()
     page.unroute("**/timer/log/?*")
-    seeks = [s for s, _ in reads]
     assert seeks[:3] == [0, len(big), len(big) + 11]
-    gaps = [round(b - a) for (_, a), (_, b) in zip(reads, reads[1:], strict=False)]
+    gaps = [
+        round(start - end)
+        for (_, end), (start, _) in zip(reads, reads[1:], strict=False)
+    ]
     # 50 ms after each of the two reads with data, then twice the wait each
     # time, up to 1 s. The first gap also holds drawing 210 KB of log.
     assert gaps[0] >= 40, gaps
@@ -586,7 +597,7 @@ def test_the_log_tail_backs_off(login, event):
     expected = [50, 100, 200, 400, 800, 1000]
     assert len(gaps) >= len(expected), gaps
     # A loaded machine only adds delay, so each wait is a floor; the cap
-    # shows as the step after 800 ms staying well short of 1600 ms.
+    # shows as the step after 800 ms staying under its ceiling.
     for gap, want in zip(gaps, expected, strict=False):
         assert gap >= want - 10, (gaps, expected)
     assert gaps[5] < 1400, gaps
