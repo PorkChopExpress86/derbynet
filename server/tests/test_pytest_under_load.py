@@ -561,8 +561,12 @@ def entries(lock):
 
 
 def finish(tmp_path, *runs):
+    """Ends `runs` at the end of a test: `go` in every folder of `tmp_path`
+    lets each stub and each stand-in hand-off end, those still waiting in
+    the line too once they start; a run still going after the wait is
+    killed."""
     for folder in tmp_path.iterdir():
-        if folder.is_dir() and list(folder.glob("test_*.py")):
+        if folder.is_dir():
             (folder / "go").write_text("")
     for run in runs:
         try:
@@ -954,6 +958,25 @@ def test_a_waiting_hand_off_goes_ahead_of_a_load_run_started_after_the_release(
     finally:
         os.close(held)
         finish(tmp_path, handoff, *([load] if load else []))
+
+
+def test_finish_lets_each_hand_off_end_on_its_go(tmp_path):
+    """finish() lets the hand-off that holds the lock end on its `go`, and
+    the hand-off waiting in the line behind it once that starts: each exits
+    with HAND_OFF's status for a `go`, not its status at its limit, nor a
+    kill's (#605)."""
+    lock = tmp_path / "load.lock"
+    runs = [hold(tmp_path, lock, name="first")]
+    try:
+        wait_started(tmp_path, "first")
+        runs.append(hold(tmp_path, lock, name="second"))
+        out = tmp_path / "second.out"
+        wait_until(lambda: first_in_line(out), "the second waiting", 30)
+        assert not (tmp_path / "second" / "started").exists()
+    finally:
+        finish(tmp_path, *runs)
+    assert [run.returncode for run in runs] == [0, 0]
+    assert (tmp_path / "second" / "started").exists()
 
 
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
