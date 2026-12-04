@@ -191,6 +191,7 @@ class Driver(unittest.TestCase):
                         if session_pids(driver.pid) else None)
         wait_for(lambda: 'started' in read(out / 'run.log'), 30)
         self.assertIn('started', read(out / 'run.log'))
+        self.assertIn(driver.pid, session_pids(driver.pid))
         return driver
 
     def assert_none_left(self, sid, grace):
