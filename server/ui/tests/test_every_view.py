@@ -7,7 +7,9 @@ covered the day its URL exists (#41 retro):
   names come from the string constants in the view's module, so a view that
   parses a new parameter is fuzzed with it too;
 - a junk POST that changes nothing stored answers no success toast (#47
-  retro): #47's Delete said "deleted" for a name that named no photo.
+  retro): #47's Delete said "deleted" for a name that named no photo;
+- a HEAD to a view that takes only GET gets GET's status, as Apache gives
+  PHP's (#568). Those views come from every URL conf, not only `ui`'s.
 """
 
 import ast
@@ -19,6 +21,7 @@ from contextlib import contextmanager
 from itertools import product
 
 import pytest
+from django.conf import settings
 from django.db import connections
 from django.test import Client
 from django.urls import URLPattern, URLResolver, get_resolver
@@ -264,3 +267,68 @@ def test_a_junk_post_that_changes_nothing_claims_no_success(
                 )
             claims = response.status_code < 300 and OK_TOAST in response.content
             assert not (claims and not writes), (url, junk, response.content[:300])
+
+
+def methods_allowed(view) -> list[str] | None:
+    """The methods a `require_http_methods` wrapper in the view's decorator
+    chain lets through, or None when no wrapper limits them."""
+    while view is not None:
+        found = inspect.getclosurevars(view).nonlocals
+        if "request_method_list" in found:
+            return found["request_method_list"]
+        view = getattr(view, "__wrapped__", None)
+    return None
+
+
+def get_only_patterns(patterns=None, prefix=""):
+    """(route, view) for every URL, in any app, whose view refuses POST
+    and takes GET."""
+    for p in patterns if patterns is not None else get_resolver().url_patterns:
+        if isinstance(p, URLResolver):
+            yield from get_only_patterns(p.url_patterns, prefix + str(p.pattern))
+        else:
+            methods = methods_allowed(p.callback)
+            if methods and "GET" in methods and "POST" not in methods:
+                yield prefix + str(p.pattern), inspect.unwrap(p.callback)
+
+
+GET_ONLY = sorted(get_only_patterns())
+GET_ONLY_DECORATORS = re.compile(r"^@require_(GET|safe)$", re.MULTILINE)
+
+
+# A GET-only view no URL conf routes today, and the test of its HEAD.
+UNROUTED = {
+    # Served by a registry entry with no view (`ui.navigation._view`), and
+    # every entry has one now.
+    "ui.views.placeholder": "ui/tests/test_placeholder.py",
+}
+
+
+def test_every_get_only_view_is_found():
+    """Each `@require_safe` (or `@require_GET`) line under server/ is one view
+    `GET_ONLY` reaches, or one in `UNROUTED`, so the HEAD test below skips
+    none."""
+    lines = sum(
+        len(GET_ONLY_DECORATORS.findall(path.read_text()))
+        for path in settings.BASE_DIR.rglob("*.py")
+        # CI's `uv sync` puts the dependencies in server/.venv.
+        if ".venv" not in path.parts
+    )
+    views = {f"{view.__module__}.{view.__qualname__}" for _, view in GET_ONLY}
+    assert not views & UNROUTED.keys()
+    assert len(views) + len(UNROUTED) == lines
+
+
+@pytest.mark.parametrize("logged_in", [False, True], ids=["visitor", "coordinator"])
+@pytest.mark.parametrize(("route", "view"), GET_ONLY, ids=[r for r, _ in GET_ONLY])
+def test_a_head_gets_get_s_status(coordinator, race, route, view, logged_in):
+    """RFC 9110 section 9.3.2: a HEAD answers what a GET does, less the
+    body. Apache runs a PHP page for a HEAD and sends GET's status, for a
+    visitor and a logged-in user alike (#568's php-scratch.sh run), where
+    `require_GET` answers 405."""
+    client = coordinator if logged_in else Client(raise_request_exception=False)
+    for word in words_for(route, view):
+        url = fill(route, race, word)
+        head = client.head(url, HTTP_HX_REQUEST="true")
+        get = client.get(url, HTTP_HX_REQUEST="true")
+        assert head.status_code == get.status_code, (url, head.status_code)

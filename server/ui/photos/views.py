@@ -24,7 +24,11 @@ from django.http import (
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import get_script_prefix, reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from accounts.permissions import Perm, allows
 from media import photos
@@ -143,7 +147,7 @@ def _repo_links(request, repo: str, filters: Filters) -> list[dict]:
     ]
 
 
-@require_GET
+@require_safe
 def page(request):
     repo = state.repo_of_page(request.nav_entry.key)
     filters = Filters.from_request(request.GET)
@@ -165,7 +169,7 @@ def page(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def listing(request, repo):
     """The list again, after a change (`photos-refresh`) or a new search or
@@ -187,7 +191,7 @@ def listing(request, repo):
 # ----- tap to assign -----
 
 
-@require_GET
+@require_safe
 @guard
 def photo_choices(request, repo, racer_id):
     """Tap a racer: the unassigned photos, each a button that assigns it."""
@@ -219,7 +223,7 @@ def _racer_choices_context(request, repo, name) -> dict:
     }
 
 
-@require_GET
+@require_safe
 @guard
 def racer_choices(request, repo):
     """Tap a photo: the racers it can go to, with a search field, and the
@@ -239,7 +243,7 @@ def racer_choices(request, repo):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def racer_choices_list(request, repo):
     """The racer sheet's search."""
@@ -326,7 +330,7 @@ def _crop_html(request, repository: photos.Repository, name: str) -> str:
     )
 
 
-@require_GET
+@require_safe
 @guard
 def crop_sheet(request, repo):
     repository = _repo(request, repo)
@@ -414,7 +418,7 @@ def upload(request, repo):
     return JsonResponse({"name": result.uploaded})
 
 
-@require_GET
+@require_safe
 @guard
 def capture_sheet(request, repo, racer_id):
     """Take photo: #42's capture sheet, for this racer."""

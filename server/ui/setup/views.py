@@ -14,7 +14,11 @@ from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirec
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from accounts.permissions import log_in, role
 from core import database_scripts, setup_event
@@ -49,7 +53,7 @@ def _page(request, *, error_step="", error="", status=200):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def page(request):
     return _page(request)
@@ -154,7 +158,7 @@ def purge(request):
     return HttpResponse(_data_html(request, event) + toast + link)
 
 
-@require_GET
+@require_safe
 @guard
 def snapshot_file(request, name: str):
     """An automatic snapshot, by its file name. A snapshot import replaces

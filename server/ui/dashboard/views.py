@@ -15,7 +15,7 @@ from django.http import Http404, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from accounts.permissions import Perm, allows
 from core import settings_form
@@ -116,7 +116,7 @@ def _hs_reply(request, failure, message: str = "", *, hold=True):
 # ----- the page and its poll -------------------------------------------------------
 
 
-@require_GET
+@require_safe
 def dashboard(request):
     live = build(request, _event(request), Shown())
     return render(
@@ -126,7 +126,7 @@ def dashboard(request):
     )
 
 
-@require_GET
+@require_safe
 @guard
 def live(request):
     """The 2 s poll. 204 when the signature the page sent still matches, so
@@ -199,7 +199,7 @@ def _shown_heat(request) -> tuple[Round, int]:
     return get_object_or_404(Round, pk=round_id, event=event), heat_no
 
 
-@require_GET
+@require_safe
 @guard
 def results_sheet(request):
     """The manual results sheet: one number per lane of the heat on screen.
@@ -334,7 +334,7 @@ def _need_set_up(request):
     return None
 
 
-@require_GET
+@require_safe
 @guard
 def replay_settings_sheet(request):
     settings = RaceSettings.objects.get(event=_event(request))
@@ -393,7 +393,7 @@ def _round(request, round_id) -> Round:
     )
 
 
-@require_GET
+@require_safe
 @guard
 def round_sheet(request, round_id, kind):
     """The sheet behind a round card's button: Schedule, or the confirm
@@ -538,7 +538,7 @@ def _stepper_context(request):
     }
 
 
-@require_GET
+@require_safe
 @guard
 def new_round_sheet(request):
     return render(
@@ -802,7 +802,7 @@ def finalist(request, round_id, op, racer_id):
 # ----- closed lanes -----------------------------------------------------------------
 
 
-@require_GET
+@require_safe
 @guard
 def lanes_sheet(request):
     """Close a damaged lane (D36): pick the lanes, answer how to score, and
