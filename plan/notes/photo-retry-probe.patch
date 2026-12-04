@@ -1,0 +1,33 @@
+diff --git a/server/ui/tests/browser/test_photos.py b/server/ui/tests/browser/test_photos.py
+index 55387c4a..bd37cb4a 100644
+--- a/server/ui/tests/browser/test_photos.py
++++ b/server/ui/tests/browser/test_photos.py
+@@ -240,6 +240,13 @@ def test_bulk_upload_retries_a_failed_file(
+             route.continue_()
+ 
+     page.route("**/photos/head/upload/", handle)
++    replies = []
++    page.on("response", lambda r: "/photos/head/upload/" in r.url and replies.append(r.status))
++    page.evaluate("""() => { window.__st = []; window.__last = {}; window.__t0 = performance.now();
++      new MutationObserver(() => { for (const li of document.querySelectorAll('[data-upload-item]')) {
++        const k = li.querySelector('span').textContent; const v = li.dataset.state + '/' + li.querySelector('[data-upload-status]').textContent;
++        if (window.__last[k] !== v) { window.__last[k] = v; window.__st.push([Math.round(performance.now() - window.__t0), k, v]); } } })
++      .observe(document.querySelector('[data-upload-items]'), {subtree: true, attributes: true, childList: true, characterData: true}); }""")
+     page.locator("[data-upload-input]").set_input_files([str(f) for f in files])
+     items = page.locator("[data-upload-item]")
+     expect(items).to_have_count(count)
+@@ -255,8 +262,13 @@ def test_bulk_upload_retries_a_failed_file(
+     expect(pool(page)).to_have_count(count - 1)
+     shoot(page, f"photos-upload-progress-{count}")
+ 
++    page.evaluate("() => window.__st.push([Math.round(performance.now() - window.__t0), 'Retry', 'click'])")
+     failed.get_by_role("button", name=f"Retry {failing}").click()
+-    expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(count)
++    expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(count, timeout=60_000)
++    import json, uuid
++    Path("var/shrink-565").mkdir(exist_ok=True)
++    timeline = {"states": page.evaluate("() => window.__st"), "requests": seen, "replies": replies}
++    (Path("var/shrink-565") / f"{uuid.uuid4().hex}.json").write_text(json.dumps(timeline))
+     expect(pool(page)).to_have_count(count)
+     stored = sorted(p.name for p in (folders / "racers").glob("*.jpg"))
+     assert stored == sorted(f.name for f in files)
