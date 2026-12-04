@@ -53,8 +53,8 @@ stop() {
   wait
 }
 trap stop EXIT
-trap 'stop; exit 143' TERM
-trap 'stop; exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # `read -t` on a pipe nobody writes is a sleep with no child to outlive it.
 (
