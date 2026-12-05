@@ -913,9 +913,10 @@ def test_a_viewer_that_lost_its_connection_gets_a_new_offer(login, event):
     shows its track.
 
     The wait's bound is 40 s: the nag that closes the connection comes
-    within 5 s, the camera's side measured `disconnected` about 7 s later,
-    the next nag comes within 5 s, and the connection takes about 1 s,
-    5 + 7 + 5 + 1 = 18 s, which leaves 22 s of slack."""
+    within 5 s, the camera's side reported `disconnected` 6.2 to 6.4 s
+    later in three runs (7 s here), the next nag comes within 5 s, and the
+    connection took under 1 s, 5 + 7 + 5 + 1 = 18 s, which leaves 22 s of
+    slack."""
     RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
     page = login("RaceCoordinator")
     camera = page.context.new_page()
