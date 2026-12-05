@@ -217,12 +217,18 @@ class Driver(unittest.TestCase):
     def test_a_command_that_ends_before_the_first_sample_still_reads_docker(self):
         """#612's review: `true` ended before the sampler's first `others`
         sample, and result said `none` beside another prefix's run. The
-        docker here answers only once its first call has ended, so the
-        sampler's sample comes too late."""
-        marker = Path(tempfile.mkdtemp()) / 'called'
+        docker here lists no container at its first call, and the command
+        reads a fifo that call holds open until it has removed it, so the
+        command ends only after the sampler's call, and only the read after
+        the command's end names t550c-dev-41. #633: a first call told by a
+        marker file let the sampler's call and that read both find it
+        missing under load, and both listed nothing."""
+        gate = Path(tempfile.mkdtemp()) / 'gate'
+        os.mkfifo(gate)
         self.assertEqual(self.others(
-            f'[ -e {marker} ] || {{ : >{marker}; sleep 2; exit 0; }}\n'
-            'printf "%s\\n" t550c-dev-41\n')[0], 't550c-dev-41')
+            f'[ ! -p {gate} ] || {{ exec 3>{gate}; rm {gate}; exit 0; }}\n'
+            'printf "%s\\n" t550c-dev-41\n', ('timeout', '20', 'cat', str(gate)))[0],
+            't550c-dev-41')
 
     def test_a_docker_that_hangs_is_said_unread_within_its_timeout(self):
         """#612's review: a hung `docker ps` stalled the sampler."""

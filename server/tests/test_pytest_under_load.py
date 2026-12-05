@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -558,6 +559,16 @@ def entries(lock):
     """The names of the entries in `lock`'s line, in the order they came."""
     line = Path(f"{os.path.realpath(lock)}.line")
     return sorted(p.name for p in line.glob("[0-9]*.[0-9]*"))
+
+
+def entry_text(lock, entry):
+    """What `entry` of `lock`'s line holds, read under the line's mutex, as
+    the scripts read it: a waiter makes its entry empty and fills it under
+    that mutex, so a read with no mutex can find it empty (#629)."""
+    line = Path(f"{os.path.realpath(lock)}.line")
+    with open(line / "mutex") as mutex:
+        fcntl.flock(mutex, fcntl.LOCK_EX)
+        return (line / entry).read_text()
 
 
 def finish(tmp_path, *runs):
@@ -1809,6 +1820,107 @@ def test_a_signal_as_it_joins_the_line_leaves_no_entry(tmp_path, script, after):
         finish(tmp_path, run)
 
 
+# How long a read of an entry held empty gets to end: time enough for a read
+# that takes no mutex to find the entry empty.
+EMPTY_ENTRY_S = 1
+
+# The lines of line_join after which a waiter's entry is there and empty:
+# the one that makes it, and the one that takes its flock.
+CREATED = r"  exec 8>\"\$ENTRY\""
+EMPTY_ENTRY = pytest.mark.parametrize(
+    "after", [CREATED, r"  flock -x 8"], ids=["created", "locked"]
+)
+
+
+@EMPTY_ENTRY
+def test_a_reader_of_an_entry_waits_until_its_waiter_has_filled_it(tmp_path, after):
+    """A waiter held by pause_at between making its entry and filling it
+    has left it empty, which is what #629's read found. entry_text() waits
+    for the mutex the waiter holds there, and reads its kind."""
+    copy = paused_copy(tmp_path, HOLD_LOCK, after, "join")
+    lock, held = held_lock(tmp_path)
+    run = join(tmp_path, HOLD_LOCK, "waiter", lock, logged_kill(tmp_path), copy)
+    go = tmp_path / "go-join"
+    try:
+        wait_until((tmp_path / "at-join").exists, "the pause at join", 30)
+        [entry] = entries(lock)
+        assert Path(f"{os.path.realpath(lock)}.line/{entry}").read_text() == ""
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                read = pool.submit(entry_text, lock, entry)
+                with pytest.raises(TimeoutError):
+                    read.result(timeout=EMPTY_ENTRY_S)
+            finally:
+                go.write_text("")
+            assert read.result(timeout=30).splitlines()[0] == "kind hand-off"
+    finally:
+        go.write_text("")
+        os.close(held)
+        finish(tmp_path, run)
+
+
+@EMPTY_ENTRY
+def test_a_run_that_comes_while_an_entry_is_empty_joins_behind_it(tmp_path, after):
+    """The scripts read the line under its mutex only, so a run that comes
+    while a waiter is held by pause_at with its entry empty reads no line
+    until the entry is filled, then joins behind it: it neither removes the
+    entry as a dead one nor takes its ticket (#629)."""
+    copy = paused_copy(tmp_path, HOLD_LOCK, after, "join")
+    lock, held = held_lock(tmp_path)
+    out = tmp_path / "second.out"
+    first = join(tmp_path, HOLD_LOCK, "first", lock, logged_kill(tmp_path), copy)
+    runs = [first]
+    try:
+        wait_until((tmp_path / "at-join").exists, "the pause at join", 30)
+        second = join(tmp_path, HOLD_LOCK, "second", lock)
+        runs.append(second)
+        time.sleep(EMPTY_ENTRY_S)
+        assert places(out) == []
+        (tmp_path / "go-join").write_text("")
+        wait_until(lambda: places(out), "the second run's place", 30)
+        ahead, joined = entries(lock)
+        assert ahead == f"0000000001.{first.pid}"
+        assert joined == f"0000000002.{second.pid}"
+        fcntl.flock(held, fcntl.LOCK_UN)
+        assert [run.wait(timeout=90) for run in runs] == [0, 0]
+        assert order(tmp_path) == ["first", "second"]
+        assert places(out) == [2, 1]
+    finally:
+        (tmp_path / "go-join").write_text("")
+        os.close(held)
+        finish(tmp_path, *runs)
+
+
+def test_a_waiter_in_the_line_leaves_an_empty_entry_behind_it_alone(tmp_path):
+    """A waiter reads the line once a second, under its mutex, so it reads
+    none while a run that joins behind it is held by pause_at with an empty
+    entry and no flock on it yet, which a read would remove as a dead
+    one (#629)."""
+    copy = paused_copy(tmp_path, HOLD_LOCK, CREATED, "join")
+    lock, held = held_lock(tmp_path)
+    out = tmp_path / "second.out"
+    first = join_at(tmp_path, HOLD_LOCK, "first", lock, 1)
+    runs = [first]
+    try:
+        second = join(tmp_path, HOLD_LOCK, "second", lock, logged_kill(tmp_path), copy)
+        runs.append(second)
+        wait_until((tmp_path / "at-join").exists, "the pause at join", 30)
+        # Time for the waiter's next read of the line, and for it to end.
+        time.sleep(1 + EMPTY_ENTRY_S)
+        (tmp_path / "go-join").write_text("")
+        wait_until(lambda: places(out), "the second run's place", 30)
+        ahead, joined = entries(lock)
+        assert ahead == f"0000000001.{first.pid}"
+        assert joined == f"0000000002.{second.pid}"
+        fcntl.flock(held, fcntl.LOCK_UN)
+        assert [run.wait(timeout=90) for run in runs] == [0, 0]
+        assert order(tmp_path) == ["first", "second"]
+    finally:
+        (tmp_path / "go-join").write_text("")
+        os.close(held)
+        finish(tmp_path, *runs)
+
+
 @SCRIPTS
 def test_a_signal_as_it_leaves_the_line_leaves_no_entry(tmp_path, script):
     """A TERM once it holds the lock, held by pause_at between removing its
@@ -2716,8 +2828,7 @@ def test_a_no_load_step_waits_in_the_line_as_a_hand_off(tmp_path):
             )
         wait_until(lambda: entries(lock), "its entry in the line", 30)
         [entry] = entries(lock)
-        kind = Path(f"{os.path.realpath(lock)}.line/{entry}").read_text()
-        assert kind.splitlines()[0] == "kind hand-off"
+        assert entry_text(lock, entry).splitlines()[0] == "kind hand-off"
         os.close(held)
         held = None
         assert run.wait(timeout=90) == 0
