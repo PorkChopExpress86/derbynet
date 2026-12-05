@@ -88,7 +88,7 @@ def render_size(page, url: str) -> tuple[int, int]:
 def test_a_phone_assigns_and_unassigns_with_no_drag(login, event, folders):
     """Acceptance: tap a racer, then a photo; Unassign and Undo; tap a
     photo, then a racer found by search. No step drags."""
-    first, second = add_racers(event, "Scouts", 2, 101)
+    first, second, _ = add_racers(event, "Scouts", 3, 101)
     jpeg(folders / "racers" / "blue.jpg")
     jpeg(folders / "racers" / "red.jpg", (200, 30, 30))
     page = login("RaceCrew")
@@ -129,7 +129,11 @@ def test_a_phone_assigns_and_unassigns_with_no_drag(login, event, folders):
     expect(racers).to_be_visible()
     htmx_settled(page)
     expect(racers.locator(f'[data-choice="{first.pk}"]')).to_have_count(0)
+    expect(racers.locator("[data-choice]")).to_have_count(2)
     racers.get_by_label("Find a racer by name or car number").fill("102")
+    # The search's swap leaves one choice of the two. Landing inside the
+    # tap below it took the tap, and the sheet stayed open (#635,
+    # plan/notes/tap-swap-probe.patch).
     expect(racers.locator("[data-choice]")).to_have_count(1)
     shoot(page, "photos-racer-sheet", full_page=False)
     racers.locator(f'[data-choice="{second.pk}"]').click()

@@ -45,17 +45,20 @@ document.addEventListener('alpine:init', () => {
     },
 
     // True when the reply came, as jQuery's `success` callback runs: only
-    // then does PHP's send_hello() send IDENTIFIED.
+    // then does PHP's send_hello() send IDENTIFIED. A reply cut short of
+    // its body is no reply (#635, browser test
+    // test_a_reply_cut_short_is_no_reply).
     async send(fields) {
       const body = new URLSearchParams({ action: 'timer-message', ...fields });
       let reply;
+      let text;
       try {
         reply = await fetch(actionUrl, { method: 'POST', body, credentials: 'same-origin' });
+        text = await reply.text();
       } catch (e) {
         return false;
       }
       if (!reply.ok) return false;
-      const text = await reply.text();
       if ((reply.headers.get('Content-Type') || '').includes('json')) {
         let data = {};
         try { data = JSON.parse(text); } catch (e) { /* not JSON */ }
