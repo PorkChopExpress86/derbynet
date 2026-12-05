@@ -484,7 +484,13 @@ def dump(event: Event) -> str:
     if rule != "by-partition":
         out.raw(f"group-formation-rule = {rule}\n")
     out.raw("\n")
+    _dump_groups(out, event)
+    _dump_settings(out, event)
+    _dump_aggregates(out, event)
+    return "".join(out.out)
 
+
+def _dump_groups(out: _Peephole, event: Event) -> None:
     previous = None
     rows = (
         Partition.objects.filter(event=event)
@@ -518,6 +524,8 @@ def dump(event: Event) -> str:
     for name in loose:
         out.raw(f"AWARD = {name}\n")
 
+
+def _dump_settings(out: _Peephole, event: Event) -> None:
     first = True
     bool_tags = {key: tag for tag, key in PREF_BOOL_SETTINGS.items()}
     string_tags = {key: tag for tag, key in PREF_STRING_SETTINGS.items()}
@@ -534,6 +542,8 @@ def dump(event: Event) -> str:
         elif key in string_tags:
             out.raw(f"{string_tags[key]} = {value}\n")
 
+
+def _dump_aggregates(out: _Peephole, event: Event) -> None:
     first = True
     for aggregate in Group.objects.filter(event=event, durable=True).order_by("id"):
         subgroups = list(
@@ -561,4 +571,3 @@ def dump(event: Event) -> str:
             for name in members:
                 out.raw(f"  CONSTITUENT GROUP = {name}\n")
         out.raw("ENDAGGREGATE\n")
-    return "".join(out.out)
