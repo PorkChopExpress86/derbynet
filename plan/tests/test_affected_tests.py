@@ -1309,7 +1309,8 @@ class DevImage(unittest.TestCase):
     one build of it, not to the production image's checks.sh (#549 retro)."""
 
     TREE = {**TREE, 'server/tests/test_dev_wrapper.py': '',
-            'server/tests/test_docker_entrypoint.py': ''}
+            'server/tests/test_docker_entrypoint.py': '',
+            'server/tests/test_dev_image_runtime.py': ''}
 
     def test_a_dev_image_file_runs_the_wrapper_tests_and_no_checks_sh(self):
         for path in ('server/docker/dev/Dockerfile', 'server/docker/dev/entrypoint.sh',
@@ -1321,6 +1322,7 @@ class DevImage(unittest.TestCase):
                 self.assertNotIn('docker/ci/checks.sh', commands(out))
                 self.assertIn('tests/test_dev_wrapper.py', commands(out))
                 self.assertIn('tests/test_docker_entrypoint.py', commands(out))
+                self.assertIn('tests/test_dev_image_runtime.py', commands(out))
                 self.assertIn('DERBYNET_TEST_PREFIX="$P" tools/dev.sh true', commands(out))
 
     def test_css_build_runs_the_dev_image_build_too(self):

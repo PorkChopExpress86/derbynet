@@ -939,6 +939,9 @@ NOT_IN_THE_README = {
         "the tests of what the image ships from server/ui, which the ui job"
         " runs only on the runner, where nothing is shipped (#572 retro)"
     ),
+    "tools/dev.sh uv run pytest -v tests/test_dev_image_runtime.py": (
+        "the image's passwd entry and venv, which skip everywhere but the image (#627)"
+    ),
 }
 
 
@@ -1289,6 +1292,16 @@ def test_a_volume_it_cannot_create_stops_before_the_run(tmp_path):
     assert result.returncode == 2
     assert "cannot create the volume r1-dev-venv" in result.stderr
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
+
+
+def test_the_dev_image_is_built_on_the_shipped_image_s_ubuntu():
+    """The same ubuntu digest, so a local check meets the interpreter the
+    shipped image runs (#627)."""
+    shipped = re.search(
+        r"^ARG UBUNTU=(\S+)", (ROOT / "server/docker/Dockerfile").read_text(), re.M
+    )[1]
+    base = re.search(r"^FROM (\S+)", (CONTEXT / "Dockerfile").read_text(), re.M)[1]
+    assert base == shipped
 
 
 def test_the_host_scripts_run_their_python_in_one_python_image():

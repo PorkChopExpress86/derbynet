@@ -308,6 +308,10 @@ jobs:
       - name: Test what the image ships through the wrapper
         run: tools/dev.sh uv run pytest -v ui/tests/test_build_css_command.py ui/tests/test_css_build.py
 
+      # What a command finds in the image: its passwd entry and its venv (#627).
+      - name: Test the image's runtime user and venv through the wrapper
+        run: tools/dev.sh uv run pytest -v tests/test_dev_image_runtime.py
+
   # The shell suites of testing/ against a running Django server.  The groups
   # keep testing/exercise-one-database.sh order within each group.  Every step
   # starts from reset-database.sh except the last three of group 3, which read
