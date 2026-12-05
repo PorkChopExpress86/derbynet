@@ -124,6 +124,7 @@ def test_every_poll_that_answers_204_is_checked(coordinator, event, frozen_clock
         status, _, sig = _render(coordinator, url)
         if sig is not None and _render(coordinator, url, sig)[0] == 204:
             answering.add(url)
+    assert timezone.now() == frozen_clock, "the clock ran during the sweep"
     assert answering == set(POLLS)
 
 
