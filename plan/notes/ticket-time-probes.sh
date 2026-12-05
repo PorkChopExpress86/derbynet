@@ -92,12 +92,12 @@ case $name in
   flake-sqlite) run=("$tt" "$out" tools/dev.sh uv run pytest -n auto --count 200 "$flake") ;;
   flake-pg) run=("$tt" "$out" tools/dev.sh --pg tools/pytest-postgres.sh -n auto --count 200 "$flake") ;;
   interpreter)
-    # The image's venv is /venv/env; each venv's python runs its base
+    # The image's venv is /home/dev/.cache/venv; each venv's python runs its base
     # interpreter and that interpreter's standard library.
     tools/dev.sh uv sync --locked --quiet </dev/null
     tools/dev.sh "${on_uvpy[@]}" uv sync --locked --quiet </dev/null
     run=("$tt" "$out" tools/dev.sh "${on_uvpy[@]}" python3 -I ../plan/notes/interpreter_probe.py
-      /venv/env/bin/python "$root/server/var/venv-uvpy/bin/python") ;;
+      /home/dev/.cache/venv/bin/python "$root/server/var/venv-uvpy/bin/python") ;;
   *) echo "no probe named '$name'" >&2; exit 2 ;;
 esac
 

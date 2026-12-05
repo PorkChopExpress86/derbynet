@@ -29,11 +29,14 @@ def test_no_account_but_the_entrypoint_s_and_nobody_holds_a_login_uid():
     assert login - {"dev"} == {"nobody"}
 
 
-def test_uv_can_make_the_venv_again():
+def test_uv_can_make_the_venv_again_and_leaves_the_old_venv_volume_alone():
     """uv makes the venv again when its interpreter is gone, as one an image
-    on another base made, by removing its folder: the folder's parent is the
-    user's, inside the volume, where the volume's root is a mount point."""
+    on another base made, by removing its folder: so the venv is a folder in
+    a volume the user owns, never a volume's root, a mount point. It is not
+    on the venv volume (/venv), whose root an image before #627 needs to be
+    its own venv or empty."""
     venv = Path(os.environ["UV_PROJECT_ENVIRONMENT"])
     assert Path(sys.prefix) == venv
     assert os.path.ismount(venv.parent)
     assert os.access(venv.parent, os.W_OK)
+    assert not venv.is_relative_to("/venv")
