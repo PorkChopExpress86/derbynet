@@ -579,7 +579,7 @@ def replies_cut_short():
                 # the connection instead of ending the reply short.
                 request.readline()
                 headers = http.client.parse_headers(request)
-                request.read(int(headers.get("Content-Length") or 0))
+                request.read(int(headers["Content-Length"]))
                 peer.sendall(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"
                     b"Access-Control-Allow-Origin: *\r\n"
