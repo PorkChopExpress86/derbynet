@@ -248,6 +248,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # The versions the dev image matches (#627).
+      - name: Print Python, SQLite and OpenSSL versions
+        run: uv run python -c 'import sys, sqlite3, ssl; print(sys.version, sqlite3.sqlite_version, ssl.OPENSSL_VERSION)'
+
       # One pytest-xdist worker per core of the runner.
       - name: Test
         if: ${{ !matrix.endpoints }}

@@ -1291,15 +1291,18 @@ def test_a_volume_it_cannot_create_stops_before_the_run(tmp_path):
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
 
 
-def test_the_host_scripts_python_is_the_dev_image_s_base():
+def test_the_host_scripts_run_their_python_in_one_python_image():
     """checks.sh's legacy_folder and the legacy fixtures' build.sh run their
-    Python in the image the dev image is built from, by the same tag (#561)."""
-    base = re.search(r"^FROM (\S+)", (CONTEXT / "Dockerfile").read_text(), re.M)[1]
-    for script in (
-        "server/docker/ci/checks.sh",
-        "server/transfer/tests/fixtures/legacy/build.sh",
-    ):
-        images = set(
+    Python in a docker image (#561), the same tag in both, since the dev
+    image's Ubuntu base has no python3 (#627)."""
+    images = {
+        script: set(
             re.findall(r"\b(python:\S+) python3 -I", (ROOT / script).read_text())
         )
-        assert images == {base}, script
+        for script in (
+            "server/docker/ci/checks.sh",
+            "server/transfer/tests/fixtures/legacy/build.sh",
+        )
+    }
+    assert len(set().union(*images.values())) == 1, images
+    assert all(len(found) == 1 for found in images.values()), images
