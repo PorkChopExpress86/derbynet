@@ -169,7 +169,9 @@ A `-fixed` probe makes a worktree of HEAD at `~/.cache/derbynet-ticket-time/fixe
 +        if folder.is_dir():
 ```
 
-To apply it by hand in a scratch clone and run the file:
+#605 put that line on master. At a head from then on the patch changes nothing, a `-fixed` probe runs the code its `-head` twin runs, and the numbers above, measured at 53b5222b, come back only from a checkout of that commit.
+
+To apply it by hand in a scratch clone of a head before #605 and run the file:
 
 ```sh
 sed -i 's/if folder.is_dir() and list(folder.glob("test_\*.py")):/if folder.is_dir():/' tests/test_pytest_under_load.py

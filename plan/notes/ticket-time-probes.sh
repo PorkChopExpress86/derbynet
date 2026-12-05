@@ -10,7 +10,9 @@
 # A `-fixed` probe runs in a worktree of HEAD at FIXED (default
 # ~/.cache/derbynet-ticket-time/fixed), made for the run and removed after
 # it, with finish() in tests/test_pytest_under_load.py writing `go` in every
-# folder: the one-line patch in the report's section 6. A `uvpy` probe and
+# folder: the one-line patch in the report's section 6. Master holds that
+# line since #605: at a HEAD from then on the patch changes nothing, and a
+# `-fixed` probe runs the code its `-head` twin runs. A `uvpy` probe and
 # `interpreter` mount uv's CPython 3.14 from UVPY (default
 # ~/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu) and keep its
 # venv in server/var/venv-uvpy, which the source scans walk: remove it
@@ -36,8 +38,8 @@ nodes=(
 )
 flake=tests/test_parity_django.py::test_where_uv_is_at_hand_it_runs_the_server_right_there
 
-# A `-fixed` probe's worktree: made, patched, and removed when the script
-# exits.
+# A `-fixed` probe's worktree: made, patched where HEAD is older than #605,
+# and removed when the script exits.
 fixed_tree() {
   # One a SIGKILL left behind.
   git -C "$root" worktree remove --force "$fixed" 2>/dev/null || :
