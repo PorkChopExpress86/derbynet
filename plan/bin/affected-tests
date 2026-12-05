@@ -2999,7 +2999,7 @@ def report(plan, tree):
     # its run, a push round later (#373 retro).
     say('')
     say('Before each push, from server/ (about a minute: the pre-push hook '
-        'runs the whole script, about 15 min, #373 retro):')
+        'runs the whole script, 2 to 4 min under load, #609):')
     say(f'  {DEV} tools/source-checks.sh --quick')
     moved = master_moved(plan, all_targets)
     if plan.fetch_note:
