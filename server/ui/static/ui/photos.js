@@ -2,6 +2,9 @@
 // store and the uploader register on `alpine:init`.
 'use strict';
 
+// How long one upload may take before it fails with its Retry (#619).
+const UPLOAD_TIMEOUT_MS = 60000;
+
 window.photos = {
   // Open the page's one sheet from a control, whose hx-get loads its body.
   open(title, ev) {
@@ -21,11 +24,13 @@ window.photos = {
   },
 
   // One file to the upload URL, reporting progress as 0 to 100. Resolves
-  // with the stored name; rejects with the server's message.
+  // with the stored name; rejects with the server's message, or when the
+  // request errs, is aborted, or outlasts UPLOAD_TIMEOUT_MS (#619).
   send(url, file, progress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url);
+      xhr.timeout = UPLOAD_TIMEOUT_MS;
       xhr.setRequestHeader('X-CSRFToken', photos.csrf());
       xhr.upload.addEventListener('progress', (e) => {
         if (e.lengthComputable) progress(Math.round((e.loaded / e.total) * 100));
@@ -41,6 +46,8 @@ window.photos = {
         else reject(new Error(reply.message || `The server failed (HTTP ${xhr.status}).`));
       });
       xhr.addEventListener('error', () => reject(new Error('The server did not answer.')));
+      xhr.addEventListener('timeout', () => reject(new Error('Timed out.')));
+      xhr.addEventListener('abort', () => reject(new Error('Upload stopped.')));
       const form = new FormData();
       form.append('photo', file);
       xhr.send(form);
