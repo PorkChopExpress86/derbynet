@@ -434,16 +434,9 @@ run python tools/convert_generators.py --check
 run python tools/reschedule_deviations.py --check
 run python manage.py makemigrations --check --dry-run
 run python tools/golden_inputs.py --check
-# In the copy, the xdist half of the script first, about 20 s, so a failure
-# there stops the push before the serial run of about 11 min: #554's first
-# push failed a tuple assert and a one-shot read 11 min in (#554 retro), and
-# #373's made-up cite 15 min in (#373 retro). --quick refuses untracked
-# files, which the working tree that two pushed commits leave the checks in
-# may hold.
-if [ -n "$quick_first" ]; then
-  echo "pre-push: the xdist half of the source checks first (source-checks.sh --quick)" >&2
-  tools/source-checks.sh --quick
-fi
+# The whole script, once: its pytest half runs on xdist and plan/tests
+# beside it, a file to a core, so no --quick run goes first (#609). One did
+# while the whole run took about 11 min on one core (#554 retro).
 echo "pre-push: tools/source-checks.sh, plan/tests among them" >&2
 tools/source-checks.sh
 }
@@ -455,11 +448,9 @@ if [ ! -f "$ROOT/server/tools/dev.sh" ]; then
        "dev image (D146, #549); merge origin/master into the branch" >&2
   exit 1
 fi
-quick_first=
-[ -z "$COPY" ] || quick_first=1
 checks_in_image() {
   (cd "$ROOT" && exec server/tools/dev.sh bash -e -o pipefail -c \
-    "$(declare -p ROOT pushed changed decisions quick_first); $(declare -f run_checks); run_checks") \
+    "$(declare -p ROOT pushed changed decisions); $(declare -f run_checks); run_checks") \
     </dev/null
 }
 if [ -n "$COPY" ]; then

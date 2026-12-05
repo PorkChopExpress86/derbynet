@@ -14,6 +14,7 @@ with the reason it is not. A guard that reads its files another way, such as
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -111,11 +112,14 @@ def test_both_halves_run_whatever_the_first_says(
     tmp_path, plan_status, pytest_status, status
 ):
     """A failing plan test leaves the pytest half to run, and the script exits
-    with the last failure: #312 stopped at the plan test and took a second
-    scratch merge to learn the pytest half passed (#312 retro)."""
+    with the pytest half's failure, or else the plan test's: #312 stopped at
+    the plan test and took a second scratch merge to learn the pytest half
+    passed (#312 retro)."""
     script = tmp_path / "server" / "tools" / "source-checks.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
+    (tmp_path / "plan/tests").mkdir(parents=True)
+    (tmp_path / "plan/tests/test_one.py").write_text("")
     stubs = tmp_path / "bin"
     stubs.mkdir()
     for name, code in (("python3", plan_status), ("uv", pytest_status)):
@@ -131,8 +135,157 @@ def test_both_halves_run_whatever_the_first_says(
         stdin=subprocess.DEVNULL,
         env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "RAN": str(ran)},
     )
-    assert ran.read_text() == "python3\nuv\n", result.stderr
+    assert sorted(ran.read_text().split()) == ["python3", "uv"], result.stderr
     assert result.returncode == status, result.stderr
+
+
+def _copy_with_plan_tests(tmp_path, *names):
+    """A copy of the script beside a plan/tests of empty files, and the
+    folder of its stand-ins, which holds an `nproc` that counts 2 cores."""
+    script = tmp_path / "server" / "tools" / "source-checks.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy(SCRIPT, script)
+    for name in names:
+        path = tmp_path / "plan/tests" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "nproc").write_text("#! /bin/sh\necho 2\n")
+    return script, stubs
+
+
+def _run_with(script, stubs, tmp_path, **options):
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    return subprocess.run(
+        [str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        env={
+            **os.environ,
+            "PATH": f"{stubs}:{os.environ['PATH']}",
+            "RAN": str(tmp_path / "ran"),
+        },
+        **options,
+    )
+
+
+def test_the_whole_run_puts_the_pytest_half_on_xdist(tmp_path):
+    """The whole run spreads its pytest half over xdist as --quick does, and
+    keeps the under-load script's tests in it (#609)."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_one.py")
+    (stubs / "python3").write_text("#! /bin/sh\n")
+    (stubs / "uv").write_text('#! /bin/sh\necho uv "$@" >> "$RAN"\n')
+    result = _run_with(script, stubs, tmp_path)
+    assert result.returncode == 0, result.stderr
+    [line] = (tmp_path / "ran").read_text().splitlines()
+    words = line.split()
+    assert words[4:10] == [
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-n",
+        "auto",
+        "tests/test_php_claims.py",
+    ]
+    assert "tests/test_pytest_under_load.py" in words
+    assert "--deselect" not in words
+
+
+@pytest.mark.parametrize(("failing", "status"), [(None, 0), ("test_b.py", 1)])
+def test_the_whole_run_gives_each_plan_test_file_a_run_of_its_own(
+    tmp_path, failing, status
+):
+    """Each file `unittest discover` would find gets one unittest run, a name
+    once though a package holds a file of that name too, and a helper none.
+    A passing file prints its count, a failing one all it printed (#609)."""
+    script, stubs = _copy_with_plan_tests(
+        tmp_path,
+        "test_a.py",
+        "test_b.py",
+        "helper.py",
+        "sub/test_a.py",
+        "sub/test_c.py",
+    )
+    (stubs / "python3").write_text(
+        '#! /bin/sh\necho python3 "$@" >> "$RAN"\n'
+        'echo "noise from $8"\necho "Ran 3 tests in 0.1s" >&2\n'
+        f'case "$*" in *" {failing}") exit 5 ;; esac\n'
+    )
+    (stubs / "uv").write_text("#! /bin/sh\n")
+    result = _run_with(script, stubs, tmp_path)
+    assert result.returncode == status, result.stderr
+    assert sorted((tmp_path / "ran").read_text().splitlines()) == [
+        f"python3 -I -m unittest discover -s ../plan/tests -p {name}"
+        for name in ("test_a.py", "test_b.py", "test_c.py")
+    ]
+    lines = result.stderr.splitlines()
+    for name in {"test_a.py", "test_b.py", "test_c.py"} - {failing}:
+        assert f"plan/tests/{name}: Ran 3 tests in 0.1s" in lines
+        assert f"noise from {name}" not in lines
+    if failing:
+        at = lines.index(f"plan/tests/{failing} failed:")
+        assert lines[at + 1] == f"noise from {failing}"
+        assert lines[at + 2] == "Ran 3 tests in 0.1s"
+    assert result.stdout == ""
+
+
+def test_a_plan_tests_folder_with_no_test_fails_the_whole_run(tmp_path):
+    """As `unittest discover` fails a folder where it ran no test."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "helper.py")
+    (stubs / "python3").write_text('#! /bin/sh\necho "NO TESTS RAN" >&2\nexit 5\n')
+    (stubs / "uv").write_text("#! /bin/sh\n")
+    result = _run_with(script, stubs, tmp_path)
+    assert result.returncode == 1, result.stderr
+    assert "NO TESTS RAN" in result.stderr
+
+
+# A stand-in for python3 and for uv that leaves its mark, then waits up to
+# 10 s for all three marks, and fails without them.
+MEETS = """#! /bin/sh
+case "$*" in *test_a.py) me=a ;; *test_b.py) me=b ;; *) me=uv ;; esac
+touch "$RAN.$me"
+for _ in $(seq 100); do
+  [ -e "$RAN.a" ] && [ -e "$RAN.b" ] && [ -e "$RAN.uv" ] && exit 0
+  sleep 0.1
+done
+exit 1
+"""
+
+
+def test_the_whole_run_runs_two_plan_test_files_and_the_pytest_half_at_once(tmp_path):
+    """Each of the three ends only once all have started: plan/tests runs a
+    file to a core, here 2, beside the pytest half (#609)."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_a.py", "test_b.py")
+    (stubs / "python3").write_text(MEETS)
+    (stubs / "uv").write_text(MEETS)
+    result = _run_with(script, stubs, tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_plan_tests_run_with_sigint_at_its_default(tmp_path):
+    """A plan test's Ctrl-C trap needs SIGINT, which bash ignores in an
+    asynchronous command such as the process substitution plan/tests runs
+    in: the runner's bash 5.2.21 did, and pr-merge's test of it failed in
+    PR #647's CI. Here the script starts with SIGINT ignored, as that bash
+    leaves the substitution, and plan/tests still gets it back."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_one.py")
+    (stubs / "python3").write_text(
+        "#! /bin/sh\nawk '/^SigIgn:/ { print $2 }' /proc/$$/status >> \"$RAN\"\n"
+    )
+    (stubs / "uv").write_text("#! /bin/sh\n")
+    result = _run_with(
+        script,
+        stubs,
+        tmp_path,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+    )
+    assert result.returncode == 0, result.stderr
+    [mask] = (tmp_path / "ran").read_text().split()
+    assert not int(mask, 16) & 1 << (signal.SIGINT - 1), mask
 
 
 @pytest.mark.parametrize("args", [[], ["-x"]])
@@ -306,6 +459,8 @@ def test_the_whole_script_runs_beside_an_untracked_file(tmp_path):
     untracked scratch file there is no part of the push."""
     repo, script, env = _repo_with_script(tmp_path)
     (repo / "notes.txt").write_text("x\n")
+    (repo / "plan/tests").mkdir(parents=True)
+    (repo / "plan/tests/test_one.py").write_text("")
     result = _run(script, env)
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "ran").read_text() == "python3\nuv\n"
+    assert sorted((tmp_path / "ran").read_text().split()) == ["python3", "uv"]
