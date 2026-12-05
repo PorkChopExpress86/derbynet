@@ -1,0 +1,66 @@
+diff --git a/server/ui/tests/browser/conftest.py b/server/ui/tests/browser/conftest.py
+index 0324e34d..a6c560cd 100644
+--- a/server/ui/tests/browser/conftest.py
++++ b/server/ui/tests/browser/conftest.py
+@@ -1138,12 +1138,61 @@ def engine_options(browser) -> dict:
+     return {"permissions": ["camera", "microphone"]}
+ 
+ 
++# Probe for #635, not for master: a swap that is on its way lands as the
++# pointer goes down, the worst case of the race. On a press outside the
++# toasts, each polled section asks its poll now, synchronously, and swaps
++# in a changed answer; the photo sheet's search field fetches its list for
++# what is typed, unless that list has landed already, and the field's own
++# fetch goes out 2 s late, as on a slow link, so it is still on its way at a
++# press that does not wait for it.
++LAND_ON_PRESS = """
++(() => {
++  const get = (url) => {
++    const xhr = new XMLHttpRequest();
++    xhr.open('GET', url, false);
++    xhr.setRequestHeader('HX-Request', 'true');
++    xhr.send();
++    return xhr;
++  };
++  const swap = (target, xhr) => htmx.swap(
++    target, xhr.responseText, { swapStyle: 'innerHTML', swapDelay: 0, settleDelay: 0 },
++    { eventInfo: { target, xhr } });
++  let landed = '';
++  document.addEventListener('htmx:afterSwap', (e) => {
++    if (e.detail.target.id !== 'photos-racer-list') return;
++    landed = new URL(e.detail.xhr.responseURL).searchParams.get('q') || '';
++  });
++  document.addEventListener('htmx:confirm', (e) => {
++    if (!e.detail.path.includes('/racers/list/')) return;
++    e.preventDefault();
++    setTimeout(() => e.detail.issueRequest(), 2000);
++  });
++  document.addEventListener('mousedown', (e) => {
++    if (e.target.closest('#toasts')) return;
++    for (const section of document.querySelectorAll('[hx-trigger^="every"]')) {
++      if (!derbynet.pollable(section)) continue;
++      const sig = document.querySelector(section.getAttribute('hx-include'));
++      const xhr = get(`${section.getAttribute('hx-get')}?sig=${sig ? sig.value : ''}`);
++      if (xhr.status === 200) swap(section, xhr);
++    }
++    const find = document.getElementById('photos-racer-find');
++    if (find && find.value !== landed) {
++      landed = find.value;
++      const xhr = get(`${find.getAttribute('hx-get')}&q=${encodeURIComponent(find.value)}`);
++      if (xhr.status === 200) swap(document.getElementById('photos-racer-list'), xhr);
++    }
++  }, true);
++})();
++"""
++
++
+ @pytest.fixture
+ def page(browser, live_server, size, page_errors):
+     context = browser.new_context(
+         **SIZES[size], **engine_options(browser), base_url=live_server.url
+     )
+     context.add_init_script(UNBOUND_AFTER_SWAP)
++    context.add_init_script(LAND_ON_PRESS)
+     if browser.browser_type.name != "chromium":
+         # Interception on from the start, so the settle's route for its
+         # barrier never turns it on: in WebKit a document that committed as

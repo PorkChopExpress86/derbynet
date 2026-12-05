@@ -7,7 +7,11 @@ mode and as the Timer role (D96), the parity boxes of `timer-test.php` and
 The timer side posts `timer-message` from the page's own session, as the
 fake timer and the browser timer do."""
 
+import http.client
 import re
+import socket
+import threading
+from contextlib import contextmanager
 
 import pytest
 from playwright.sync_api import expect
@@ -392,6 +396,11 @@ def test_status_parity_details_settings_and_start_race(login, event):
     with htmx_post(page, "/timer/start/"):
         status.get_by_role("button", name="Start Race").click()
     assert "<remote-start/>" in timer_message(page, "HEARTBEAT")
+    # That heartbeat offered no remote start, so the next poll takes the
+    # Start Race button out of the card. Wait for that swap before the taps
+    # below: it moves Timer settings, and landing inside a tap it took the
+    # tap (#635, plan/notes/tap-swap-probe.patch).
+    expect(status.get_by_role("button", name="Start Race")).to_have_count(0)
 
     dismiss_toasts(page)
     page.get_by_role("button", name="Timer settings").click()
@@ -489,6 +498,12 @@ def test_timer_test_parity_simulate_lanes_and_results(login, event):
         simulate.click()
     assert RaceState.objects.get(event=event).timer_test
     expect(simulate).to_have_attribute("aria-checked", "true")
+    # The status card's next poll adds its simulated-racing banner, and
+    # later its reported-lanes line, each of which moves the controls
+    # below. Wait for each swap before the next tap, which it would take
+    # (#635, plan/notes/tap-swap-probe.patch).
+    status = page.locator("#timer-status")
+    expect(status.locator("[data-test-running]")).to_be_visible()
 
     lane_2 = live.get_by_role("button", name="Car in lane 2")
     dismiss_toasts(page)
@@ -515,6 +530,7 @@ def test_timer_test_parity_simulate_lanes_and_results(login, event):
         live.get_by_role("button", name="More: Lanes on the track").click()
     assert RaceSettings.objects.get(event=event).lane_count == 5
     expect(live.locator("tr[data-lane]")).to_have_count(5)
+    expect(status.locator("[data-reported-lanes]")).to_be_visible()
 
     with htmx_post(page, "/timer/test/mode/"):
         live.get_by_role("switch", name="Simulate racing").click()
@@ -549,6 +565,70 @@ def test_identified_waits_for_hello(login, event, page_errors):
     assert any("message=HELLO" in b for b in sent)
     assert not any("IDENTIFIED" in b for b in sent), sent
     page.goto("/timer/")
+
+
+@contextmanager
+def replies_cut_short():
+    """The port of a server that ends each reply before the body its
+    Content-Length promises."""
+    with socket.create_server(("localhost", 0)) as listener:
+
+        def answer(peer):
+            with peer, peer.makefile("rb") as request:
+                # The whole request, or closing on unread bytes resets
+                # the connection instead of ending the reply short.
+                request.readline()
+                headers = http.client.parse_headers(request)
+                request.read(int(headers["Content-Length"]))
+                peer.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"
+                    b"Access-Control-Allow-Origin: *\r\n"
+                    b"Content-Length: 1000\r\n\r\n<action-response>"
+                )
+
+        def serve():
+            # A thread per connection, so a browser's idle preconnect
+            # holds up no request behind it.
+            while True:
+                try:
+                    peer, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=answer, args=(peer,), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        yield listener.getsockname()[1]
+
+
+@pytest.mark.sizes("phone", reason="this check of the page's script runs once")
+def test_a_reply_cut_short_is_no_reply(login, event, page_errors):
+    """A reply that ends before its body is whole is a message that failed:
+    the page raises no error, and sends no IDENTIFIED after such a HELLO.
+    `send()` read the body outside its `try`, so such a reply was an
+    unhandled rejection, the page error that failed
+    test_the_fake_timer_races_a_heat_in_auto_mode under load (#635)."""
+    page = login("RaceCoordinator")
+    cut = r"(Connection terminated unexpectedly|net::ERR_CONTENT_LENGTH_MISMATCH)$"
+    sent = []
+    with replies_cut_short() as port:
+        page_errors.allow(rf"request failed: http://localhost:{port}/action\.php {cut}")
+        page_errors.allow(rf"^console: Failed to load resource: {cut}")
+
+        def route(route):
+            sent.append(route.request.post_data)
+            route.continue_(url=f"http://localhost:{port}/action.php")
+
+        page.route("**/action.php", route)
+        with page.expect_event("requestfailed"):
+            page.goto("/timer/fake/")
+        # A second message fails, after HELLO's, whose error the page has
+        # raised by then if it raises one.
+        with page.expect_event("requestfailed"):
+            pass
+        assert page_errors.errors == []
+        assert any("message=HELLO" in b for b in sent)
+        assert not any("IDENTIFIED" in b for b in sent), sent
+        page.goto("/timer/")
 
 
 @pytest.mark.sizes("phone", reason="this acceptance check runs once, at 390x844")
