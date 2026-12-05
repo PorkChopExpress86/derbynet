@@ -2,7 +2,7 @@ diff --git a/server/ui/tests/browser/conftest.py b/server/ui/tests/browser/conft
 index 0324e34d..a6c560cd 100644
 --- a/server/ui/tests/browser/conftest.py
 +++ b/server/ui/tests/browser/conftest.py
-@@ -1138,12 +1138,60 @@ def engine_options(browser) -> dict:
+@@ -1138,12 +1138,61 @@ def engine_options(browser) -> dict:
      return {"permissions": ["camera", "microphone"]}
  
  
@@ -23,7 +23,8 @@ index 0324e34d..a6c560cd 100644
 +    return xhr;
 +  };
 +  const swap = (target, xhr) => htmx.swap(
-+    target, xhr.responseText, { swapStyle: 'innerHTML', swapDelay: 0, settleDelay: 0 });
++    target, xhr.responseText, { swapStyle: 'innerHTML', swapDelay: 0, settleDelay: 0 },
++    { eventInfo: { target, xhr } });
 +  let landed = '';
 +  document.addEventListener('htmx:afterSwap', (e) => {
 +    if (e.detail.target.id !== 'photos-racer-list') return;

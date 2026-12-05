@@ -7,6 +7,7 @@ mode and as the Timer role (D96), the parity boxes of `timer-test.php` and
 The timer side posts `timer-message` from the page's own session, as the
 fake timer and the browser timer do."""
 
+import http.client
 import re
 import socket
 import threading
@@ -578,8 +579,12 @@ def replies_cut_short():
                     peer, _ = listener.accept()
                 except OSError:
                     return
-                with peer:
-                    peer.recv(65536)
+                with peer, peer.makefile("rb") as request:
+                    # The whole request, or closing on unread bytes resets
+                    # the connection instead of ending the reply short.
+                    request.readline()
+                    headers = http.client.parse_headers(request)
+                    request.read(int(headers["Content-Length"]))
                     peer.sendall(
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"
                         b"Access-Control-Allow-Origin: *\r\n"
@@ -594,8 +599,8 @@ def replies_cut_short():
 def test_a_reply_cut_short_is_no_reply(login, event, page_errors):
     """A reply that ends before its body is whole is a message that failed:
     the page raises no error, and sends no IDENTIFIED after such a HELLO.
-    `send()` read the body outside its `try`, so such a reply raised
-    WebKit's "TypeError: Load failed", the page error that failed
+    `send()` read the body outside its `try`, so such a reply was an
+    unhandled rejection, the page error that failed
     test_the_fake_timer_races_a_heat_in_auto_mode under load (#635)."""
     page = login("RaceCoordinator")
     cut = r"(Connection terminated unexpectedly|net::ERR_CONTENT_LENGTH_MISMATCH)$"
