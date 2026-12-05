@@ -1002,6 +1002,7 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
         "() => window.__connections.length == 1"
         " && window.__connections[0].connectionState == 'connected'"
     )
+    # one read: the viewer set its nag up before it solicited, so the count is final
     assert page.evaluate("window.__dropped_nags") == 1
     close_tab(page, camera)
 
