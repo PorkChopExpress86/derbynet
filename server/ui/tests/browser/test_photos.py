@@ -38,9 +38,9 @@ UPLOAD_TIMEOUT_MS = 60_000
 STALL_MS = 2_000
 # Before the page's scripts run, for each upload request the page sends
 # (`sent`): record the timeout the page set on it (`timeouts`), cut that
-# timeout to STALL_MS, and record how long after send() it ended (`ended`,
-# ms). htmx's own requests pass through untouched.
-UPLOAD_HOOKS = """(() => {
+# timeout to the function's argument, and record how long after send() it
+# ended (`ended`, ms). htmx's own requests pass through untouched.
+UPLOAD_HOOKS = """((stallMs) => {
   const hooks = window.uploadTest = {sent: [], timeouts: [], ended: []};
   const proto = XMLHttpRequest.prototype;
   const open = proto.open;
@@ -54,12 +54,12 @@ UPLOAD_HOOKS = """(() => {
       const at = performance.now();
       hooks.sent.push(this);
       hooks.timeouts.push(this.timeout);
-      this.timeout = STALL_MS;
+      this.timeout = stallMs;
       this.addEventListener('loadend', () => hooks.ended.push(performance.now() - at));
     }
     return send.apply(this, args);
   };
-})()"""
+})"""
 
 
 @pytest.fixture
@@ -337,12 +337,15 @@ def test_bulk_upload_fails_a_request_that_never_ends(
     The page bounds each upload request at UPLOAD_TIMEOUT_MS, which
     UPLOAD_HOOKS records and cuts to STALL_MS. The held request ends no sooner than
     STALL_MS after its send(); the wait for the failure allows UPLOAD_WAIT_MS,
-    so its slack is UPLOAD_WAIT_MS minus STALL_MS."""
+    so its slack is UPLOAD_WAIT_MS minus STALL_MS. The first request reaches
+    the route after the page downscales the first file; the wait for it also
+    allows UPLOAD_WAIT_MS, so its slack is UPLOAD_WAIT_MS minus that
+    downscale, as in test_bulk_upload_retries_a_failed_file."""
     page_errors.allow(r"^request failed: \S+/photos/head/upload/ net::ERR_ABORTED$")
     files = [jpeg(tmp_path / f"stall-{n}.jpg", (40 * n, 90, 160)) for n in range(2)]
     stalled = files[0].name
     page = login("RaceCrew")
-    page.add_init_script(UPLOAD_HOOKS.replace("STALL_MS", str(STALL_MS)))
+    page.add_init_script(f"{UPLOAD_HOOKS}({STALL_MS})")
     open_photos(page)
     seen = []
 
@@ -357,7 +360,7 @@ def test_bulk_upload_fails_a_request_that_never_ends(
     page.route("**/photos/head/upload/", handle)
     page.locator("[data-upload-input]").set_input_files([str(f) for f in files])
     # Playwright runs `handle` only while the test waits on the page.
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + UPLOAD_WAIT_MS / 1000
     while not seen and time.monotonic() < deadline:
         page.wait_for_timeout(50)
     assert seen == [stalled]
@@ -365,7 +368,8 @@ def test_bulk_upload_fails_a_request_that_never_ends(
     failed = page.locator('[data-upload-item][data-state="failed"]')
     expect(failed).to_contain_text(stalled, timeout=UPLOAD_WAIT_MS)
     expect(failed).to_contain_text(status)
-    # one read: its loadend ran in the task that marked the file failed
+    # one read: its loadend ran in the task that marked the file failed. For
+    # "aborted" (after_ms 0) this checks only that the loadend ran.
     assert page.evaluate("uploadTest.ended[0]") >= after_ms
     expect(page.locator('[data-upload-item][data-state="done"]')).to_contain_text(
         files[1].name
