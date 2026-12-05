@@ -22,6 +22,12 @@ Strings joined with `+`, `%`, `.format` or `str.join` are read whole; one
 built any other way, or a `done` inside a quoted word, is not. Docstrings are
 left out.
 
+A wait, a loop that ends on its own condition or on `$SECONDS` (`until COND
+|| [ "$SECONDS" -ge N ]`, `while COND && [ "$SECONDS" -lt N ]`), gives up
+below every `timeout=` its module writes, so a wait that never ends fails on
+the test's own assert, not on a TimeoutExpired. #606's stand-in curl waited
+60 s inside a run with a 60 s timeout (#606 retro).
+
 Run: python3 -I -m unittest discover -s plan/tests
 """
 import ast
@@ -40,6 +46,9 @@ KEYWORD = re.compile(r'\b(?:(?P<open>while|until|for|select)|(?P<do>do)|(?P<done
 # stops at it.
 ENDS = {'while': r'-(?:lt|le)', 'until': r'-(?:ge|gt)'}
 JOINS = {'while': '||', 'until': '&&'}
+# The join that puts a wait's own condition beside its $SECONDS bound.
+WAITS = {'while': '&&', 'until': '||'}
+TIMEOUT = re.compile(r'\btimeout\s*=\s*(\d+(?:\.\d+)?)\b')
 
 
 def fold(node):
@@ -146,6 +155,24 @@ def unbounded(source):
     return found
 
 
+def slow_waits(source):
+    """Each wait in `source`'s bash strings whose literal $SECONDS bound is
+    not below the smallest `timeout=` the module writes, as (line, loop)."""
+    timeouts = [float(t) for t in TIMEOUT.findall(source)]
+    if not timeouts:
+        return []
+    found = []
+    for line, text in strings(source):
+        if not BASH.match(text):
+            continue
+        for head in HEAD.finditer(text):
+            kind, condition = head['kind'], head['condition']
+            limit = re.search(r'\$\{?SECONDS\b\}?"?\s+' + ENDS[kind] + r'\s+"?(\d+)\b', condition)
+            if WAITS[kind] in condition and limit and int(limit[1]) >= min(timeouts):
+                found.append((line, ' '.join(head[0].split())))
+    return found
+
+
 def stand_in_modules():
     # This module's own examples are left out, and so are test_waiter_hook.py's
     # waiters, commands the hook reads and never runs (#500 retro).
@@ -212,6 +239,29 @@ class StubLoops(unittest.TestCase):
         found = [f'{path.relative_to(REPO)}:{line}: {loop}'
                  for path in stand_in_modules() for line, loop in unbounded(path.read_text())]
         self.assertEqual(found, [], 'bound each loop: see this module\'s docstring')
+
+    def test_a_wait_gives_up_before_the_timeout(self):
+        bash = '#!/bin/bash\n'
+        # #606's stand-in curl at 709b9a4d.
+        wait = bash + 'until grep -q runserver "$STUB_LOG" || [ "$SECONDS" -ge {} ]; do sleep 0.01; done\n'
+        run = 'subprocess.run(cmd, timeout=60)\n'
+        self.assertEqual(len(slow_waits(f'CURL = {wait.format(60)!r}\n' + run)), 1)
+        self.assertEqual(len(slow_waits(f'CURL = {wait.format(61)!r}\n' + run)), 1)
+        self.assertEqual(slow_waits(f'CURL = {wait.format(10)!r}\n' + run), [])
+        # The smallest timeout counts; a while waits too.
+        self.assertEqual(len(slow_waits(f'CURL = {wait.format(20)!r}\n' + run + 'p.wait(timeout=15)\n')), 1)
+        loop = bash + 'while [ ! -s f ] && [ "$SECONDS" -lt 30 ]; do sleep 0.1; done'
+        self.assertEqual(len(slow_waits(f'X = {loop!r}\n' + run.replace('60', '30'))), 1)
+        # A hang is no wait, nor is a module with no timeout or a bound from a variable.
+        hang = bash + 'while [ "$SECONDS" -lt 120 ]; do sleep 0.1; done'
+        self.assertEqual(slow_waits(f'X = {hang!r}\n' + run), [])
+        self.assertEqual(slow_waits(f'CURL = {wait.format(60)!r}\n'), [])
+        self.assertEqual(slow_waits(f'CURL = {wait.format("${LIMIT:-90}")!r}\n' + run), [])
+
+    def test_every_stand_in_wait_gives_up_before_the_timeout(self):
+        found = [f'{path.relative_to(REPO)}:{line}: {loop}'
+                 for path in stand_in_modules() for line, loop in slow_waits(path.read_text())]
+        self.assertEqual(found, [], 'end each wait below the module\'s timeout: see this module\'s docstring')
 
 
 if __name__ == '__main__':
