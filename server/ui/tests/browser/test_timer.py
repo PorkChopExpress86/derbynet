@@ -573,23 +573,28 @@ def replies_cut_short():
     Content-Length promises."""
     with socket.create_server(("localhost", 0)) as listener:
 
+        def answer(peer):
+            with peer, peer.makefile("rb") as request:
+                # The whole request, or closing on unread bytes resets
+                # the connection instead of ending the reply short.
+                request.readline()
+                headers = http.client.parse_headers(request)
+                request.read(int(headers.get("Content-Length") or 0))
+                peer.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"
+                    b"Access-Control-Allow-Origin: *\r\n"
+                    b"Content-Length: 1000\r\n\r\n<action-response>"
+                )
+
         def serve():
+            # A thread per connection, so a browser's idle preconnect
+            # holds up no request behind it.
             while True:
                 try:
                     peer, _ = listener.accept()
                 except OSError:
                     return
-                with peer, peer.makefile("rb") as request:
-                    # The whole request, or closing on unread bytes resets
-                    # the connection instead of ending the reply short.
-                    request.readline()
-                    headers = http.client.parse_headers(request)
-                    request.read(int(headers["Content-Length"]))
-                    peer.sendall(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"
-                        b"Access-Control-Allow-Origin: *\r\n"
-                        b"Content-Length: 1000\r\n\r\n<action-response>"
-                    )
+                threading.Thread(target=answer, args=(peer,), daemon=True).start()
 
         threading.Thread(target=serve, daemon=True).start()
         yield listener.getsockname()[1]
