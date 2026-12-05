@@ -14,6 +14,7 @@ with the reason it is not. A guard that reads its files another way, such as
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -154,7 +155,7 @@ def _copy_with_plan_tests(tmp_path, *names):
     return script, stubs
 
 
-def _run_with(script, stubs, tmp_path):
+def _run_with(script, stubs, tmp_path, **options):
     for stub in stubs.iterdir():
         stub.chmod(0o755)
     return subprocess.run(
@@ -168,6 +169,7 @@ def _run_with(script, stubs, tmp_path):
             "PATH": f"{stubs}:{os.environ['PATH']}",
             "RAN": str(tmp_path / "ran"),
         },
+        **options,
     )
 
 
@@ -262,6 +264,28 @@ def test_the_whole_run_runs_two_plan_test_files_and_the_pytest_half_at_once(tmp_
     (stubs / "uv").write_text(MEETS)
     result = _run_with(script, stubs, tmp_path)
     assert result.returncode == 0, result.stderr
+
+
+def test_the_plan_tests_run_with_sigint_at_its_default(tmp_path):
+    """A plan test's Ctrl-C trap needs SIGINT, which bash ignores in an
+    asynchronous command such as the process substitution plan/tests runs
+    in: the runner's bash 5.2.21 did, and pr-merge's test of it failed in
+    PR #647's CI. Here the script starts with SIGINT ignored, as that bash
+    leaves the substitution, and plan/tests still gets it back."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_one.py")
+    (stubs / "python3").write_text(
+        "#! /bin/sh\nawk '/^SigIgn:/ { print $2 }' /proc/$$/status >> \"$RAN\"\n"
+    )
+    (stubs / "uv").write_text("#! /bin/sh\n")
+    result = _run_with(
+        script,
+        stubs,
+        tmp_path,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+    )
+    assert result.returncode == 0, result.stderr
+    [mask] = (tmp_path / "ran").read_text().split()
+    assert not int(mask, 16) & 1 << (signal.SIGINT - 1), mask
 
 
 @pytest.mark.parametrize("args", [[], ["-x"]])

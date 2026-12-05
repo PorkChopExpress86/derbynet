@@ -105,10 +105,13 @@ plan_test() {
 export -f plan_test
 
 # plan/tests, a file to a core, as `unittest discover` finds them: a name
-# once, since it runs every file of that name.
+# once, since it runs every file of that name. Bash may ignore SIGINT in the
+# process substitution these run in, and a plan test's Ctrl-C trap needs it:
+# the runner's bash 5.2.21 did, in PR #647's CI.
 plan_tests() {
   find ../plan/tests -name 'test*.py' -printf '%f\n' | sort -u |
-    xargs -d '\n' -n 1 -P "$(nproc)" bash -c 'plan_test "$0"' || return 1
+    env --default-signal=INT xargs -d '\n' -n 1 -P "$(nproc)" \
+      bash -c 'plan_test "$0"' || return 1
 }
 
 # plan/bin reads the parity gate and the workflows; #222 broke a plan test.
