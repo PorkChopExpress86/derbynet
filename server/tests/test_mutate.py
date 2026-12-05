@@ -1365,12 +1365,12 @@ def slow_rmtree(path, *args, **kwargs):
     return rmtree(path, *args, **kwargs)
 
 
-# A pytest run whose bound is counted from test_waits' start.
+# A run whose bound is counted from test_waits' start, or from the run's own
+# end when that comes first, as it does for the tool's git runs.
 class AfterStart(subprocess.Popen):
     def communicate(self, input=None, timeout=None):
-        if "pytest" in self.args:
-            while self.poll() is None and not os.path.exists("started"):
-                time.sleep(0.02)
+        while self.poll() is None and not os.path.exists("started"):
+            time.sleep(0.02)
         return super().communicate(input, timeout)
 
 
