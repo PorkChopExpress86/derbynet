@@ -628,15 +628,26 @@ def test_a_maxfail_given_wins_over_x(project):
 
 
 def test_a_run_past_its_bound_is_stopped(project):
+    """pytest names the test's file and then starts test_waits, and the
+    bound's clock starts there (AfterStart), so the bound comes after that
+    output on a host of any speed. Under load pytest once started later than
+    the bound and had printed nothing (#630); the conftest's sleep starts it
+    that late in every run."""
+    (project / "conftest.py").write_text("import time\n\ntime.sleep(3)\n")
     begun = time.monotonic()
-    run = mutate(
-        project, "1 + 1", "2", "test_mod.py::test_waits", tool=("--timeout", "5")
+    tool = wrapped(
+        project,
+        "subprocess.Popen = AfterStart",
+        "single",
+        "test_mod.py::test_waits",
+        tool=("--timeout", "2"),
     )
+    stdout, _ = tool.communicate()
     assert time.monotonic() - begun < 40, "test_waits sleeps a minute"
-    assert run.returncode == 2
-    assert run.stdout.splitlines()[-1].startswith("ERROR")
-    assert "timed out" in run.stdout.splitlines()[-1]
-    assert "test_mod.py" in run.stdout, "what pytest printed before the bound"
+    assert tool.returncode == 2
+    assert stdout.splitlines()[-1].startswith("ERROR")
+    assert "timed out" in stdout.splitlines()[-1]
+    assert "test_mod.py" in stdout, "what pytest printed before the bound"
     assert (project / "mod.py").read_text() == MODULE
 
 
@@ -1294,7 +1305,7 @@ def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
 # edit, for the #358 review's cases: a second signal while the file is put
 # back or the lock is taken, and an edit by someone else during the run.
 WRAPPER = """\
-import os, pathlib, shutil, sys, tempfile, time
+import os, pathlib, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, {tools!r})
 import mutate
 rmtree = shutil.rmtree
@@ -1352,6 +1363,15 @@ def slow_rmtree(path, *args, **kwargs):
     pathlib.Path("removing").write_text(str(path))
     time.sleep(2)
     return rmtree(path, *args, **kwargs)
+
+
+# A pytest run whose bound is counted from test_waits' start.
+class AfterStart(subprocess.Popen):
+    def communicate(self, input=None, timeout=None):
+        if "pytest" in self.args:
+            while self.poll() is None and not os.path.exists("started"):
+                time.sleep(0.02)
+        return super().communicate(input, timeout)
 
 
 def edit_after_first(*args):
