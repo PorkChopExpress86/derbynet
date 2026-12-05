@@ -117,13 +117,14 @@ def coordinator(event):
     return client
 
 
-def test_every_poll_that_answers_204_is_checked(coordinator, event):
+def test_every_poll_that_answers_204_is_checked(coordinator, event, frozen_clock):
     race_day(event, [("G1", 3)], race=True)
     answering = set()
     for url in URLS:
         status, _, sig = _render(coordinator, url)
         if sig is not None and _render(coordinator, url, sig)[0] == 204:
             answering.add(url)
+    assert timezone.now() == frozen_clock, "the clock ran during the sweep"
     assert answering == set(POLLS)
 
 
@@ -133,7 +134,8 @@ def frozen_clock(monkeypatch):
     rendering. The kiosk board shows a kiosk as quiet 5 s after its last
     contact: a run past 5 s on a busy machine crossed it between a 204 and
     the render after it, and blamed whichever field was changed then (8 of
-    25 on Postgres under load)."""
+    25 on Postgres under load). Crossed between a poll's two renders, it
+    dropped the board from the polls that answer 204 (#645)."""
     frozen = timezone.now()
     monkeypatch.setattr(timezone, "now", lambda: frozen)
     return frozen
