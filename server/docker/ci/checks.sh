@@ -1101,7 +1101,7 @@ legacy_folder() { # legacy_folder <dir>
     local fixtures="$ROOT/server/transfer/tests/fixtures/legacy"
     rm -rf "$1" && mkdir -p "$1"
     cp -r "$fixtures/v10-photos/." "$1/"
-    # In the dev image's base, so the host needs no Python (D146, #561);
+    # In a Python image, so the host needs no Python (D146, #561);
     # pulled first, so the 60 s bound the run alone.
     docker image inspect python:3.14-slim-trixie >/dev/null 2>&1 ||
         timeout 600 docker pull -q python:3.14-slim-trixie >/dev/null

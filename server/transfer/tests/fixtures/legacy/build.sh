@@ -113,7 +113,7 @@ for name in v10 v9 v7 v5 v1; do
 done
 docker cp "$SERVER:$DATA/fixtures/v7.sqlite3" "$WORK/v7-upgraded.sqlite3"
 
-# In the dev image's base, so the host needs no Python (D146, #561).
+# In a Python image, so the host needs no Python (D146, #561).
 for name in v10 v9 v7 v7-upgraded v5 v1; do
   docker run --rm --user "$(id -u):$(id -g)" -v "$HERE:$HERE" python:3.14-slim-trixie python3 -I -c '
 import sqlite3, sys
