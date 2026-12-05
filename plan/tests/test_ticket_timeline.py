@@ -227,7 +227,8 @@ class Driver(unittest.TestCase):
         os.mkfifo(gate)
         self.assertEqual(self.others(
             f'[ ! -p {gate} ] || {{ exec 3>{gate}; rm {gate}; exit 0; }}\n'
-            'printf "%s\\n" t550c-dev-41\n', ('cat', str(gate)))[0], 't550c-dev-41')
+            'printf "%s\\n" t550c-dev-41\n', ('timeout', '20', 'cat', str(gate)))[0],
+            't550c-dev-41')
 
     def test_a_docker_that_hangs_is_said_unread_within_its_timeout(self):
         """#612's review: a hung `docker ps` stalled the sampler."""
