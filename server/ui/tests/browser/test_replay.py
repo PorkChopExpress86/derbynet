@@ -912,11 +912,12 @@ def test_a_viewer_that_lost_its_connection_gets_a_new_offer(login, event):
     consent. The replay page connects again on a second connection and
     shows its track.
 
-    The wait's bound is 40 s: the nag that closes the connection comes
-    within 5 s, the camera's side reported `disconnected` 6.2 to 6.4 s
-    later in three runs (7 s here), the next nag comes within 5 s, and the
-    connection took under 1 s, 5 + 7 + 5 + 1 = 18 s, which leaves 22 s of
-    slack."""
+    The nag that closes the connection comes within 5 s of the forced
+    state, against a bound of 20 s: 15 s of slack. The second connection's
+    bound, from that nag, is 40 s: in three runs of a probe made for #642,
+    not committed, the camera's side reported `disconnected` 6.2 to 6.4 s
+    after it (7 s here), the next nag comes within 5 s, and the connection
+    took under 1 s, 7 + 5 + 1 = 13 s, which leaves 27 s of slack."""
     RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
     page = login("RaceCoordinator")
     camera = page.context.new_page()
@@ -931,7 +932,9 @@ def test_a_viewer_that_lost_its_connection_gets_a_new_offer(login, event):
         "Object.defineProperty(window.__connections[0], 'connectionState',"
         " {get: () => 'disconnected'})"
     )
-    expect(page.locator("#log")).to_contain_text("solicitation (nag) disconnected")
+    expect(page.locator("#log")).to_contain_text(
+        "solicitation (nag) disconnected", timeout=20000
+    )
     page.wait_for_function(SHOWS_THE_SECOND_CONNECTION, timeout=40000)
     close_tab(page, camera)
 
@@ -950,11 +953,17 @@ HOLD_THE_CAMERA = """(() => {
 # Drops the replay page's 5 s nag, so its first solicitation is the only one
 # the camera gets: each nag to a camera with no connection asks for an offer
 # too (`on_message`), which would hide a camera that never offers itself.
+# Counts the nags it drops in `__dropped_nags`.
 NO_NAG = """(() => {
   const setInterval = window.setInterval;
-  window.setInterval = (callback, ...rest) =>
-    String(callback).includes('solicitation (nag)') ? 0
-      : setInterval(callback, ...rest);
+  window.__dropped_nags = 0;
+  window.setInterval = (callback, ...rest) => {
+    if (!String(callback).includes('solicitation (nag)')) {
+      return setInterval(callback, ...rest);
+    }
+    window.__dropped_nags++;
+    return 0;
+  };
 })();"""
 
 
@@ -966,7 +975,8 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
     viewer itself (`convey_offer` from `on_solicitation`). The viewer
     answers that offer, and once the camera opens, the camera offers its
     track on the same connection and the replay page connects. The replay
-    page sends no nag, so no offer comes from `on_message`."""
+    page sends no nag, so no offer comes from `on_message`: the test
+    checks that its one nag was dropped."""
     RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
     page = login("RaceCoordinator")
     camera = page.context.new_page()
@@ -992,6 +1002,7 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
         "() => window.__connections.length == 1"
         " && window.__connections[0].connectionState == 'connected'"
     )
+    assert page.evaluate("window.__dropped_nags") == 1
     close_tab(page, camera)
 
 
