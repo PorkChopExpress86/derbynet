@@ -334,7 +334,7 @@ class PlanTools(unittest.TestCase):
                 out = run(path)
                 self.assertIn('Before each push, from server/', commands(out))
                 self.assertTrue(out.endswith(
-                    'about 15 min, #373 retro):\n  tools/dev.sh tools/source-checks.sh --quick\n'), out)
+                    '2 to 4 min under load, #609):\n  tools/dev.sh tools/source-checks.sh --quick\n'), out)
 
     def test_the_pre_push_hook_runs_plan_tests(self):
         self.assertIn('[plan-tools]', run('.githooks/pre-push'))
