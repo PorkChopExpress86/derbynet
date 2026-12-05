@@ -370,31 +370,21 @@ class UnprefixedWorktree(unittest.TestCase):
             self.assertNotIn('DERBYNET_TEST_PREFIX is unset', result.stderr)
 
 
-class QuickFirst(unittest.TestCase):
-    """In the copy, the xdist half of source-checks.sh runs first, so a
-    failure there stops the push before the serial run: #554's first push
-    failed a tuple assert 11 min in (#554 retro)."""
+class WholeScriptOnce(unittest.TestCase):
+    """The hook runs source-checks.sh once, whole, with its pytest half on
+    xdist: no --quick run goes first (#609)."""
 
-    def test_the_xdist_half_runs_before_the_whole_script(self):
+    def test_the_hook_runs_the_whole_script_and_no_quick_run(self):
         result = push('server/tools/parity_gate.py', PASSING)
         self.assertEqual(result.returncode, 0, result.stderr)
-        quick = result.ran.index('-n auto --deselect tests/test_pytest_under_load.py')
-        self.assertLess(quick, result.ran.index('plan/tests'))
+        halves = [line for line in result.ran.splitlines() if ' pytest ' in line]
+        self.assertEqual(len(halves), 1, result.ran)
+        self.assertIn(' -n auto tests/test_php_claims.py ', halves[0])
+        self.assertIn(' tests/test_pytest_under_load.py ', halves[0])
+        self.assertIn('plan/tests\n', result.ran)
+        self.assertNotIn('--quick', result.stderr)
         self.assertIn('pre-push: tools/source-checks.sh, plan/tests among them',
                       result.stderr)
-
-    def test_a_failure_in_the_xdist_half_stops_the_push_there(self):
-        result = push('server/tools/parity_gate.py', PASSING,
-                      environ={'STUB_UV_FAILS': '-n auto'})
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertNotIn('plan/tests', result.ran)
-        self.assertNotIn('pre-push: tools/source-checks.sh', result.stderr)
-
-    def test_two_pushed_commits_run_the_whole_script_alone(self):
-        """--quick refuses untracked files, which the working tree may hold."""
-        result = push('server/tools/parity_gate.py', PASSING, two_commits=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('-n auto', result.ran)
 
 
 class ImageWorkflow(unittest.TestCase):
