@@ -319,8 +319,8 @@ def test_bulk_upload_retries_a_failed_file(
 @pytest.mark.parametrize(
     ("ending", "status", "after_ms"),
     [
-        ("null", "The server took too long to answer.", STALL_MS),
-        ("uploadTest.sent[0].abort()", "The upload was cut off.", 0),
+        ("null", "Timed out.", STALL_MS),
+        ("uploadTest.sent[0].abort()", "Upload stopped.", 0),
     ],
     ids=["held", "aborted"],
 )

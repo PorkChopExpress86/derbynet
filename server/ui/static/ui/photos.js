@@ -46,8 +46,8 @@ window.photos = {
         else reject(new Error(reply.message || `The server failed (HTTP ${xhr.status}).`));
       });
       xhr.addEventListener('error', () => reject(new Error('The server did not answer.')));
-      xhr.addEventListener('timeout', () => reject(new Error('The server took too long to answer.')));
-      xhr.addEventListener('abort', () => reject(new Error('The upload was cut off.')));
+      xhr.addEventListener('timeout', () => reject(new Error('Timed out.')));
+      xhr.addEventListener('abort', () => reject(new Error('Upload stopped.')));
       const form = new FormData();
       form.append('photo', file);
       xhr.send(form);
