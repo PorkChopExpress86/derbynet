@@ -946,6 +946,16 @@ HOLD_THE_CAMERA = """(() => {
   media.getUserMedia = (constraints) => opened.then(() => getUserMedia(constraints));
 })();"""
 
+# Drops the replay page's 5 s nag, so its first solicitation is the only one
+# the camera gets: each nag to a camera with no connection asks for an offer
+# too (`on_message`), which would hide a camera that never offers itself.
+NO_NAG = """(() => {
+  const setInterval = window.setInterval;
+  window.setInterval = (callback, ...rest) =>
+    String(callback).includes('solicitation (nag)') ? 0
+      : setInterval(callback, ...rest);
+})();"""
+
 
 @pytest.mark.chromium_only(reason=REMOTE_STREAM)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -954,13 +964,15 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
     permission, has no tracks to ask for an offer, so it offers to a new
     viewer itself (`convey_offer` from `on_solicitation`). The viewer
     answers that offer, and once the camera opens, the camera offers its
-    track on the same connection and the replay page connects."""
+    track on the same connection and the replay page connects. The replay
+    page sends no nag, so no offer comes from `on_message`."""
     RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
     page = login("RaceCoordinator")
     camera = page.context.new_page()
     camera.add_init_script(KEEP_CONNECTIONS)
     camera.add_init_script(HOLD_THE_CAMERA)
     camera.goto("/replay/camera/?debug")
+    page.add_init_script(NO_NAG)
     open_replay(page, "/replay/?debug")
     page.get_by_label("Camera", exact=True).select_option("remote")
 
