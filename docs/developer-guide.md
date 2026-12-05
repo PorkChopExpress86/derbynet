@@ -20,7 +20,7 @@ tools/dev.sh uv sync
 tools/dev.sh uv run python manage.py migrate
 ```
 
-The first run builds the dev image. `uv sync` installs the locked packages into the image's venv volume. `server/README.md`, "In the dev image", lists what the image holds and the wrapper's options.
+The first run builds the dev image. `uv sync` installs the locked packages into the venv in the dev image's cache volume. `server/README.md`, "In the dev image", lists what the image holds and the wrapper's options.
 
 To see the pages, follow the development steps in `README.md`, which run the image a race runs with your `server/` folder mounted into it. The first visit sets up an event.
 

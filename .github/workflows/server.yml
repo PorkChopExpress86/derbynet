@@ -248,6 +248,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # The versions the dev image matches (#627).
+      - name: Print Python, SQLite and OpenSSL versions
+        run: uv run python -c 'import sys, sqlite3, ssl; print(sys.version, sqlite3.sqlite_version, ssl.OPENSSL_VERSION)'
+
       # One pytest-xdist worker per core of the runner.
       - name: Test
         if: ${{ !matrix.endpoints }}
@@ -303,6 +307,10 @@ jobs:
       # here than on the ui job's runner (#572 retro).
       - name: Test what the image ships through the wrapper
         run: tools/dev.sh uv run pytest -v ui/tests/test_build_css_command.py ui/tests/test_css_build.py
+
+      # What a command finds in the image: its passwd entry and its venv (#627).
+      - name: Test the image's runtime user and venv through the wrapper
+        run: tools/dev.sh uv run pytest -v tests/test_dev_image_runtime.py
 
   # The shell suites of testing/ against a running Django server.  The groups
   # keep testing/exercise-one-database.sh order within each group.  Every step

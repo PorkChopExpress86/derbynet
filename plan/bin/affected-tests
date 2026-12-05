@@ -1401,7 +1401,8 @@ def cover_dev_image(plan, tree, path):
                  's=$?; docker rmi $(docker images -q "$P-dev") >/dev/null; '
                  'docker volume rm "$P-dev-venv" "$P-dev-cache" >/dev/null; (exit $s)')
     plan.add(path, 'dev-image', 'the dev image (D146): the wrapper\'s tests, and one '
-             'build and run of it', ['tests/test_dev_wrapper.py', 'tests/test_docker_entrypoint.py'])
+             'build and run of it', ['tests/test_dev_wrapper.py', 'tests/test_docker_entrypoint.py',
+                                           'tests/test_dev_image_runtime.py'])
 
 
 RULES = (
@@ -2999,7 +3000,7 @@ def report(plan, tree):
     # its run, a push round later (#373 retro).
     say('')
     say('Before each push, from server/ (about a minute: the pre-push hook '
-        'runs the whole script, about 15 min, #373 retro):')
+        'runs the whole script, 2 to 4 min under load, #609):')
     say(f'  {DEV} tools/source-checks.sh --quick')
     moved = master_moved(plan, all_targets)
     if plan.fetch_note:

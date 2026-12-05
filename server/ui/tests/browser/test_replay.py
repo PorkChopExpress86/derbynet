@@ -882,6 +882,131 @@ def test_the_remote_camera_streams_to_the_replay_page_with_no_ice_server(login, 
     close_tab(page, camera)
 
 
+# Keeps each RTCPeerConnection the page makes, in order, so a test can read
+# the viewer's connections.
+KEEP_CONNECTIONS = """(() => {
+  const Original = window.RTCPeerConnection;
+  window.__connections = [];
+  window.RTCPeerConnection = class extends Original {
+    constructor(config) { super(config); window.__connections.push(this); }
+  };
+})();"""
+
+# The replay page shows a track of its second connection.
+SHOWS_THE_SECOND_CONNECTION = """() => {
+  const second = window.__connections[1];
+  const stream = document.getElementById('preview').srcObject;
+  return second && second.connectionState == 'connected' && stream &&
+    stream.getVideoTracks()[0] === second.getReceivers()[0].track;
+}"""
+
+
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_viewer_that_lost_its_connection_gets_a_new_offer(login, event):
+    """#64 C54: the camera offers again to a viewer it knows whose
+    connection is lost (`convey_offer` from `on_message`), where PHP's
+    camera logged the viewer's nag as unrecognized. The viewer's connection
+    reports `disconnected`, so its own nag closes it and solicits again
+    under the same viewer id; the camera's side of it then loses its ICE
+    consent. The replay page connects again on a second connection and
+    shows its track.
+
+    The nag that closes the connection comes within 5 s of the forced
+    state, against a bound of 20 s: 15 s of slack. The second connection's
+    bound, from that nag, is 40 s: in three runs of a probe made for #642,
+    not committed, the camera's side reported `disconnected` 6.2 to 6.4 s
+    after it (7 s here), the next nag comes within 5 s, and the connection
+    took under 1 s, 7 + 5 + 1 = 13 s, which leaves 27 s of slack."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.goto("/replay/camera/?debug")
+    expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
+    page.add_init_script(KEEP_CONNECTIONS)
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+
+    page.evaluate(
+        "Object.defineProperty(window.__connections[0], 'connectionState',"
+        " {get: () => 'disconnected'})"
+    )
+    expect(page.locator("#log")).to_contain_text(
+        "solicitation (nag) disconnected", timeout=20000
+    )
+    page.wait_for_function(SHOWS_THE_SECOND_CONNECTION, timeout=40000)
+    close_tab(page, camera)
+
+
+# Holds the camera page's every getUserMedia until the test calls
+# `__open_the_camera()`, so the camera has no stream until then.
+HOLD_THE_CAMERA = """(() => {
+  let open;
+  const opened = new Promise((resolve) => { open = resolve; });
+  window.__open_the_camera = open;
+  const media = navigator.mediaDevices;
+  const getUserMedia = media.getUserMedia.bind(media);
+  media.getUserMedia = (constraints) => opened.then(() => getUserMedia(constraints));
+})();"""
+
+# Drops the replay page's 5 s nag, so its first solicitation is the only one
+# the camera gets: each nag to a camera with no connection asks for an offer
+# too (`on_message`), which would hide a camera that never offers itself.
+# Counts the nags it drops in `__dropped_nags`.
+NO_NAG = """(() => {
+  const setInterval = window.setInterval;
+  window.__dropped_nags = 0;
+  window.setInterval = (callback, ...rest) => {
+    if (!String(callback).includes('solicitation (nag)')) {
+      return setInterval(callback, ...rest);
+    }
+    window.__dropped_nags++;
+    return 0;
+  };
+})();"""
+
+
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
+    """A camera still opening its own camera, such as a phone asking for
+    permission, has no tracks to ask for an offer, so it offers to a new
+    viewer itself (`convey_offer` from `on_solicitation`). The viewer
+    answers that offer, and once the camera opens, the camera offers its
+    track on the same connection and the replay page connects. The replay
+    page sends no nag, so no offer comes from `on_message`: the test
+    checks that its one nag was dropped."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.add_init_script(KEEP_CONNECTIONS)
+    camera.add_init_script(HOLD_THE_CAMERA)
+    camera.goto("/replay/camera/?debug")
+    page.add_init_script(NO_NAG)
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+
+    # The viewer's answer to the offer with no track is the camera's remote
+    # description.
+    camera.wait_for_function(
+        "() => { const c = window.__connections[0];"
+        " return c && c.signalingState == 'stable' && c.currentRemoteDescription"
+        " && c.getSenders().length == 0; }"
+    )
+    expect(page.locator("#waiting-for-remote")).to_be_visible()
+    camera.evaluate("window.__open_the_camera()")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+    expect(stream_info(page)).to_have_text(re.compile(r"^[1-9]\d*x[1-9]\d*$"))
+    camera.wait_for_function(
+        "() => window.__connections.length == 1"
+        " && window.__connections[0].connectionState == 'connected'"
+    )
+    # one read: the viewer set its nag up before it solicited, so the count is final
+    assert page.evaluate("window.__dropped_nags") == 1
+    close_tab(page, camera)
+
+
 @pytest.mark.chromium_only(reason=REMOTE_STREAM)
 @pytest.mark.parametrize(
     "stored",
