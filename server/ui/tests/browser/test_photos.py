@@ -32,6 +32,34 @@ FAILED_UPLOAD = r"Failed to load resource: the server responded with a status of
 # long it waits for the uploads, the retry's included, to finish (#565).
 RETRY_HOLD_S = 6
 UPLOAD_WAIT_MS = 20_000
+# The bound photos.js puts on each upload request (#619), and the bound the
+# stalled-upload test cuts it to.
+UPLOAD_TIMEOUT_MS = 60_000
+STALL_MS = 2_000
+# Before the page's scripts run, for each upload request the page sends
+# (`sent`): record the timeout the page set on it (`timeouts`), cut that
+# timeout to STALL_MS, and record how long after send() it ended (`ended`,
+# ms). htmx's own requests pass through untouched.
+UPLOAD_HOOKS = """(() => {
+  const hooks = window.uploadTest = {sent: [], timeouts: [], ended: []};
+  const proto = XMLHttpRequest.prototype;
+  const open = proto.open;
+  proto.open = function (method, url, ...rest) {
+    this.uploadTestUrl = String(url);
+    return open.call(this, method, url, ...rest);
+  };
+  const send = proto.send;
+  proto.send = function (...args) {
+    if (/\\/photos\\/head\\/upload\\/$/.test(this.uploadTestUrl)) {
+      const at = performance.now();
+      hooks.sent.push(this);
+      hooks.timeouts.push(this.timeout);
+      this.timeout = STALL_MS;
+      this.addEventListener('loadend', () => hooks.ended.push(performance.now() - at));
+    }
+    return send.apply(this, args);
+  };
+})()"""
 
 
 @pytest.fixture
@@ -285,6 +313,75 @@ def test_bulk_upload_retries_a_failed_file(
     assert out["most"] == 1, "the uploads overlapped"
     with Image.open(folders / "racers" / files[0].name) as uploaded:
         assert max(uploaded.size) <= 1600
+
+
+@pytest.mark.sizes("phone", reason="a stalled upload is a phone on a slow connection")
+@pytest.mark.parametrize(
+    ("ending", "status", "after_ms"),
+    [
+        ("null", "The server took too long to answer.", STALL_MS),
+        ("uploadTest.sent[0].abort()", "The upload was cut off.", 0),
+    ],
+    ids=["held", "aborted"],
+)
+def test_bulk_upload_fails_a_request_that_never_ends(
+    login, event, folders, tmp_path, page_errors, ending, status, after_ms
+):
+    """Acceptance (#619): the server never answers the first file's request
+    ("held"), or the test's `ending` aborts it, so it ends with an `abort`
+    and no `load` or `error` ("aborted"). The file fails with its Retry and
+    `status` no sooner than `after_ms` after its send(), the next file
+    uploads, and Retry succeeds. Chromium reports the ended request as
+    failed, which the test allows for the upload URL alone.
+
+    The page bounds each upload request at UPLOAD_TIMEOUT_MS, which
+    UPLOAD_HOOKS records and cuts to STALL_MS. The held request ends no sooner than
+    STALL_MS after its send(); the wait for the failure allows UPLOAD_WAIT_MS,
+    so its slack is UPLOAD_WAIT_MS minus STALL_MS."""
+    page_errors.allow(r"^request failed: \S+/photos/head/upload/ net::ERR_ABORTED$")
+    files = [jpeg(tmp_path / f"stall-{n}.jpg", (40 * n, 90, 160)) for n in range(2)]
+    stalled = files[0].name
+    page = login("RaceCrew")
+    page.add_init_script(UPLOAD_HOOKS.replace("STALL_MS", str(STALL_MS)))
+    open_photos(page)
+    seen = []
+
+    def handle(route):
+        body = route.request.post_data_buffer
+        name = re.search(rb'filename="([^"]+)"', body).group(1).decode()
+        seen.append(name)
+        if name == stalled and seen.count(name) == 1:
+            return  # Never answered.
+        route.continue_()
+
+    page.route("**/photos/head/upload/", handle)
+    page.locator("[data-upload-input]").set_input_files([str(f) for f in files])
+    # Playwright runs `handle` only while the test waits on the page.
+    deadline = time.monotonic() + 10
+    while not seen and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert seen == [stalled]
+    page.evaluate(ending)
+    failed = page.locator('[data-upload-item][data-state="failed"]')
+    expect(failed).to_contain_text(stalled, timeout=UPLOAD_WAIT_MS)
+    expect(failed).to_contain_text(status)
+    # one read: its loadend ran in the task that marked the file failed
+    assert page.evaluate("uploadTest.ended[0]") >= after_ms
+    expect(page.locator('[data-upload-item][data-state="done"]')).to_contain_text(
+        files[1].name
+    )
+    expect(page.locator("[data-upload-summary]")).to_have_text(
+        "1 of 2 uploaded, 1 failed."
+    )
+
+    failed.get_by_role("button", name=f"Retry {stalled}").click()
+    expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(2)
+    assert seen.count(stalled) == 2
+    assert seen.count(files[1].name) == 1
+    # one read: each upload set its timeout before its send(), all done now
+    assert page.evaluate("uploadTest.timeouts") == [UPLOAD_TIMEOUT_MS] * 3
+    stored = sorted(p.name for p in (folders / "racers").glob("*.jpg"))
+    assert stored == sorted(f.name for f in files)
 
 
 @pytest.mark.sizes("phone", reason="this acceptance check is at 390x844")
