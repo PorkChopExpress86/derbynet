@@ -1,8 +1,6 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-ui/static/ui/camera-signaling.js	170	0	0	0	0		2		0		
-roster/services/preferences.py	564	327	50	12	0		0	dump (59)	0		
 awards/editing.py	573	330	15	0	0		0	import_award (42)	0		
 transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
 legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
@@ -23,6 +21,7 @@ racing/services/standings.py	296	84	0	0	0		1		0
 roster/services/structure.py	188	58	0	0	0		1		0		
 ui/templates/ui/awards/list.html	31	0	0	0	0		1		0		
 ui/templates/ui/groups/editor.html	161	0	0	0	0		1		0		
+roster/services/preferences.py	573	333	50	12	0		0		0		
 legacy_api/history_formatter.py	621	360	49	39	0		0		0		
 media/photos.py	1304	699	42	1	0		0		0		
 transfer/legacy/tables.py	774	326	27	0	0		0		0		
@@ -309,6 +308,7 @@ ui/static/timer/js/modal.js	143	0	0	0	0		0		0
 ui/static/ui/app.css	2	0	0	0	0		0		0		
 ui/static/ui/app.js	274	0	0	0	0		0		0		
 ui/static/ui/awards.js	64	0	0	0	0		0		0		
+ui/static/ui/camera-signaling.js	164	0	0	0	0		0		0		
 ui/static/ui/camera.css	12	0	0	0	0		0		0		
 ui/static/ui/camera.js	71	0	0	0	0		0		0		
 ui/static/ui/checkin.js	65	0	0	0	0		0		0		

@@ -51,7 +51,7 @@ The list ranks by dead names, then duplicate blocks, long functions and one-call
 - An unreached line inside a function that has callers is untested, not dead: removing it changes what the function does on the input that reaches it. The coverage found 668 unreached statements in 21,500 at `51c19f40`, and each one #555 read was a guard or a branch of that kind, such as `heats_percent`'s zero-heats `return 0`.
 - A local that only renames a value used once, and a one-caller wrapper, go inline.
 
-## The top of the ranking at 5909533a
+## The top of the ranking at b6a9ef12
 
 The whole list is `deslop-ranking.tsv`. Its top rows:
 
@@ -59,24 +59,24 @@ The whole list is `deslop-ranking.tsv`. Its top rows:
 |---|---|---|---|---|---|---|---|---|
 | 1 | `racing/models.py` | 400 | 0 | 2 | 0 | 0 | 0 of 173 | 47 |
 | 2 | `ui/static/timer/js/mobile.js` | 188 | 0 | 2 | 0 | 0 | 0 of 0 | 0 |
-| 3 | `ui/static/ui/camera-signaling.js` | 170 | 0 | 2 | 0 | 0 | 0 of 0 | 0 |
-| 4 | `roster/services/preferences.py` | 564 | 0 | 0 | dump (59) | 0 | 50 of 327 | 12 |
-| 5 | `awards/editing.py` | 573 | 0 | 0 | import_award (42) | 0 | 15 of 330 | 0 |
-| 6 | `transfer/legacy/raceinfo.py` | 246 | 0 | 0 | apply_raceinfo (44) | 0 | 15 of 123 | 0 |
-| 7 | `legacy_api/handlers/groups.py` | 357 | 0 | 1 | 0 | 0 | 11 of 235 | 13 |
-| 8 | `legacy_api/handlers/race_control.py` | 465 | 0 | 1 | 0 | 0 | 11 of 203 | 10 |
-| 9 | `racing/services/playlist.py` | 947 | 0 | 1 | 0 | 0 | 8 of 452 | 2 |
-| 10 | `transfer/importer.py` | 334 | 0 | 0 | import_derbynet (54) | 0 | 7 of 173 | 0 |
-| 11 | `racing/services/workbook.py` | 321 | 0 | 0 | standings_rows (42) | 0 | 6 of 185 | 0 |
-| 12 | `awards/presentation.py` | 273 | 0 | 1 | 0 | 0 | 5 of 114 | 4 |
-| 13 | `racing/services/schedule.py` | 234 | 0 | 1 | 0 | 0 | 5 of 95 | 0 |
-| 14 | `core/models.py` | 286 | 0 | 1 | 0 | 0 | 4 of 135 | 22 |
-| 15 | `racing/services/heats.py` | 518 | 0 | 0 | 0 | set_racing (1 caller, 12 in tests) | 4 of 255 | 13 |
-| 16 | `ui/dashboard/presenter.py` | 474 | 0 | 0 | present (54) | 0 | 4 of 232 | 9 |
-| 17 | `awards/models.py` | 146 | 0 | 1 | 0 | 0 | 2 of 35 | 4 |
-| 18 | `ui/playlist/state.py` | 317 | 0 | 1 | 0 | 0 | 2 of 128 | 8 |
-| 19 | `racing/services/reschedule.py` | 567 | 0 | 1 | 0 | 0 | 1 of 197 | 0 |
-| 20 | `racing/services/rounds.py` | 453 | 0 | 1 | 0 | 0 | 0 of 183 | 0 |
+| 3 | `awards/editing.py` | 573 | 0 | 0 | import_award (42) | 0 | 15 of 330 | 0 |
+| 4 | `transfer/legacy/raceinfo.py` | 246 | 0 | 0 | apply_raceinfo (44) | 0 | 15 of 123 | 0 |
+| 5 | `legacy_api/handlers/groups.py` | 357 | 0 | 1 | 0 | 0 | 11 of 235 | 13 |
+| 6 | `legacy_api/handlers/race_control.py` | 465 | 0 | 1 | 0 | 0 | 11 of 203 | 10 |
+| 7 | `racing/services/playlist.py` | 947 | 0 | 1 | 0 | 0 | 8 of 452 | 2 |
+| 8 | `transfer/importer.py` | 334 | 0 | 0 | import_derbynet (54) | 0 | 7 of 173 | 0 |
+| 9 | `racing/services/workbook.py` | 321 | 0 | 0 | standings_rows (42) | 0 | 6 of 185 | 0 |
+| 10 | `awards/presentation.py` | 273 | 0 | 1 | 0 | 0 | 5 of 114 | 4 |
+| 11 | `racing/services/schedule.py` | 234 | 0 | 1 | 0 | 0 | 5 of 95 | 0 |
+| 12 | `core/models.py` | 286 | 0 | 1 | 0 | 0 | 4 of 135 | 22 |
+| 13 | `racing/services/heats.py` | 518 | 0 | 0 | 0 | set_racing (1 caller, 12 in tests) | 4 of 255 | 13 |
+| 14 | `ui/dashboard/presenter.py` | 474 | 0 | 0 | present (54) | 0 | 4 of 232 | 9 |
+| 15 | `awards/models.py` | 146 | 0 | 1 | 0 | 0 | 2 of 35 | 4 |
+| 16 | `ui/playlist/state.py` | 317 | 0 | 1 | 0 | 0 | 2 of 128 | 8 |
+| 17 | `racing/services/reschedule.py` | 567 | 0 | 1 | 0 | 0 | 1 of 197 | 0 |
+| 18 | `racing/services/rounds.py` | 453 | 0 | 1 | 0 | 0 | 0 of 183 | 0 |
+| 19 | `racing/services/standings.py` | 296 | 0 | 1 | 0 | 0 | 0 of 84 | 0 |
+| 20 | `roster/services/structure.py` | 188 | 0 | 1 | 0 | 0 | 0 of 58 | 0 |
 
 At `51c19f40`, before #555, `ui/dashboard/presenter.py` ranked first with two dead names (`scheduled_percent` and `_who`, as `deslop_rank.py` gives them on that checkout with its coverage, vulture and pylint outputs), `present()` at 55 statements, 8 unreached statements and no duplicate block. #555 took it over `racing/services/purge.py` and `ui/history/state.py`, which are smaller, because it had the most dead names, and deleting them and one alias was the whole change: a pilot that only deletes tries the procedure on a diff no test can see. `present()`, now 54 statements, stays whole: it builds one template context from one payload, and splitting it would add helpers and mutants for no reader's gain. Presenter stays on #556's list for that function only.
 
