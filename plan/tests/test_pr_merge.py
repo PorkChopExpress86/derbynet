@@ -29,7 +29,7 @@ SOURCE_CHECKS = Path(__file__).resolve().parents[2] / 'server' / 'tools' / 'sour
 # killed leaves no stub looping (#333 review).
 STUB = '''#!/bin/bash
 name=$(basename "$0")
-if [ "$name" = python3 ] && [ "$*" != "-I -m unittest discover -s ../plan/tests" ]; then
+if [ "$name" = python3 ] && [[ "$*" != "-I -m unittest discover -s ../plan/tests -p "* ]]; then
   exec {python} "$@"
 fi
 {{ echo "$name $PWD $(git log -1 --format=%P)"
@@ -161,7 +161,8 @@ class PrMerge(unittest.TestCase):
         self.work = self.tmp / 'work'
         self.git('init', '-q', '--bare', '-b', 'master', str(self.tmp / 'origin.git'), cwd=self.tmp)
         self.git('clone', '-q', str(self.tmp / 'origin.git'), str(self.work), cwd=self.tmp)
-        self.commit('base', 'plan/README.md', 'server/ui/kiosk.css', 'server/conftest.py')
+        self.commit('base', 'plan/README.md', 'plan/tests/test_base.py', 'server/ui/kiosk.css',
+                    'server/conftest.py')
         script = self.work / 'server' / 'tools' / 'source-checks.sh'
         script.parent.mkdir(parents=True)
         shutil.copy(SOURCE_CHECKS, script)
@@ -778,11 +779,11 @@ class PrMerge(unittest.TestCase):
         self.assertIn('not merging #7; server/tools/source-checks.sh failed (exit 1) on the PR '
                       'merged with origin/master', done.stderr)
         self.assertIn(f'whole output in {log}:\n'
+                      'FAILED tests/test_x.py::test_y - assert 1 == 2\n'
+                      '1 failed, 3 passed in 0.12s\n'
                       'FAIL: test_z (test_q.T.test_z)\n'
                       'Ran 4 tests in 0.010s\n'
-                      'FAILED (failures=1)\n'
-                      'FAILED tests/test_x.py::test_y - assert 1 == 2\n'
-                      '1 failed, 3 passed in 0.12s\n', done.stderr)
+                      'FAILED (failures=1)\n', done.stderr)
         self.assertNotIn('short test summary', done.stderr)
         self.assertIn('short test summary', log.read_text())
         self.assert_no_worktree()
@@ -870,28 +871,28 @@ class PrMerge(unittest.TestCase):
         head = self.pr('plan/tests/test_lint_issues.py')
         self.master('plan/bin/pr-wait')
         self.merge(head)
-        self.assertEqual(self.ran().count('\nuv '), 1, self.ran())
+        self.assertEqual(self.ran_count(), 1, self.ran())
         for argv in ((), ('--dry-run',), ('--base-checked',)):
             with self.subTest(argv=argv):
                 done = self.merge(head, *argv)
                 self.assertIn('not running them again', done.stderr)
                 self.assertNotIn('16 min', done.stderr)
-                self.assertEqual(self.ran().count('\nuv '), 1, self.ran())
+                self.assertEqual(self.ran_count(), 1, self.ran())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('pr merge 7', self.merged())
 
     def test_a_new_head_or_a_moved_master_runs_them_again(self):
         head = self.check_pair()
         self.merge(head)
-        self.assertEqual(self.ran().count('\nuv '), 1)
+        self.assertEqual(self.ran_count(), 1)
         head = self.pr('server/docs/adr/check-paths.sh', 'server/ui/kiosk.css')
         done = self.merge(head)
         self.assertNotIn('not running them again', done.stderr)
-        self.assertEqual(self.ran().count('\nuv '), 2)
+        self.assertEqual(self.ran_count(), 2)
         self.master('docs/install-docker.md')
         done = self.merge(head)
         self.assertNotIn('not running them again', done.stderr)
-        self.assertEqual(self.ran().count('\nuv '), 3)
+        self.assertEqual(self.ran_count(), 3)
         self.assertEqual(len(self.passed().splitlines()), 3)
 
     def test_a_failed_run_is_run_again(self):
@@ -901,7 +902,7 @@ class PrMerge(unittest.TestCase):
         del self.env['STUB_UV']
         done = self.merge(head)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.ran().count('\nuv '), 2)
+        self.assertEqual(self.ran_count(), 2)
 
     def test_dry_run_checks_and_merges_nothing(self):
         head = self.check_pair()

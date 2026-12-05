@@ -68,7 +68,7 @@ done
 quick=()
 if [ "${1:-}" = --quick ]; then
   shift
-  quick=(-n auto --deselect tests/test_pytest_under_load.py)
+  quick=(--deselect tests/test_pytest_under_load.py)
   # Several checks read the tracked files alone (`git ls-files`, as in
   # tests/test_pipefail_pipes.py), and a push checks the commit: #414's
   # --quick passed with a new script untracked, and the hook's run refused
@@ -91,13 +91,37 @@ if [ "${1:-}" = --quick ]; then
 fi
 
 cd "$(dirname "$0")/.."
+# One file of plan/tests, in a unittest run of its own: its count on one
+# line, or all it printed when it fails.
+plan_test() {
+  local out
+  if out="$(python3 -I -m unittest discover -s ../plan/tests -p "$1" 2>&1 </dev/null)"; then
+    echo "plan/tests/$1: $(grep '^Ran ' <<<"$out")"
+  else
+    printf '%s\n' "plan/tests/$1 failed:" "$out"
+    return 1
+  fi
+}
+export -f plan_test
+
+# plan/tests, a file to a core, as `unittest discover` finds them: a name
+# once, since it runs every file of that name.
+plan_tests() {
+  find ../plan/tests -name 'test*.py' -printf '%f\n' | sort -u |
+    xargs -d '\n' -n 1 -P "$(nproc)" bash -c 'plan_test "$0"' || return 1
+}
+
 # plan/bin reads the parity gate and the workflows; #222 broke a plan test.
-# Both halves run whatever the first one says, and the script exits with the
-# last failure's status: #312 stopped at a failing plan test and needed a
-# second scratch merge to learn the pytest half passed (#312 retro).
+# Both halves run whatever the other says, plan/tests beside the pytest half
+# (#609), and the script exits with the pytest half's failure, or else
+# plan/tests': #312 stopped at a failing plan test and needed a second
+# scratch merge to learn the pytest half passed (#312 retro).
 status=0
+plan_pid=
 if [ "${#quick[@]}" -eq 0 ]; then
-  python3 -I -m unittest discover -s ../plan/tests </dev/null || status=$?
+  # What they print waits in the pipe, so it follows the pytest half's.
+  exec 3< <(plan_tests 2>&1)
+  plan_pid=$!
 else
   # A copy of this script with no such test (the hook's tests') runs none.
   for source_test in test_doc_commands.py test_stub_loops.py; do
@@ -107,7 +131,7 @@ else
     fi
   done
 fi
-env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider "${quick[@]}" \
+env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${quick[@]}" \
   tests/test_php_claims.py \
   tests/test_php_cite_lines.py \
   tests/test_clamp_claims.py \
@@ -167,4 +191,8 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider "${quick[@]}" 
   racing/engine/tests/test_heat_state.py \
   legacy_api/tests/test_testing_scripts.py \
   "$@" || status=$?
+if [ -n "$plan_pid" ]; then
+  cat <&3 >&2
+  wait "$plan_pid" || [ "$status" -ne 0 ] || status=1
+fi
 exit "$status"
