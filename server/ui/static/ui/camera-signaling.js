@@ -40,17 +40,17 @@ function ViewClient(recipient, poller) {
     }
   };
 
+  function send_offer() {
+    camera_sent(recipient, 'offer');
+    poller.send_message({recipient: recipient,
+                         type: 'offer',
+                         from: 'camera-replay',
+                         sdp: pc.localDescription.toJSON()});
+  }
+
   pc.onnegotiationneeded = function () {
     logstream('onnegotiation');
-    pc.setLocalDescription()
-      .then(function () {
-        camera_sent(recipient, 'offer');
-        poller.send_message({recipient: recipient,
-                             type: 'offer',
-                             from: 'camera-replay',
-                             sdp: pc.localDescription.toJSON()});
-      })
-      .catch(failed);
+    pc.setLocalDescription().then(send_offer).catch(failed);
   };
 
   this.connection = pc;
@@ -114,13 +114,7 @@ function ViewClient(recipient, poller) {
   this.convey_offer = function () {
     pc.createOffer()
       .then(function (offer) { return pc.setLocalDescription(offer); })
-      .then(function () {
-        camera_sent(recipient, 'offer');
-        poller.send_message({recipient: recipient,
-                             type: 'offer',
-                             from: 'camera-replay',
-                             sdp: pc.localDescription.toJSON()});
-      })
+      .then(send_offer)
       .catch(failed);
   };
 }
