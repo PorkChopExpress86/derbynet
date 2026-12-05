@@ -634,7 +634,6 @@ def test_a_run_past_its_bound_is_stopped(project):
     the bound and had printed nothing (#630); the conftest's sleep starts it
     that late in every run."""
     (project / "conftest.py").write_text("import time\n\ntime.sleep(3)\n")
-    begun = time.monotonic()
     tool = wrapped(
         project,
         "subprocess.Popen = AfterStart",
@@ -642,8 +641,12 @@ def test_a_run_past_its_bound_is_stopped(project):
         "test_mod.py::test_waits",
         tool=("--timeout", "2"),
     )
-    stdout, _ = tool.communicate()
-    assert time.monotonic() - begun < 40, "test_waits sleeps a minute"
+    try:
+        stdout, _ = tool.communicate(timeout=40)
+    except subprocess.TimeoutExpired:
+        tool.kill()
+        tool.communicate()
+        raise AssertionError("test_waits sleeps a minute") from None
     assert tool.returncode == 2
     assert stdout.splitlines()[-1].startswith("ERROR")
     assert "timed out" in stdout.splitlines()[-1]
@@ -1303,7 +1306,8 @@ def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
 
 # A stand-in run of the tool with one of its steps slowed or followed by an
 # edit, for the #358 review's cases: a second signal while the file is put
-# back or the lock is taken, and an edit by someone else during the run.
+# back or the lock is taken, and an edit by someone else during the run; and
+# for #630's, a run's bound counted from test_waits' start (AfterStart).
 WRAPPER = """\
 import os, pathlib, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, {tools!r})
