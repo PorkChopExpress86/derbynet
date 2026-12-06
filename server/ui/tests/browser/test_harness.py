@@ -1677,6 +1677,87 @@ RELOADS_EVERY_TIME = f"""() => {{
 }}"""
 
 
+# A scroll width read that reloads the page the first time.
+RELOADS_ONCE_AS_IT_READS = """(() => {
+  if (sessionStorage.getItem('reloaded')) return document.documentElement.scrollWidth;
+  sessionStorage.setItem('reloaded', 'yes');
+  location.reload();
+  return new Promise(() => {});
+})()"""
+
+
+def test_the_teardown_reads_again_after_a_commit_ends_its_read(
+    page, event, monkeypatch
+):
+    """A document that commits during the teardown's scroll width read ends
+    the read with `CONTEXT_GONE`: the error page of the navigation the
+    settle's block failed did, under load, once the test had ended (#651).
+    Here the first read always reloads. The read now goes again from the
+    document that committed."""
+    page.goto("/login/")
+    commits = []
+    page.on("framenavigated", lambda frame: commits.append(frame))
+    with monkeypatch.context() as patch:
+        patch.setattr(conftest, "SCROLL_WIDTH", RELOADS_ONCE_AS_IT_READS)
+        conftest._teardown_scroll(page)
+    assert commits == [page.main_frame]
+
+
+def test_the_teardown_fails_a_page_wider_than_its_viewport(page, event):
+    """The teardown's read fails a page that scrolls sideways (#44 retro)."""
+    page.goto("/login/")
+    page.evaluate(
+        """() => {
+          const wide = document.createElement('div');
+          wide.id = 'wide';
+          wide.style.width = '5000px';
+          wide.style.height = '1px';
+          document.body.append(wide);
+        }"""
+    )
+    with pytest.raises(AssertionError, match="px wide in"):
+        conftest._teardown_scroll(page)
+    page.evaluate("() => document.getElementById('wide').remove()")
+
+
+def test_the_teardown_reads_no_page_a_commit_takes_off_http(page, event, monkeypatch):
+    """A commit during the read to a document that is no http page, as the
+    block's failed navigation commits Chromium's error page, ends the
+    teardown's read: the teardown reads an http page only."""
+    page.goto("/login/")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            conftest,
+            "SCROLL_WIDTH",
+            # `new URL` throws on about:blank, so a second read fails.
+            """(() => {
+              new URL('.', location.href);
+              location.href = 'about:blank';
+              return new Promise(() => {});
+            })()""",
+        )
+        conftest._teardown_scroll(page)
+    assert page.url == "about:blank"
+
+
+def test_the_teardown_raises_any_other_error_of_its_read(page, event, monkeypatch):
+    """Only a commit's error reads the scroll width again: any other ends
+    the first read."""
+    page.goto("/login/")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            conftest,
+            "SCROLL_WIDTH",
+            """(() => {
+              window.reads = (window.reads || 0) + 1;
+              throw new Error('no commit');
+            })()""",
+        )
+        with pytest.raises(Error, match="no commit"):
+            conftest._teardown_scroll(page)
+    assert page.evaluate("() => window.reads") == 1
+
+
 def test_the_webkit_barrier_goes_again_after_a_commit_ends_its_send(
     page, event, monkeypatch
 ):

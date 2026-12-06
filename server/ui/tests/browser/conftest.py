@@ -1226,7 +1226,7 @@ def page(browser, live_server, size, page_errors):
     yield page
     try:
         if page.url.startswith("http") and not getattr(page, "timed_out", False):
-            no_sideways_scroll(page)
+            _teardown_scroll(page)
     finally:
         # Before the close, whose own cancels are no page's.
         in_flight.report_held()
@@ -1285,10 +1285,42 @@ def shoot(page, name: str, full_page: bool = True) -> Path:
     return path
 
 
+# What `no_sideways_scroll` reads.
+SCROLL_WIDTH = "document.documentElement.scrollWidth"
+
+
 def no_sideways_scroll(page):
-    width = page.evaluate("document.documentElement.scrollWidth")
+    width = page.evaluate(SCROLL_WIDTH)
     viewport = page.viewport_size["width"]
     assert width <= viewport, f"{page.url} is {width} px wide in {viewport} px"
+
+
+def _teardown_scroll(page):
+    """The page's teardown `no_sideways_scroll`
+    (`test_the_teardown_fails_a_page_wider_than_its_viewport`). A document
+    that commits during its read ends the read with `CONTEXT_GONE`: under
+    load, the error page of the navigation the settle's block failed
+    committed after the test had ended
+    (`test_the_settle_blocks_what_the_stops_leave`, navigation, #651). The
+    read then goes again from the document that committed
+    (`test_the_teardown_reads_again_after_a_commit_ends_its_read`), unless
+    that document is no http page, as Chromium's error page, 980 px wide on
+    a phone, is not (`test_the_teardown_reads_no_page_a_commit_takes_off_http`).
+    The document itself says where it is: `page.url` can still name the
+    old one when the read ends. Any other error is raised
+    (`test_the_teardown_raises_any_other_error_of_its_read`)."""
+    while True:
+        try:
+            if page.evaluate(ON_HTTP):
+                no_sideways_scroll(page)
+            return
+        except PlaywrightError as error:
+            if CONTEXT_GONE not in error.message:
+                raise
+
+
+# Whether the page's document is an http page.
+ON_HTTP = "() => location.protocol.startsWith('http')"
 
 
 def axe_violations(page) -> list[dict]:
