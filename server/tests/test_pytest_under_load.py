@@ -1025,18 +1025,18 @@ def test_a_waiting_run_names_the_holder_beside_its_first_place(tmp_path):
         finish(tmp_path, *runs)
 
 
-# The lines of hold-load-lock.sh after which hand_off_paused() holds the
-# hand-off: it has taken the lock and written nothing, or it has written its
-# lines and not yet left the line.
-TOOK = re.escape('  echo "Got the load lock after $(( $(date +%s) - since )) s"')
-WROTE = re.escape("# Out of the line, now that it holds the lock.")
-
-
-def hand_off_paused(tmp_path, after, env):
+def hand_off_paused(tmp_path, at, env):
     """A hand-off that takes the test's lock and pauses as `pause_at
-    handoff` after the line `after` matches, run from a copy of its own, so
-    a copy for a load run beside it pauses that run alone: (the run, the
-    lock)."""
+    handoff` at `at`: `took`, once it holds the lock and has written
+    nothing, or `wrote`, once it has written its lines and before it leaves
+    the line. It runs from a copy of its own, so a copy for a load run
+    beside it pauses that run alone: (the run, the lock)."""
+    after = {
+        "took": re.escape(
+            '  echo "Got the load lock after $(( $(date +%s) - since )) s"'
+        ),
+        "wrote": re.escape("# Out of the line, now that it holds the lock."),
+    }[at]
     lock, held = held_lock(tmp_path)
     (tmp_path / "handoff-copy").mkdir()
     copy = paused_copy(tmp_path / "handoff-copy", HOLD_LOCK, after, "handoff")
@@ -1057,7 +1057,7 @@ def test_a_waiting_run_names_a_hand_off_that_took_the_lock_and_wrote_nothing(
     ahead, at place 2; once the hand-off has written and left, it reads
     place 1, and prints the holder's lines only before its first place."""
     env = logged_kill(tmp_path)
-    handoff, lock = hand_off_paused(tmp_path, TOOK, env)
+    handoff, lock = hand_off_paused(tmp_path, "took", env)
     runs = [handoff]
     try:
         runs.append(start(tmp_path, "load", lock, env, go=True))
@@ -1078,7 +1078,7 @@ def test_a_waiting_run_names_a_hand_off_that_wrote_and_is_still_in_line(tmp_path
     it has written its lines and not yet left the line names it as the
     holder and among the runs ahead, at place 2."""
     env = logged_kill(tmp_path)
-    handoff, lock = hand_off_paused(tmp_path, WROTE, env)
+    handoff, lock = hand_off_paused(tmp_path, "wrote", env)
     runs = [handoff]
     try:
         runs.append(start(tmp_path, "load", lock, env, go=True))
@@ -1102,7 +1102,7 @@ def test_a_waiting_run_names_a_hand_off_that_writes_and_leaves_during_its_read(
     record the hand-off replaced, then place 1, when its holder read came
     before the hand-off's write and its read of the entry after its leave."""
     env = logged_kill(tmp_path)
-    handoff, lock = hand_off_paused(tmp_path, TOOK, env)
+    handoff, lock = hand_off_paused(tmp_path, "took", env)
     copy = paused_copy(tmp_path, SCRIPT, r"    ahead=\(\)", "read")
     runs = [handoff]
     try:
