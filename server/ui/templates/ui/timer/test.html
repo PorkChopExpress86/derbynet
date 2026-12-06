@@ -2,7 +2,7 @@
 {% load static ui %}
 {% block head %}<script src="{% static 'ui/timer.js' %}"></script>{% endblock %}
 {% block main %}
-<div x-data="timerStatus({{ server_now }}, {{ status.contact|default_if_none:'null' }}, '')" class="flex flex-col gap-4" data-timer-test-page>
+<div x-data="timerStatus({{ server_now }}, {{ status.contact|default_if_none:'null' }}, '', {{ poll_seconds }})" class="flex flex-col gap-4" data-timer-test-page>
   {% include "ui/timer/status_section.html" %}
   <section aria-labelledby="tt-h" class="rounded-2xl border border-line bg-surface p-4">
     <h2 id="tt-h" class="text-lg font-semibold">Timer test</h2>

@@ -42,6 +42,189 @@ window.derbynet = {
   },
 };
 
+// D102 (#344): while a pointer is down on a control of a section that htmx
+// swaps, such as the kiosk board, the section's swap waits, whether its own
+// request's reply or a change's reply out of band brings it, so the press
+// still taps the control it went down on. A swap under the press replaced the
+// control, and the browser sent no click for a mouse press (#316's
+// swap_mid_click probe). PHP's kiosk dashboard loses such a press when a
+// kiosk's data changes under it: it rebuilds every kiosk's controls with
+// `.empty()` (kiosk-dashboard.js:99) when its hash of the kiosks changes
+// (kiosk-dashboard.js:76-92). #646 holds the timer status card's poll and the
+// photo racer sheet's list the same way (D102); PHP's pages have neither swap
+// (#646's probe). Only the newest reply held is kept, and a reply swapped in
+// unheld drops it.
+//
+// The press ends on the control's click, once its own handlers and default
+// action have run; when the pointer leaves the control while still down,
+// which Chromium also does after a pointercancel; or at the bound, from the
+// latest pointerdown, for a pointer that never comes up. A pointer moving
+// between the control and an element inside it, such as a racer choice's car
+// number, stays on the control. A second pointer down keeps the hold for the
+// newer press. A touch sends its click after its pointerup and pointerout, so
+// a pointerout after the pointerup is no cancel.
+//
+// The held reply is applied once the press has ended and no request a control
+// of the section sent is out, which htmx marks with its request class on the
+// control until just before `htmx:afterRequest`: a swap before then detached
+// that control, and htmx then looks for its reply's out-of-band section in the
+// detached control's tree and drops it (htmx 2.0.4 `swap()`,
+// `contextElement`); a request sent while the section swapped went out with
+// no CSRF header (#344 review). A control is detached only by a swap the hold
+// let through, which dropped the held reply, so a detached control's request
+// has nothing to wait for. A request that ends with no reply (status 0:
+// replaced by a newer one, or a network error) drops the held reply, and so
+// does `mayApply(section)` answering false, `derbynet.pollable` unless the
+// caller names another: an open sheet, where a swap would detach the sheet's
+// opener. A polled section's signature is then still the old one, so the next
+// poll brings the reply again.
+//
+// D125 (#369): a Space key held on a focused button of the section holds the
+// swap the same way. Chromium clicks a button on Space's keyup only when the
+// key went down on that button, by its keydown or an auto-repeat (the PR's
+// stand-in probes): a swap under the key moved the focus to the page's body
+// and the keyup there sent no click
+// (`test_a_space_press_that_spans_a_board_swap_still_taps`). PHP's dashboard
+// loses the key on Reload the same way when a rename rebuilds its controls
+// with `.empty()` (kiosk-dashboard.js:99, the PR's probe). The key's press
+// starts on its first keydown, not an auto-repeat, and ends on the button's
+// click; when the focus leaves the button, since a keyup elsewhere clicks
+// nothing; or at the same bound from that keydown, for a keyup that never
+// comes.
+//
+// `id` names the section, looked up at each event, since a sheet's body
+// brings a new racer list each time it opens; `bound()` is the bound in ms.
+function holdSwapsUnderPress(id, bound, mayApply = (section) => derbynet.pollable(section)) {
+  // contains(null) is false: a press on no control holds nothing.
+  const inSection = (el) => {
+    const section = document.getElementById(id);
+    return Boolean(section && section.contains(el));
+  };
+  let pressed = null;
+  let down = false;
+  // What holds the press: a pointer on the control, Space on it, or both.
+  let pointing = false;
+  let keyed = false;
+  let timer = null;
+  let held = null;
+  // The section the held reply was meant for.
+  let heldOn = null;
+  // Counts the presses, so a release deferred a task ends only the press it
+  // was set for (#455): a newer press in between keeps the hold.
+  let presses = 0;
+
+  function apply() {
+    if (held === null || pressed || heldOn.querySelector('.htmx-request')) return;
+    const html = held;
+    const section = heldOn;
+    held = null;
+    heldOn = null;
+    if (!mayApply(section)) return;
+    htmx.swap(section, html, { swapStyle: 'innerHTML' },
+              { eventInfo: { elt: section, target: section } });
+  }
+
+  function release() {
+    pressed = null;
+    pointing = false;
+    keyed = false;
+    clearTimeout(timer);
+    apply();
+  }
+
+  function releaseLater() {
+    const press = presses;
+    setTimeout(() => { if (presses === press) release(); });
+  }
+
+  function hold(control) {
+    presses += 1;
+    pressed = control;
+    clearTimeout(timer);
+    timer = setTimeout(release, bound());
+  }
+
+  function keep(section, html) {
+    held = html;
+    heldOn = section;
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    const control = e.target.closest('button, a[href]');
+    if (!inSection(control)) return;
+    // Space already down on this control keeps holding it with the pointer.
+    if (control !== pressed) keyed = false;
+    hold(control);
+    down = true;
+    pointing = true;
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' || e.repeat) return;
+    const control = e.target.closest('button');
+    if (!inSection(control)) return;
+    if (control !== pressed) pointing = false;
+    hold(control);
+    keyed = true;
+  }, true);
+  // A key's press is on the focused button, so any focusout leaves it. The
+  // press ends once the focus has moved, a task later: a swap inside the
+  // focusout removed the control the focus was moving to, and D127 then
+  // gave the focus back to the one the crew left (#369 review). A pointer
+  // still down on the control keeps holding it.
+  document.addEventListener('focusout', () => {
+    if (!keyed) return;
+    keyed = false;
+    if (pointing) return;
+    releaseLater();
+  }, true);
+  document.addEventListener('pointerup', () => { down = false; }, true);
+  // A pointerout while the pointer is down leaves the pressed control, unless
+  // it goes to an element inside it. Space still down on it keeps holding it
+  // (#369 review).
+  document.addEventListener('pointerout', (e) => {
+    if (!down || (pressed && pressed.contains(e.relatedTarget))) return;
+    pointing = false;
+    if (!keyed) release();
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (pressed && pressed.contains(e.target)) releaseLater();
+  });
+  document.addEventListener('htmx:afterRequest', (e) => {
+    if (e.detail.xhr.status === 0) held = null;
+    apply();
+  });
+
+  // htmx fires both on the swap's target (htmx 2.0.4 `handleAjaxResponse`,
+  // `oobSwap`), and no control's reply targets anything inside its section,
+  // so the section hears only its own swaps: a poll's or a search's reply,
+  // and a change's reply out of band (kiosks' views.changed). A poll's 204
+  // and an error come with shouldSwap false; an out-of-band swap always comes
+  // with it true.
+  document.addEventListener('htmx:beforeSwap', (e) => {
+    if (e.target.id !== id || !e.detail.shouldSwap) return;
+    if (!pressed) {
+      held = null;
+      return;
+    }
+    keep(e.target, e.detail.serverResponse);
+    e.detail.shouldSwap = false;
+  });
+  document.addEventListener('htmx:oobBeforeSwap', (e) => {
+    if (e.target.id !== id) return;
+    if (!pressed) {
+      held = null;
+      return;
+    }
+    // htmx hands over the out-of-band element itself; its children are
+    // what an innerHTML swap puts in the section.
+    const box = document.createElement('div');
+    for (const node of e.detail.fragment.childNodes) box.append(node.cloneNode(true));
+    keep(e.target, box.innerHTML);
+    e.detail.shouldSwap = false;
+  });
+}
+derbynet.holdSwapsUnderPress = holdSwapsUnderPress;
+
 // D132 (#383): Enter or Space held down as a sheet opens or closes does nothing
 // where the focus lands. Chromium clicks a button or submits a form on each
 // of Enter's auto-repeat keydowns, and clicks a button on Space's keyup once

@@ -22,6 +22,7 @@ from ui.tests.browser.conftest import (
     htmx_settled,
     shoot,
 )
+from ui.tests.browser.held_swap import HeldReplies, after, press, swaps_since
 from ui.tests.browser.test_checkin import CAR_PHOTO, open_checkin, take_photo
 from ui.tests.browser.test_checkin import card as checkin_card
 from ui.tests.race import add_racers
@@ -169,6 +170,105 @@ def test_a_phone_assigns_and_unassigns_with_no_drag(login, event, folders):
     expect(page.locator("#photos-list [data-pool-empty]")).to_be_visible()
     second.refresh_from_db()
     assert second.headshot == "red.jpg"
+
+
+# ----- a press that spans the racer list's swap (D102, #646) ------------------
+
+# The hold's bound, stretched to an hour, so a test that releases the press
+# by hand never races it under load.
+# `test_a_press_never_released_holds_the_racer_list_for_its_bound` runs
+# with the page's.
+STRETCH_THE_LIST_BOUND = "() => { photos.pressBound = 3600000; }"
+# The bound photos.js gives the hold.
+LIST_BOUND_MS = 2000
+
+
+def racer_sheet_searched(page, event, folders, stretch=True):
+    """The racer sheet of a photo, open on three racers with no photo, and
+    a search for "10" typed, whose list is held at its route
+    (`HeldReplies`). Returns the racers and the held lists."""
+    racers = add_racers(event, "Scouts", 3, 101)
+    jpeg(folders / "racers" / "blue.jpg")
+    open_photos(page)
+    pool(page).first.click()
+    choices = sheet(page).locator("[data-racer-choices]")
+    expect(choices.locator("[data-choice]")).to_have_count(3)
+    htmx_settled(page)
+    if stretch:
+        page.evaluate(STRETCH_THE_LIST_BOUND)
+    lists = HeldReplies(page, "photos-racer-list", "**/racers/list/**")
+    choices.get_by_label("Find a racer by name or car number").fill("10")
+    lists.wait_for(1)
+    return racers, lists
+
+
+def choice(page, racer):
+    return sheet(page).locator(f'#photos-racer-list [data-choice="{racer.pk}"]')
+
+
+def test_a_press_on_a_racer_choice_that_spans_the_search_swap_still_taps(
+    login, event, folders
+):
+    """D102 on the racer sheet (#646): the mouse goes down on a racer
+    choice's car number, the search's list comes, the mouse moves onto the
+    racer's name in the same choice and comes up, and the tap still assigns
+    the photo to that racer. No swap comes between the pointerdown and the
+    click. Before #646 the list replaced the choice under the press, and no
+    POST went out (#635's probe, plan/notes/tap-swap-probe.patch); a move
+    between the parts of the choice ended the hold before its click. PHP's
+    photo-thumbs.php has no racer sheet: a photo is dragged onto a racer, and
+    its find-racer box only marks matches in the list it has
+    (photo-thumbs.js:324-350), so no search reply takes the press (#646's
+    probe)."""
+    page = login("RaceCrew")
+    (_, second, _), lists = racer_sheet_searched(page, event, folders)
+    target = choice(page, second)
+    press(page, target, at=target.locator("span").first)
+    lists.answer(0)
+    name = target.locator("span").nth(1).bounding_box()  # one read: the name
+    page.mouse.move(name["x"] + name["width"] / 2, name["y"] + name["height"] / 2)
+    with htmx_post(page, "/assign/"):
+        page.mouse.up()
+    log = lists.log()
+    down = after(log, "down")
+    click = after(log, "click", down)
+    assert after(log, "reply", down) < click, log
+    assert swaps_since(log, down, click) == [], log
+    expect(sheet(page)).to_be_hidden()
+    expect(card(page, second)).to_have_attribute("data-photo-state", "assigned")
+    second.refresh_from_db()
+    assert second.headshot == "blue.jpg"
+    lists.end()
+
+
+def test_a_press_never_released_holds_the_racer_list_for_its_bound(
+    login, event, folders
+):
+    """A pointer that never comes up holds the racer list no longer than the
+    hold's bound, 2 s, from its pointerdown (#646's Risks). The swap comes
+    no sooner than the pointerdown's timeStamp plus the bound, since a timer
+    never fires early, and no later than one more bound of slack after the
+    later of that and the reply: the reply comes after the bound under load,
+    and then nothing holds it."""
+    page = login("RaceCrew")
+    (first, _, _), lists = racer_sheet_searched(page, event, folders, stretch=False)
+    press(page, choice(page, first))
+    lists.answer(0)
+    log = lists.log()
+    down = after(log, "down")
+    page.wait_for_function(
+        "n => window.swapLog.slice(n).some((r) => r.what === 'swap')", arg=down
+    )
+    log = lists.log()
+    swap = swaps_since(log, down)[0]
+    reply = log[after(log, "reply", down)]
+    assert swap["at"] >= log[down]["at"] + LIST_BOUND_MS, log
+    assert (
+        swap["at"] <= max(log[down]["at"] + LIST_BOUND_MS, reply["at"]) + LIST_BOUND_MS
+    ), log
+    page.mouse.move(1, 1)
+    page.mouse.up()
+    lists.end()
 
 
 # ----- the check-in car photo, cropped and turned here ---------------------------

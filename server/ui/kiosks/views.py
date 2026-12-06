@@ -9,7 +9,7 @@ would render is what the page holds; it waits while a sheet is open
 `RaceState` lock, and answers with the board again, out of band. While a
 pointer is down on a board control, or Space on a focused board button, the
 board's swap waits until the press ends, so a press that spans a refresh
-still taps its control (D102, D125, `holdBoardUnderPress` in `kiosks.js`).
+still taps its control (D102, D125, `holdSwapsUnderPress` in `app.js`).
 PHP's dashboard loses a mouse press or a Space key on Reload when a
 kiosk's data changes under it, since it rebuilds every kiosk's controls
 with `.empty()` (kiosk-dashboard.js:99) when its hash of the kiosks changes
