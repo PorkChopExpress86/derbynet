@@ -154,8 +154,11 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
   }
 
-  // The frames the ring holds now, and has captured since it was made.
-  this.slot_count = function () { return frames ? frames.length : 0; };
+  // The bytes the ring holds once full at its length and size, and the
+  // frames it has captured since it was made, for the camera test (#664).
+  this.full_bytes = function () {
+    return (frames ? frames.length : 0) * offscreen_canvas.width * offscreen_canvas.height * 4;
+  };
   this.frames_captured = function () { return captured; };
 
   this.start_recording = function () {

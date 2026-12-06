@@ -174,12 +174,10 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     expect(kept.locator('[data-field="delivered"]')).to_have_text(
         re.compile(rf"^{width} × {height}, (2[7-9]|3\d) fps$")
     )
-    # The ring's own slot count, not the ticket's arithmetic.
+    # The ring's own figure, not the ticket's arithmetic.
     # one read: the test is done and the kept ring stays open
     memory = page.evaluate(
-        "([w, h]) => (g_recorder.slot_count() * w * h * 4 / 1e9).toFixed(2)"
-        " + ' GB for a 10 s clip'",
-        [width, height],
+        "(g_recorder.full_bytes() / 1e9).toFixed(2) + ' GB for a 10 s clip'"
     )
     expect(kept.locator('[data-field="ring_bytes"]')).to_have_text(memory)
     expect(page.locator("#camera-test-exposure")).to_be_visible()
@@ -305,6 +303,8 @@ def remote_camera(page):
 # The camera's track size and each viewer's video sender parameters.
 CAMERA_SENDER = """() => {
           const preview = document.getElementById('preview');
+          // Null while the camera reopens.
+          if (!preview.srcObject) return null;
           const s = preview.srcObject.getVideoTracks()[0].getSettings();
           const senders = [];
           g_client_manager.each_client((vc) => {

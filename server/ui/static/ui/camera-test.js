@@ -251,7 +251,7 @@ function measure_camera(stream, connection, ms, options) {
             frame_rate_measured: counts_frames,
             settle_ms: start.settle_ms,
             ring_rate: ring_frames / (ms / 1000),
-            ring_bytes: ring.slot_count() * width * height * 4,
+            ring_bytes: ring.full_bytes(),
             clip_ms: options.clip_ms,
             exposure_control: 'exposureTime' in capabilities,
             link: stats_end ? link_figures(stats_start, stats_end, ms / 1000) : null,
