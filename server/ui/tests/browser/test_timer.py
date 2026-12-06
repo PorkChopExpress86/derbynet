@@ -580,6 +580,25 @@ def test_a_press_moved_off_start_race_applies_only_the_newest_held_card(login, e
     polls.end()
 
 
+def test_a_press_outside_the_status_card_holds_nothing(login, event):
+    """The mouse down on Timer settings, outside the status card, holds no
+    swap of the card: the poll that brings 6 lanes swaps it in while the
+    mouse is still down (#646: only a press on a control inside the card
+    holds it)."""
+    page = login("RaceCoordinator")
+    _, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, page.get_by_role("button", name="Timer settings"))
+    polls.answer(0)
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    log = polls.log()
+    down = after(log, "down")
+    assert after(log, "reply", down) < after(log, "swap", down), log
+    page.mouse.move(1, 1)
+    page.mouse.up()
+    polls.end()
+
+
 def test_a_press_never_released_holds_the_status_card_one_poll_interval(login, event):
     """A pointer that never comes up holds the card no longer than one poll
     interval, `state.STATUS_POLL_SECONDS`, from its pointerdown (#646's
