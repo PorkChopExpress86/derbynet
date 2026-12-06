@@ -2336,6 +2336,8 @@ def test_a_hand_off_takes_the_lock_before_a_load_run_waiting_ahead_of_it(tmp_pat
         assert [run.wait(timeout=90) for run in runs] == [0, 0]
         assert order(tmp_path) == ["handoff", "load"]
         assert places(load_out) == [1, 2, 1]
+        # The holder's lines come once, before the first place only.
+        assert load_out.read_text().count("held by:") == 1
         assert behind(load_out) == [runs[1].pid]
         assert places(tmp_path / "handoff.out") == [1]
         assert entries(lock) == []
