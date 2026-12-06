@@ -971,6 +971,39 @@ def test_a_waiting_hand_off_goes_ahead_of_a_load_run_started_after_the_release(
         finish(tmp_path, handoff, *([load] if load else []))
 
 
+def test_a_waiting_run_names_the_holder_beside_its_first_place(tmp_path):
+    """A load run that joins while the hand-off ahead of it waits, and reads
+    its place once the hand-off holds the lock and has left the line, names
+    the hand-off as the holder. #652's printed the record the hand-off had
+    replaced, `pid 1, since then`, read before the hand-off took the lock,
+    then place 1, and named no one who held the lock: a load average of 87
+    held it there, and a pause holds it here."""
+    lock, held = held_lock(tmp_path)
+    handoff = hold(tmp_path, lock)
+    copy = paused_copy(tmp_path, SCRIPT, r"  since=\$\(date \+%s\)", "joined")
+    runs = [handoff]
+    try:
+        wait_until(lambda: first_in_line(tmp_path / "handoff.out"), "it first", 30)
+        env = logged_kill(tmp_path)
+        load = start(tmp_path, "load", lock, env, go=True, script=copy)
+        runs.append(load)
+        wait_until((tmp_path / "at-joined").exists, "the load run joined", 30)
+        # It joined behind the hand-off, which still waits for the lock.
+        pids = [entry.split(".")[1] for entry in entries(lock)]
+        assert pids[0] == str(handoff.pid), pids
+        assert pids[1:] == [str(load.pid)], pids
+        fcntl.flock(held, fcntl.LOCK_UN)
+        wait_until((tmp_path / "handoff" / "started").exists, "the hand-off's command")
+        (tmp_path / "go-joined").write_text("")
+        load_out = tmp_path / "load.out"
+        wait_until(lambda: first_in_line(load_out), "its place", 30)
+        said = load_out.read_text()
+        assert holder_block(load_out)[0].startswith(f"  pid {handoff.pid}, "), said
+    finally:
+        os.close(held)
+        finish(tmp_path, *runs)
+
+
 def test_finish_lets_each_hand_off_end_on_its_go(tmp_path):
     """finish() lets the hand-off that holds the lock end on its `go`, and
     the hand-off waiting in the line behind it once that starts: each exits
