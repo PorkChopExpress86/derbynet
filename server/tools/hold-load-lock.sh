@@ -108,8 +108,6 @@ trap 'line_fail "$BASH_COMMAND"' ERR
 line_join hand-off "$(printf 'pid %s, since %s\ncwd %s\nhead %s\nargs hold-load-lock.sh: %s' \
   "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$*")"
 if [ "$LINE_STATE" = queued ]; then
-  echo "Waiting for the load lock $LOCK, held by:"
-  { [ -s "$LOCK" ] && sed 's/^/  /' "$LOCK"; } || echo "  (no details yet)"
   since=$(date +%s)
   line_wait_turn
   echo "Got the load lock after $(( $(date +%s) - since )) s"

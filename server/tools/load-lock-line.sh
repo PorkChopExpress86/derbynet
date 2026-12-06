@@ -136,12 +136,18 @@ line_join() {
   LINE_STATE=queued
 }
 
-# Prints this run's place and the runs ahead of it whenever they change,
-# and returns once it holds the load lock: it tries the lock only when none
-# is ahead, under the mutex it read the line under.  A try that finds the
-# lock held fails with 1; any other failure ends the run.
+# Prints the holder's lines first, then this run's place and the runs ahead
+# of it whenever they change, and returns once it holds the load lock: it
+# tries the lock only when none is ahead, under the mutex it read the line
+# under.  A try that finds the lock held fails with 1; any other failure
+# ends the run.  The holder's lines are read under that mutex, after the
+# runs ahead: a waiter that takes the lock writes its lines before it
+# leaves the line, so a waiter that was ahead of this run is named either
+# among the runs ahead or as the holder.  #652's load run read the lines
+# before the hand-off ahead of it wrote, read its place once that hand-off
+# had left, and named no one who held the lock.
 line_wait_turn() {
-  local entry text ahead shown try_status
+  local entry text ahead shown try_status holder
   while :; do
     exec 7>>"$LINE/mutex"
     flock -x 7
@@ -153,6 +159,9 @@ line_wait_turn() {
       text=${text#kind *$'\n'}
       ahead+=("  ${text//$'\n'/; }")
     done
+    # Empty from the holder's truncation until its one write lands, and on
+    # a lock file it cannot read.
+    holder=$(sed 's/^/  /' "$LOCK" 2>/dev/null) || true
     try_status=1
     if [ ${#ahead[@]} = 0 ]; then
       try_status=0
@@ -164,6 +173,10 @@ line_wait_turn() {
     else
       shown="Place $(( ${#ahead[@]} + 1 )) in line, behind:"
       shown+=$(printf '\n%s' "${ahead[@]}")
+    fi
+    if [ -z "$LINE_SHOWN" ]; then
+      echo "Waiting for the load lock $LOCK, held by:"
+      printf '%s\n' "${holder:-  (no details yet)}"
     fi
     if [ "$shown" != "$LINE_SHOWN" ]; then
       printf '%s\n' "$shown"
