@@ -66,11 +66,9 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
   // records nothing and every replay is empty (#653). A video with no frame
-  // for stall_ms gets its stream again, the wait doubling each time, so a
-  // remote stream slow to send its first frame is not cut off over and over
-  // (test_replay.py::test_a_ring_video_with_no_frames_gets_its_stream_again,
-  // test_a_ring_video_with_frames_keeps_its_stream).
-  var stall_ms = 2000;
+  // for STALL_MS gets its stream again
+  // (test_replay.py::test_a_ring_video_with_no_frames_gets_its_stream_again).
+  var STALL_MS = 2000;
   // When the video last had a frame, or got its stream.
   var framed_at = performance.now();
 
@@ -118,10 +116,9 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     if (last_recorded_frame_index < 0 || ts - frame_times[last_recorded_frame_index] >= interval_ms) {
       if (offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA) {
         framed_at = ts;
-      } else if (ts - framed_at >= stall_ms) {
-        logstream('No camera frame for ' + stall_ms + ' ms, so the ring starts its video again');
+      } else if (ts - framed_at >= STALL_MS) {
+        logstream('No camera frame for ' + STALL_MS + ' ms, so the ring starts its video again');
         framed_at = ts;
-        stall_ms *= 2;
         offscreen_video.srcObject = null;
         offscreen_video.srcObject = stream;
         offscreen_video.play().catch(function () {});
