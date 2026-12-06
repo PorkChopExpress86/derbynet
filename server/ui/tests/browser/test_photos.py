@@ -231,6 +231,7 @@ def test_a_press_on_a_racer_choice_that_spans_the_search_swap_still_taps(
         page.mouse.up()
     log = lists.log()
     down = after(log, "down")
+    assert log[down]["text"] == "102", log
     click = after(log, "click", down)
     assert after(log, "reply", down) < click, log
     assert swaps_since(log, down, click) == [], log

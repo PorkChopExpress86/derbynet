@@ -536,14 +536,16 @@ def test_a_press_on_start_race_that_spans_a_status_swap_still_taps(login, event)
     lanes_change(page, polls, 6, 1)
     press(page, start)
     polls.answer(0)
-    with polls.post("/timer/start/"):
-        page.mouse.up()
+    page.mouse.up()
+    polls.settled()
     log = polls.log()
     down = after(log, "down")
     click = after(log, "click", down)
     assert after(log, "reply", down) < click, log
     assert swaps_since(log, down, click) == [], log
     assert log[after(log, "send", click)]["path"] == "/timer/start/", log
+    # The log's replies are the card's polls alone, not Start Race's.
+    assert {r["path"] for r in log if r["what"] == "reply"} == {"/timer/status/"}, log
     expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
     assert "<remote-start/>" in timer_message(page, "HEARTBEAT&remote-start=YES")
     polls.end()

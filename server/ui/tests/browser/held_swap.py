@@ -2,10 +2,9 @@
 card's poll and the photo racer sheet's search. `HeldReplies` holds the
 section's requests at their route until the test lets one through, and
 `SWAP_LOG` records, in the order the page saw them, each pointerdown (at its
-event's timeStamp), click, htmx request sent, reply the section's request
-got, and swap of the section's children."""
-
-from contextlib import contextmanager
+event's timeStamp, with the text of the element it went down on), click,
+htmx request sent, reply to a request that targets the section, and swap of
+the section's children."""
 
 from ui.tests.browser.helpers import bound, dismiss_toasts
 
@@ -14,15 +13,16 @@ SWAP_LOG = """(id) => {
   const now = () => performance.now();
   new MutationObserver(() => log.push({what: 'swap', at: now()}))
     .observe(document.getElementById(id), {childList: true});
-  document.addEventListener(
-    'pointerdown', (e) => log.push({what: 'down', at: e.timeStamp}), true);
+  document.addEventListener('pointerdown', (e) => log.push(
+    {what: 'down', at: e.timeStamp, text: e.target.textContent.trim()}), true);
   document.addEventListener('click', () => log.push({what: 'click', at: now()}), true);
   document.addEventListener('htmx:beforeSend', (e) => log.push({
     what: 'send', at: now(), verb: e.detail.requestConfig.verb,
     path: e.detail.requestConfig.path}), true);
   document.addEventListener('htmx:afterRequest', (e) => {
-    if (e.detail.target && e.detail.target.id === id) {
-      log.push({what: 'reply', at: now(), status: e.detail.xhr.status});
+    if (e.detail.target.id === id) {
+      log.push({what: 'reply', at: now(), status: e.detail.xhr.status,
+                path: e.detail.requestConfig.path});
     }
   });
 }"""
@@ -31,22 +31,20 @@ SWAP_LOG = """(id) => {
 class HeldReplies:
     """Records the section `section_id` (`SWAP_LOG`) and holds each request
     to a URL matching `pattern` until `answer()` lets it through. `end()`
-    lets every request through; a test that passes calls it."""
+    stops the hold and lets every request held through; a test that passes
+    calls it."""
 
     def __init__(self, page, section_id: str, pattern: str):
         self.page = page
         self.held = []
         self.answered = 0
-        self.ended = False
         self.section_id = section_id
+        self.pattern = pattern
         page.evaluate(SWAP_LOG, section_id)
         page.route(pattern, self.route)
 
     def route(self, route):
-        if self.ended:
-            route.continue_()
-        else:
-            self.held.append(route)
+        self.held.append(route)
 
     def wait_for(self, count):
         """Wait until `count` requests are held."""
@@ -75,20 +73,10 @@ class HeldReplies:
             arg=self.section_id,
         )
 
-    @contextmanager
-    def post(self, path: str):
-        """`htmx_post()`, with `settled()` for its settle."""
-        with self.page.expect_response(
-            lambda r: r.request.method == "POST" and path in r.url
-        ) as reply:
-            yield
-        assert reply.value.ok, reply.value.status
-        self.settled()
-
     def end(self):
-        self.ended = True
         for route in self.held[self.answered :]:
             route.continue_()
+        self.page.unroute(self.pattern)
 
     def log(self) -> list[dict]:
         return self.page.evaluate("window.swapLog")
