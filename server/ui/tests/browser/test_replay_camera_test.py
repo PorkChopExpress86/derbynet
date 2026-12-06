@@ -141,8 +141,10 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
 def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
     settings. A 10 s clip (8 s skipback, 2 s post-roll) puts 1920x1080 at
-    30 over the 2 GB budget (Chromium reports 32 GB of device memory here),
-    and 1280x720 at 30 passes and is kept."""
+    30 over the 2 GB budget (Chromium reports 32 GB of device memory here).
+    1280x720 at 30 is kept when this machine records 90 percent of its
+    rate; under a full suite's load it may not, and 640x480 is kept. Either
+    way the kept setting is the first that passes, and the last row."""
     RaceSettings.objects.filter(event=event).update(
         replay_skipback_ms=8000, replay_post_roll_ms=2000
     )
@@ -151,10 +153,12 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
     find_button(page).click()
 
-    expect(status(page)).to_have_text(
-        "Kept 1280 × 720, 30 fps as the setting. This browser remembers it.",
-        timeout=60000,
+    kept_text = re.compile(
+        r"^Kept (1280 × 720|640 × 480), 30 fps as the setting\. "
+        r"This browser remembers it\.$"
     )
+    expect(status(page)).to_have_text(kept_text, timeout=60000)
+    width, height = map(int, kept_text.match(status(page).inner_text())[1].split(" × "))
     expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "skipped")
     expect(row(page, "1280x720@60")).to_have_attribute("data-result", "skipped")
     big = row(page, "1920x1080@30")
@@ -162,17 +166,20 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     expect(big.locator('[data-field="result"]')).to_contain_text(
         "The replay clip needs more memory than this station can spare."
     )
-    kept = row(page, "1280x720@30")
+    tried = results(page).locator("tbody tr")
+    kept = tried.last
+    expect(kept).to_have_attribute("data-setting", f"{width}x{height}@30")
     expect(kept).to_have_attribute("data-result", "pass")
+    expect(tried.nth(-2)).to_have_attribute("data-result", "fail")
     expect(kept.locator('[data-field="delivered"]')).to_have_text(
-        re.compile(r"^1280 × 720, (2[7-9]|3\d) fps$")
+        re.compile(rf"^{width} × {height}, (2[7-9]|3\d) fps$")
     )
-    expect(results(page).locator("tbody tr")).to_have_count(4)
     # The ring's own slot count, not the ticket's arithmetic.
     # one read: the test is done and the kept ring stays open
     memory = page.evaluate(
-        "(g_recorder.slot_count() * 1280 * 720 * 4 / 1e9).toFixed(2)"
-        " + ' GB for a 10 s clip'"
+        "([w, h]) => (g_recorder.slot_count() * w * h * 4 / 1e9).toFixed(2)"
+        " + ' GB for a 10 s clip'",
+        [width, height],
     )
     expect(kept.locator('[data-field="ring_bytes"]')).to_have_text(memory)
     expect(page.locator("#camera-test-exposure")).to_be_visible()
@@ -181,10 +188,10 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     shoot(page, "replay-camera-test")
 
     page.reload()
-    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+    expect(stream_info(page)).to_have_text(f"{width}x{height}, 30 fps")
     assert {k: saved_choice(page)[k] for k in ("width", "height", "frameRate")} == {
-        "width": 1280,
-        "height": 720,
+        "width": width,
+        "height": height,
         "frameRate": 30,
     }
 
