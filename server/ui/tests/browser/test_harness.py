@@ -2274,6 +2274,29 @@ def test_a_refused_fetch_once_the_page_has_loaded_is_a_page_error(
     page_errors.errors.clear()
 
 
+def test_an_htmx_request_as_the_page_leaves_is_no_page_error(page, page_errors, event):
+    """An htmx request a page's poll starts once its navigation is under
+    way: WebKit fails its XMLHttpRequest with no request, which htmx logs
+    as `htmx:afterRequest` and `htmx:sendError`, where Chromium sends
+    nothing, as the timer test page's poll showed on a `goto` away from it
+    (`test_the_help_link_opens_the_quick_reference_on_every_manager_page`,
+    #653)."""
+    page.goto("/login/")
+    page.evaluate(
+        """() => {
+          const poll = document.createElement('div');
+          poll.setAttribute('hx-get', '/login/?as-it-leaves');
+          poll.setAttribute('hx-trigger', 'every 5ms');
+          poll.setAttribute('hx-swap', 'none');
+          document.body.append(poll);
+          htmx.process(poll);
+        }"""
+    )
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
 def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
     """A fetch a page's poll starts once its navigation is under way:
     WebKit refuses it with the page error "URL due to access control

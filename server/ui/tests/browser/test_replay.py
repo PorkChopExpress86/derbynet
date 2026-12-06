@@ -549,6 +549,82 @@ def test_a_stopped_ring_replaced_leaves_one_video(login, event):
     assert page.evaluate("document.querySelectorAll('video[aria-hidden]').length") == 1
 
 
+# Gives the ring's video an empty stream the first time, so it stays at
+# readyState 0 with no frame, as WebKit left it now and then under load
+# while the preview played the camera (#653).
+STALL_THE_FIRST_RING_VIDEO = """(() => {
+  const media = HTMLMediaElement.prototype;
+  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+  let stalled = false;
+  Object.defineProperty(media, 'srcObject', {
+    configurable: true,
+    get() { return srcObject.get.call(this); },
+    set(stream) {
+      if (!stalled && this.getAttribute('aria-hidden') === 'true') {
+        stalled = true;
+        stream = new MediaStream();
+      }
+      srcObject.set.call(this, stream);
+    },
+  });
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
+    """A ring whose video gives no frame gets its stream again, so a replay
+    plays the camera's frames rather than none (#653)."""
+    fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    page.add_init_script(STALL_THE_FIRST_RING_VIDEO)
+    open_replay(page)
+    page.wait_for_function(
+        "document.querySelector('video[aria-hidden]').readyState >= 2"
+    )
+    proceed(page)
+    page.locator("#click-shield").click(button="right")
+    page.wait_for_function("g_last_clip !== null && g_last_clip.frames !== undefined")
+    # one read: the clip's frame count is set once, as its playback starts.
+    assert page.evaluate("g_last_clip.frames") > 0
+
+
+# Counts the streams the ring's video is given, in `window.ring_streams`.
+COUNT_RING_STREAMS = """(() => {
+  const media = HTMLMediaElement.prototype;
+  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+  window.ring_streams = 0;
+  Object.defineProperty(media, 'srcObject', {
+    configurable: true,
+    get() { return srcObject.get.call(this); },
+    set(stream) {
+      if (stream && this.getAttribute('aria-hidden') === 'true') window.ring_streams++;
+      srcObject.set.call(this, stream);
+    },
+  });
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_video_with_frames_keeps_its_stream(login, event):
+    """A ring whose video gives frames never gets its stream again, which
+    would cut the recording (#653). The 3000 ms watch starts once the
+    video has a frame, which is after the ring got its stream, so it ends
+    more than `stall_ms` (2000 ms, circular-frame-buffer.js) after it: a
+    ring that took a frame for none would start its video again inside it,
+    with 1000 ms to spare."""
+    page = login("RaceCoordinator")
+    page.add_init_script(COUNT_RING_STREAMS)
+    open_replay(page)
+    page.wait_for_function(
+        "document.querySelector('video[aria-hidden]').readyState >= 2"
+    )
+    # one read: the count as the video has its frame, the watch's start.
+    streams = page.evaluate("window.ring_streams")
+    page.wait_for_timeout(3000)
+    # one read: no stream came in the watch, which a retrying wait would end early.
+    assert page.evaluate("window.ring_streams") == streams
+
+
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
     `replay-started` and keeps heat 1 on the board; no animation pauses
