@@ -92,6 +92,7 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     the second is chosen; each has a near miss that passes."""
     page = login("RaceCoordinator")
     open_replay(page)
+    # one read: recommend() is a pure function of the cases sent
     found = page.evaluate(
         RECOMMEND,
         {
@@ -168,6 +169,7 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     )
     expect(results(page).locator("tbody tr")).to_have_count(4)
     # The ring's own slot count, not the ticket's arithmetic.
+    # one read: the test is done and the kept ring stays open
     memory = page.evaluate(
         "(g_recorder.slot_count() * 1280 * 720 * 4 / 1e9).toFixed(2)"
         " + ' GB for a 10 s clip'"
@@ -220,6 +222,7 @@ def test_a_second_click_or_proceed_stops_a_test_and_the_choice_opens_again(
     page.locator("#click-shield").click()
     expect(status(page)).to_have_text("The test stopped.")
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
+    # one read: the status above already says the test stopped
     assert page.evaluate("g_camera_test.state") == "stopped"
 
 
@@ -254,6 +257,7 @@ def test_a_replay_during_a_test_plays_and_stops_the_test(login, event):
     expect(page.locator("#replay")).to_have_attribute(
         "data-replay-state", "setup", timeout=10000
     )
+    # one read: the replay is over, so its clip is fixed
     assert page.evaluate("g_last_clip.frames") > 0
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
 
@@ -364,6 +368,7 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
         camera,
         {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
     )
+    # one read: the camera's sender above already shows this viewer
     assert camera.evaluate("g_client_manager.ideal()")["width"] == 1280
     camera.evaluate(
         """() => g_client_manager.each_client((vc) => {
@@ -372,6 +377,7 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
           vc.connection.dispatchEvent(new Event('connectionstatechange'));
         })"""
     )
+    # one read: dispatchEvent runs the drop before it returns
     assert camera.evaluate("g_client_manager.ideal()") == {
         "width": 0,
         "height": 0,
@@ -404,6 +410,7 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
             re.compile(r"^\d+ ms$")
         )
     expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "fail")
+    # one read: the test is done, so its table no longer changes
     at_own_size = [
         setting
         for setting, delivered in tried.evaluate_all(
