@@ -549,6 +549,55 @@ def test_a_stopped_ring_replaced_leaves_one_video(login, event):
     assert page.evaluate("document.querySelectorAll('video[aria-hidden]').length") == 1
 
 
+# Counts the streams the ring's video is given, in `window.ring_streams`,
+# and gives it an empty one the first time, so it stays at readyState 0 with
+# no frame, as WebKit left it now and then under load while the preview
+# played the camera (#653).
+STALL_THE_FIRST_RING_STREAM = """(() => {
+  const media = HTMLMediaElement.prototype;
+  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+  window.ring_streams = 0;
+  Object.defineProperty(media, 'srcObject', {
+    configurable: true,
+    get() { return srcObject.get.call(this); },
+    set(stream) {
+      if (stream && this.getAttribute('aria-hidden') === 'true') {
+        if (!window.ring_streams) stream = new MediaStream();
+        window.ring_streams++;
+      }
+      srcObject.set.call(this, stream);
+    },
+  });
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
+    """A ring whose video gives no frame gets its stream again, once, and
+    keeps it while it gives frames, so a replay plays the camera's frames
+    rather than none (#653). The 3000 ms watch starts once the video has a
+    frame, after the ring gave it the stream again, so it ends more than
+    `STALL_MS` (2000 ms, circular-frame-buffer.js) after that: a ring that
+    took a frame for none would start its video again inside it, with
+    `slack = 3000 - STALL_MS = 1000 ms` to spare."""
+    fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    page.add_init_script(STALL_THE_FIRST_RING_STREAM)
+    open_replay(page)
+    page.wait_for_function(
+        "document.querySelector('video[aria-hidden]').readyState >= 2"
+    )
+    page.wait_for_timeout(3000)
+    # one read: the empty stream, then the camera's, and no stream in the
+    # watch, which a retrying wait would end early.
+    assert page.evaluate("window.ring_streams") == 2
+    proceed(page)
+    page.locator("#click-shield").click(button="right")
+    page.wait_for_function("g_last_clip !== null && g_last_clip.frames !== undefined")
+    # one read: the clip's frame count is set once, as its playback starts.
+    assert page.evaluate("g_last_clip.frames") > 0
+
+
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
     `replay-started` and keeps heat 1 on the board; no animation pauses

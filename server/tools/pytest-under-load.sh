@@ -266,9 +266,6 @@ else
     "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$ALL_ARGS")"
 fi
 if [ "$LINE_STATE" = queued ]; then
-  echo "Waiting for the load lock $LOCK, held by:"
-  # Empty from the holder's truncation until its one write lands.
-  { [ -s "$LOCK" ] && sed 's/^/  /' "$LOCK"; } || echo "  (no details yet)"
   since=$(date +%s)
   # It sleeps between its tries in the background, so a signal's trap runs
   # during the wait: bash runs a trap only once a foreground command ends.
