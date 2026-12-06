@@ -1285,12 +1285,12 @@ def shoot(page, name: str, full_page: bool = True) -> Path:
     return path
 
 
-# What `no_sideways_scroll` reads.
-SCROLL_WIDTH = "document.documentElement.scrollWidth"
-
-
 def no_sideways_scroll(page):
-    width = page.evaluate(SCROLL_WIDTH)
+    width = page.evaluate("document.documentElement.scrollWidth")
+    _fits(page, width)
+
+
+def _fits(page, width):
     viewport = page.viewport_size["width"]
     assert width <= viewport, f"{page.url} is {width} px wide in {viewport} px"
 
@@ -1306,21 +1306,29 @@ def _teardown_scroll(page):
     (`test_the_teardown_reads_again_after_a_commit_ends_its_read`), unless
     that document is no http page, as Chromium's error page, 980 px wide on
     a phone, is not (`test_the_teardown_reads_no_page_a_commit_takes_off_http`).
-    The document itself says where it is: `page.url` can still name the
-    old one when the read ends. Any other error is raised
-    (`test_the_teardown_raises_any_other_error_of_its_read`)."""
+    One evaluate asks the document where it is and reads its width, so no
+    commit falls between the two
+    (`test_the_teardown_reads_the_page_in_one_evaluate`); `page.url` can
+    still name the old document when the read ends. Any other error is
+    raised (`test_the_teardown_raises_any_other_error_of_its_read`), and so
+    is the commit's once BARRIER_TIMEOUT_MS, the settle's own wait, has
+    passed (`test_the_teardown_gives_up_on_time_when_every_read_ends_in_a_commit`)."""
+    give_up = time.monotonic() + BARRIER_TIMEOUT_MS / 1000
     while True:
         try:
-            if page.evaluate(ON_HTTP):
-                no_sideways_scroll(page)
-            return
+            width = page.evaluate(TEARDOWN_WIDTH)
+            break
         except PlaywrightError as error:
-            if CONTEXT_GONE not in error.message:
+            if CONTEXT_GONE not in error.message or time.monotonic() > give_up:
                 raise
+    if width is not None:
+        _fits(page, width)
 
 
-# Whether the page's document is an http page.
-ON_HTTP = "() => location.protocol.startsWith('http')"
+# The document's scroll width, or null when it is no http page.
+TEARDOWN_WIDTH = """() => location.protocol.startsWith('http')
+  ? document.documentElement.scrollWidth
+  : null"""
 
 
 def axe_violations(page) -> list[dict]:
