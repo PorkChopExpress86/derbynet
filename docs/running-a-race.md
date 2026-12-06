@@ -116,6 +116,10 @@ The replay kiosk records the finish line with a camera, and plays each heat back
 
 ![The replay setup on a computer](img/running-a-race/replay-setup-desktop.png)
 
+Test the camera before racing. "Test this setting" records with the chosen camera, resolution and frame rate for a few seconds, and the table shows what arrived. "Find the best setting" tries 1920 × 1080 and 1280 × 720 at 60 fps, then 1920 × 1080, 1280 × 720 and 640 × 480 at 30 fps. It keeps the first that passes every check and remembers it. A setting passes when the camera sends its size and at least 90 percent of its frame rate, the computer records 90 percent of that rate, and the replay clip fits in the computer's memory. For the Remote Camera, the link must also lose under 1 percent of its packets and drop under 2 percent of the frames. The video goes straight from the phone to the replay computer, so the link measured is that path, not the server. With the Remote Camera, each setting connects again and waits up to 15 seconds for the picture to reach its size, so the whole test can take two minutes.
+
+For moving cars, frame rate matters more than resolution: a replay plays at half speed by default, so a 60 fps clip shows 30 frames a second and a 30 fps clip 15. Motion blur comes from the camera's shutter time, so more light on the finish line gives sharper cars.
+
 "Be a Camera" on the login page makes a phone the replay camera instead. "Replay settings" on the dashboard sets the replay's length, how many times it shows, and its playback speed. Settings, then "Replay", has the same settings. "Trigger Replay" on the dashboard plays the last heat again.
 
 ![Replay settings on the dashboard](img/running-a-race/dashboard-replay-settings.png)

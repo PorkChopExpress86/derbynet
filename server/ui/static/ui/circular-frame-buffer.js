@@ -63,6 +63,8 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // The index of the most recent frame, or -1.
   var last_recorded_frame_index = -1;
   var recording = false;
+  // Every frame captured since the ring was made, for the camera test (#664).
+  var captured = 0;
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
   // records nothing and every replay is empty (#653). A video with no frame
@@ -133,6 +135,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
             0, 0, offscreen_canvas.width, offscreen_canvas.height);
           frame_times[frame_index] = ts;
           last_recorded_frame_index = frame_index;
+          ++captured;
           frame_index = (frame_index + 1) % frames.length;
         }
       } catch (error) {
@@ -150,6 +153,10 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       offscreen_video.remove();
     }
   }
+
+  // The frames the ring holds now, and has captured since it was made.
+  this.slot_count = function () { return frames ? frames.length : 0; };
+  this.frames_captured = function () { return captured; };
 
   this.start_recording = function () {
     var slots = Math.ceil(length_ms / interval_ms) + 2;

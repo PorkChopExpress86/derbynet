@@ -26,9 +26,34 @@ function ice_candidate_key(candidate) {
     ' (' + candidate.type + ')';
 }
 
-// A ViewClient is a remote viewer that wants the camera's stream.
-function ViewClient(recipient, poller) {
+// Each viewer's video keeps its frame rate and gives up size under load,
+// at 0.1 bits per pixel per frame of the stream sent (#664): 2.8 Mbps at
+// 1280x720 at 30 fps. With the browser's defaults, Chrome may lower the
+// frame rate under load, and a replay at half speed shows half as many.
+var SEND_BITS_PER_PIXEL = 0.1;
+
+function set_send_parameters(sender) {
+  var settings = sender.track.getSettings();
+  var params = sender.getParameters();
+  // Safari gives a sender no encodings before negotiation; the answer
+  // sets them again.
+  if (!params.encodings || !params.encodings.length) return Promise.resolve();
+  params.degradationPreference = 'maintain-framerate';
+  params.encodings.forEach(function (encoding) {
+    encoding.maxBitrate = Math.round(SEND_BITS_PER_PIXEL * settings.width * settings.height *
+                                     settings.frameRate);
+  });
+  return sender.setParameters(params);
+}
+
+// A ViewClient is a remote viewer that wants the camera's stream. `on_gone`
+// is called when its connection fails or closes.
+function ViewClient(recipient, poller, on_gone) {
   var pc = new RTCPeerConnection(camera_rtc_configuration());
+
+  pc.onconnectionstatechange = function () {
+    if (pc.connectionState == 'failed' || pc.connectionState == 'closed') on_gone();
+  };
 
   pc.onicecandidate = function (event) {
     if (event.candidate) {
@@ -63,7 +88,14 @@ function ViewClient(recipient, poller) {
     senders = stream.getTracks().map(function (track) {
       return pc.addTrack(track, stream);
     });
+    set_video_parameters();
   };
+
+  function set_video_parameters() {
+    senders.forEach(function (sender) {
+      if (sender.track && sender.track.kind == 'video') set_send_parameters(sender).catch(failed);
+    });
+  }
 
   function failed(e) { logstream('Signaling failed: ' + e); }
 
@@ -72,7 +104,7 @@ function ViewClient(recipient, poller) {
       camera_received(recipient, 'answer');
       // An answer to an offer a newer one replaced is refused, and the
       // viewer answers the newer one.
-      pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(failed);
+      pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).then(set_video_parameters, failed);
     } else if (msg.type == 'ice-candidate') {
       var candidate = new RTCIceCandidate(msg.candidate);
       camera_received(recipient, ice_candidate_key(candidate));
@@ -120,24 +152,49 @@ function ViewClient(recipient, poller) {
 }
 
 // Owns the ViewClients and hands each message to its viewer's client.
-function ViewClientManager(on_add_client_callback) {
+// `on_viewers_changed` reopens the camera at the viewers' largest ideal
+// size. A viewer leaves with a `bye`, or when its connection fails or
+// closes, and no longer counts toward that size (D157, #664); PHP keeps
+// every viewer it has seen, so its camera never reopens smaller
+// (website/js/camera-signaling.js:117-165).
+function ViewClientManager(on_viewers_changed) {
   var dispatcher = {};  // viewer id => ViewClient
   var current_stream = null;
+  var this_manager = this;
+
+  // With no viewer left, the camera keeps its stream for the next one.
+  function drop(viewer) {
+    if (!Object.prototype.hasOwnProperty.call(dispatcher, viewer)) return;
+    var before = this_manager.ideal();
+    logrcvd(viewer + ' left');
+    var client = dispatcher[viewer];
+    delete dispatcher[viewer];
+    client.connection.close();
+    var after = this_manager.ideal();
+    if (Object.keys(dispatcher).length &&
+        (after.width != before.width || after.height != before.height ||
+         after.frameRate != before.frameRate)) {
+      on_viewers_changed();
+    }
+  }
 
   var poller = new MessagePoller(
     'camera-replay',
     function (msg) {
-      if (Object.prototype.hasOwnProperty.call(dispatcher, msg.from)) {
+      if (msg.type == 'bye') {
+        drop(msg.from);
+      } else if (Object.prototype.hasOwnProperty.call(dispatcher, msg.from)) {
         dispatcher[msg.from].on_message(msg);
       } else if (msg.type != 'solicitation') {
         console.log('Received non-solicitation message from unknown sender: ', msg);
       } else {
         logrcvd('Solicitation received from ' + msg.from);
-        var client = new ViewClient(msg.from, poller);
+        var viewer = msg.from;
+        var client = new ViewClient(viewer, poller, function () { drop(viewer); });
         if (current_stream) client.setstream(current_stream);
-        dispatcher[msg.from] = client;
+        dispatcher[viewer] = client;
         client.on_solicitation(msg);
-        on_add_client_callback();
+        on_viewers_changed();
       }
     });
 

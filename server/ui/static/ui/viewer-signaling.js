@@ -108,9 +108,19 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   poller.send_message({recipient: 'camera-replay', type: 'solicitation',
                        from: viewer_id, ideal: ideal});
 
+  // The connection now, or null between connections, for the camera test's
+  // link figures (#664).
+  this.connection = function () { return pc; };
+
+  // Says bye first, so the camera no longer counts this viewer's size
+  // (D157).
   this.close = function () {
     logstream('------------ closed -----------------');
-    if (poller) poller.close();
+    if (poller) {
+      logsent('bye');
+      poller.send_message({recipient: 'camera-replay', type: 'bye', from: viewer_id});
+      poller.close();
+    }
     poller = null;
     clearInterval(nag);
     if (pc) pc.close();

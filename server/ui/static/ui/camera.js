@@ -3,8 +3,9 @@
 // A phone opens this page and its camera becomes `camera-replay`, which the
 // replay page can choose as its Remote Camera. Each viewer that solicits it
 // says the size it wants, and the camera reopens at the largest size asked
-// as ideal values (camera.php:23-55). The chosen camera is remembered in
-// this browser (D9).
+// as ideal values (camera.php:23-55), counting only the viewers still
+// there: a viewer that leaves no longer counts (D157). The chosen camera is
+// remembered in this browser (D9).
 'use strict';
 
 var g_replay_config = JSON.parse(document.getElementById('replay-config').textContent);
@@ -15,20 +16,36 @@ var CAMERA_DEVICE_KEY = 'derbynet.camera.device';
 function camera_el(id) { return document.getElementById(id); }
 
 var g_client_manager = null;
+// One camera opens at a time, and only the last asked opens, as replay.js
+// opens its own: a viewer that comes as another leaves asks twice, and a
+// second open while the first was still opening failed as overconstrained
+// (#664, test_replay_camera_test.py).
+var g_open_count = 0;
+var g_camera_request = Promise.resolve();
 
 function on_device_selection() {
   var preview = camera_el('preview');
-  stop_stream(preview);
-  var device_id = camera_el('device-picker').value;
-  if (!device_id) return;
-  var label = camera_el('device-picker').selectedOptions[0].textContent;
-  save_camera_choice(CAMERA_DEVICE_KEY, {deviceId: device_id, label: label});
-  var video = {deviceId: {exact: device_id}};
-  var ideal = g_client_manager.ideal();
-  if (ideal.width) video.width = {ideal: ideal.width};
-  if (ideal.height) video.height = {ideal: ideal.height};
-  if (ideal.frameRate) video.frameRate = {ideal: ideal.frameRate};
-  navigator.mediaDevices.getUserMedia({video: video, audio: false}).then(function (stream) {
+  var opening = ++g_open_count;
+  var request = g_camera_request.then(function () {
+    if (opening != g_open_count) return null;
+    stop_stream(preview);
+    var device_id = camera_el('device-picker').value;
+    if (!device_id) return null;
+    var label = camera_el('device-picker').selectedOptions[0].textContent;
+    save_camera_choice(CAMERA_DEVICE_KEY, {deviceId: device_id, label: label});
+    var video = {deviceId: {exact: device_id}};
+    var ideal = g_client_manager.ideal();
+    if (ideal.width) video.width = {ideal: ideal.width};
+    if (ideal.height) video.height = {ideal: ideal.height};
+    if (ideal.frameRate) video.frameRate = {ideal: ideal.frameRate};
+    return navigator.mediaDevices.getUserMedia({video: video, audio: false});
+  });
+  var handled = request.then(function (stream) {
+    if (!stream) return;
+    if (opening != g_open_count) {
+      stream.getTracks().forEach(function (track) { track.stop(); });
+      return;
+    }
     preview.srcObject = stream;
     g_client_manager.setstream(stream);
     var settings = stream.getVideoTracks()[0].getSettings();
@@ -40,6 +57,7 @@ function on_device_selection() {
     camera_el('camera-error').hidden = false;
     camera_el('camera-error').textContent = 'The camera did not start (' + error.name + ').';
   });
+  g_camera_request = handled.catch(function () {});
 }
 
 // Lists the cameras, keeping the current or remembered one chosen. With
@@ -63,7 +81,7 @@ document.addEventListener('DOMContentLoaded', function () {
     show_no_camera_warning(camera_el('no-camera-warning'));
     return;
   }
-  // A new viewer may want a bigger stream.
+  // A viewer that comes or goes may change the size wanted.
   g_client_manager = new ViewClientManager(on_device_selection);
   camera_el('device-picker').addEventListener('change', on_device_selection);
   navigator.mediaDevices.ondevicechange = function () { build_device_picker(true); };
