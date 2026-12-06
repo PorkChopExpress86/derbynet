@@ -140,20 +140,18 @@ line_join() {
 # of it whenever they change, and returns once it holds the load lock: it
 # tries the lock only when none is ahead, under the mutex it read the line
 # under.  A try that finds the lock held fails with 1; any other failure
-# ends the run.  The holder's lines are read under the mutex the line is
-# read under, and a waiter that takes the lock writes its lines before
-# it leaves the line, so a waiter that was ahead of this run is named either
-# as the holder or among the runs ahead: #652's load run read the lines
-# before the hand-off ahead of it took the lock and its place once that
-# hand-off had left, and named no one who held the lock.
+# ends the run.  The holder's lines are read under that mutex, after the
+# runs ahead: a waiter that takes the lock writes its lines before it
+# leaves the line, so a waiter that was ahead of this run is named either
+# among the runs ahead or as the holder.  #652's load run read the lines
+# before the hand-off ahead of it wrote, read its place once that hand-off
+# had left, and named no one who held the lock.
 line_wait_turn() {
   local entry text ahead shown try_status holder
   while :; do
     exec 7>>"$LINE/mutex"
     flock -x 7
     line_scan
-    # Empty from the holder's truncation until its one write lands.
-    holder=$(sed 's/^/  /' "$LOCK")
     ahead=()
     for entry in "${LINE_ENTRIES[@]}"; do
       [ "$entry" = "$ENTRY" ] && break
@@ -161,6 +159,9 @@ line_wait_turn() {
       text=${text#kind *$'\n'}
       ahead+=("  ${text//$'\n'/; }")
     done
+    # Empty from the holder's truncation until its one write lands, and on
+    # a lock file it cannot read.
+    holder=$(sed 's/^/  /' "$LOCK" 2>/dev/null) || true
     try_status=1
     if [ ${#ahead[@]} = 0 ]; then
       try_status=0

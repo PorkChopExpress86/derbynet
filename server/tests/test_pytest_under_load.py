@@ -740,6 +740,27 @@ def test_a_waiter_on_an_empty_lock_file_says_so(tmp_path):
             finish(tmp_path, run)
 
 
+def test_a_waiter_on_a_lock_file_it_cannot_read_says_so(tmp_path):
+    """A lock file the waiter may write but not read gives it no holder's
+    lines: it says so and waits, where a failed read ended the run before
+    its command (#652 review)."""
+    lock = tmp_path / "load.lock"
+    lock.write_text("pid 1, since then\n")
+    fd = os.open(lock, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    lock.chmod(0o200)
+    run = start(tmp_path, "second", lock, go=True)
+    out = tmp_path / "second.out"
+    try:
+        wait_until(lambda: first_in_line(out), "the run waiting")
+        assert holder_block(out) == ["  (no details yet)"], out.read_text()
+    finally:
+        os.close(fd)
+        lock.chmod(0o600)
+        assert run.wait(timeout=90) == 0, out.read_text()
+        finish(tmp_path, run)
+
+
 def test_no_flock_is_refused_with_how_to_install_it(tmp_path):
     """macOS has no `flock(1)`: the run printed the shell's `command not
     found` and a Waiting line with no holder (#354 review)."""
@@ -1001,6 +1022,101 @@ def test_a_waiting_run_names_the_holder_beside_its_first_place(tmp_path):
         assert holder_block(load_out)[0].startswith(f"  pid {handoff.pid}, "), said
     finally:
         os.close(held)
+        finish(tmp_path, *runs)
+
+
+# The lines of hold-load-lock.sh after which hand_off_paused() holds the
+# hand-off: it has taken the lock and written nothing, or it has written its
+# lines and not yet left the line.
+TOOK = re.escape('  echo "Got the load lock after $(( $(date +%s) - since )) s"')
+WROTE = re.escape("# Out of the line, now that it holds the lock.")
+
+
+def hand_off_paused(tmp_path, after, env):
+    """A hand-off that takes the test's lock and pauses as `pause_at
+    handoff` after the line `after` matches, run from a copy of its own, so
+    a copy for a load run beside it pauses that run alone: (the run, the
+    lock)."""
+    lock, held = held_lock(tmp_path)
+    (tmp_path / "handoff-copy").mkdir()
+    copy = paused_copy(tmp_path / "handoff-copy", HOLD_LOCK, after, "handoff")
+    handoff = hold(tmp_path, lock, extra_env=env, script=copy)
+    try:
+        wait_until(lambda: first_in_line(tmp_path / "handoff.out"), "it first", 30)
+    finally:
+        os.close(held)
+    wait_until((tmp_path / "at-handoff").exists, "the hand-off's pause", 30)
+    return handoff, lock
+
+
+def test_a_waiting_run_names_a_hand_off_that_took_the_lock_and_wrote_nothing(
+    tmp_path,
+):
+    """A load run that joins and reads the line while the hand-off ahead of
+    it holds the lock and has written nothing names it among the runs
+    ahead, at place 2; once the hand-off has written and left, it reads
+    place 1, and prints the holder's lines only before its first place."""
+    env = logged_kill(tmp_path)
+    handoff, lock = hand_off_paused(tmp_path, TOOK, env)
+    runs = [handoff]
+    try:
+        runs.append(start(tmp_path, "load", lock, env, go=True))
+        load_out = tmp_path / "load.out"
+        wait_until(lambda: "behind:" in load_out.read_text(), "its place", 30)
+        assert places(load_out) == [2], load_out.read_text()
+        assert behind(load_out) == [handoff.pid]
+        (tmp_path / "go-handoff").write_text("")
+        wait_until(lambda: first_in_line(load_out), "place 1", 30)
+        assert places(load_out) == [2, 1]
+        assert load_out.read_text().count("held by:") == 1
+    finally:
+        finish(tmp_path, *runs)
+
+
+def test_a_waiting_run_names_a_hand_off_that_wrote_and_is_still_in_line(tmp_path):
+    """A load run that joins and reads the line while the hand-off ahead of
+    it has written its lines and not yet left the line names it as the
+    holder and among the runs ahead, at place 2."""
+    env = logged_kill(tmp_path)
+    handoff, lock = hand_off_paused(tmp_path, WROTE, env)
+    runs = [handoff]
+    try:
+        runs.append(start(tmp_path, "load", lock, env, go=True))
+        load_out = tmp_path / "load.out"
+        wait_until(lambda: "behind:" in load_out.read_text(), "its place", 30)
+        said = load_out.read_text()
+        assert holder_block(load_out)[0].startswith(f"  pid {handoff.pid}, "), said
+        assert places(load_out) == [2], said
+        assert behind(load_out) == [handoff.pid]
+    finally:
+        finish(tmp_path, *runs)
+
+
+def test_a_waiting_run_names_a_hand_off_that_writes_and_leaves_during_its_read(
+    tmp_path,
+):
+    """A load run whose read of the line finds the entry of a hand-off that
+    holds the lock and has written nothing, and finds that entry gone by the
+    time it reads the runs ahead, names the hand-off as the holder: the
+    hand-off wrote its lines before it left. #652's load run printed the
+    record the hand-off replaced, then place 1, when its holder read came
+    before the hand-off's write and its read of the entry after its leave."""
+    env = logged_kill(tmp_path)
+    handoff, lock = hand_off_paused(tmp_path, TOOK, env)
+    copy = paused_copy(tmp_path, SCRIPT, r"    ahead=\(\)", "read")
+    runs = [handoff]
+    try:
+        runs.append(start(tmp_path, "load", lock, env, go=True, script=copy))
+        wait_until((tmp_path / "at-read").exists, "the load run's read", 30)
+        (tmp_path / "go-handoff").write_text("")
+        wait_until((tmp_path / "handoff" / "started").exists, "the hand-off's command")
+        (tmp_path / "go-read").write_text("")
+        load_out = tmp_path / "load.out"
+        wait_until(lambda: first_in_line(load_out), "its place", 30)
+        said = load_out.read_text()
+        assert holder_block(load_out)[0].startswith(f"  pid {handoff.pid}, "), said
+        assert places(load_out) == [1], said
+    finally:
         finish(tmp_path, *runs)
 
 
@@ -2336,8 +2452,6 @@ def test_a_hand_off_takes_the_lock_before_a_load_run_waiting_ahead_of_it(tmp_pat
         assert [run.wait(timeout=90) for run in runs] == [0, 0]
         assert order(tmp_path) == ["handoff", "load"]
         assert places(load_out) == [1, 2, 1]
-        # The holder's lines come once, before the first place only.
-        assert load_out.read_text().count("held by:") == 1
         assert behind(load_out) == [runs[1].pid]
         assert places(tmp_path / "handoff.out") == [1]
         assert entries(lock) == []
