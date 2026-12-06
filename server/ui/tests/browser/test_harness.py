@@ -1755,6 +1755,8 @@ def test_the_teardown_raises_any_other_error_of_its_read(page, event, monkeypatc
         )
         with pytest.raises(Error, match="no commit"):
             conftest._teardown_scroll(page)
+    # one read: `_teardown_scroll` has returned, so the page reads no more;
+    # `window.reads` counts the reads, which must be the first alone.
     assert page.evaluate("() => window.reads") == 1
 
 
