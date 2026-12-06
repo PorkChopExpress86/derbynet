@@ -68,6 +68,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // records nothing and every replay is empty (#653). A video with no frame
   // for STALL_MS gets its stream again
   // (test_replay.py::test_a_ring_video_with_no_frames_gets_its_stream_again).
+  // PHP's ring never does; D12 and #64 put such a fix in the port only.
   var STALL_MS = 2000;
   // When the video last had a frame, or got its stream.
   var framed_at = performance.now();
