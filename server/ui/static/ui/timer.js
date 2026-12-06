@@ -14,8 +14,12 @@ document.addEventListener('alpine:init', () => {
   // twice the wait, up to 1 s, when none did (browser test
   // test_the_log_tail_backs_off). Unlike PHP it stops while the page is
   // hidden, as #50's risks ask, since every manager watching it polls.
-  Alpine.data('timerStatus', (serverNow, contact, logUrl) => ({
+  //
+  // While a pointer is down on Start Race, the card's swap waits, at most one
+  // poll interval (D102, D156, #646, `holdSwapsUnderPress` in app.js).
+  Alpine.data('timerStatus', (serverNow, contact, logUrl, pollSeconds) => ({
     offset: serverNow - Date.now() / 1000,
+    pressBound: pollSeconds * 1000,
     contact,
     now: Date.now() / 1000,
     path: '',
@@ -24,6 +28,7 @@ document.addEventListener('alpine:init', () => {
     tailing: false,
     init() {
       setInterval(() => { this.now = Date.now() / 1000; }, 1000);
+      derbynet.holdSwapsUnderPress('timer-status', () => this.pressBound);
       if (logUrl && this.$refs.log) {
         document.addEventListener('visibilitychange', () => this.tail());
         this.tail();

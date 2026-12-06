@@ -29,7 +29,9 @@ from ui.tests.browser.conftest import (
     log_in,
     shoot,
 )
+from ui.tests.browser.held_swap import HeldReplies, after, press, swaps_since
 from ui.tests.race import race_setup, scheduled
+from ui.timer import state as timer_state
 
 ABORTED = r"request failed: \S*/timer/(status|test/live)/\S* net::ERR_ABORTED$"
 
@@ -480,6 +482,208 @@ def test_status_shows_the_unexpected_results(login, event):
     expect(found).to_contain_text("3 unexpected results")
     found.get_by_role("link", name="Race dashboard").click()
     page.wait_for_url(re.compile(r"/dashboard/$"))
+
+
+# ----- a press that spans a status card swap (D102, #646) ---------------------
+
+STATUS_POLLS = "**/timer/status/**"
+
+# The hold's bound, one poll interval from the pointerdown, stretched to an
+# hour, so a test that releases the press by hand never races it under load.
+# `test_a_press_never_released_holds_the_status_card_one_poll_interval`
+# runs with the page's.
+STRETCH_THE_STATUS_BOUND = """() => {
+  Alpine.$data(document.querySelector('[data-timer-page]')).pressBound = 3600000;
+}"""
+
+
+def remote_start_offered(page, stretch=True):
+    """The status page with a connected timer that offers a remote start,
+    its card's polls held (`HeldReplies`) from the next one on."""
+    open_status(page)
+    connect(page)
+    timer_message(page, "HEARTBEAT&remote-start=YES")
+    start = page.locator("#timer-status").get_by_role("button", name="Start Race")
+    expect(start).to_be_visible()
+    htmx_settled(page)
+    if stretch:
+        page.evaluate(STRETCH_THE_STATUS_BOUND)
+    return start, HeldReplies(page, "timer-status", STATUS_POLLS)
+
+
+def lanes_change(page, polls, lanes, count):
+    """The timer reports `lanes` lanes, still offering a remote start, and
+    the card's `count`th poll since the hold, which brings that, is held."""
+    timer_message(
+        page, f"IDENTIFIED&lane_count={lanes}&timer=SmartLine&human=Test Timer"
+    )
+    timer_message(page, "HEARTBEAT&remote-start=YES")
+    polls.wait_for(count)
+
+
+def test_a_press_on_start_race_that_spans_a_status_swap_still_taps(login, event):
+    """D102 on the status card (#646): a mouse press on Start Race whose
+    pointerdown comes before the card's poll brings a change, and whose
+    pointerup comes after it, still taps Start Race: its POST goes out, and
+    the timer is told to start. No swap comes between the pointerdown and
+    the click; the held card swaps in once Start Race's request has ended.
+    Before #646 the reply replaced Start Race under the press, and no POST
+    went out (#635's probe, plan/notes/tap-swap-probe.patch). PHP's
+    timer-test.php only shows and hides its one Start Race button
+    (timer-test.js:267-269), so no poll takes the tap (#646's probe)."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, start)
+    polls.answer(0)
+    page.mouse.up()
+    polls.settled()
+    log = polls.log()
+    down = after(log, "down")
+    click = after(log, "click", down)
+    assert after(log, "reply", down) < click, log
+    assert swaps_since(log, down, click) == [], log
+    assert log[after(log, "send", click)]["path"] == "/timer/start/", log
+    # The log's replies are the card's polls alone, not Start Race's.
+    assert {r["path"] for r in log if r["what"] == "reply"} == {"/timer/status/"}, log
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    assert "<remote-start/>" in timer_message(page, "HEARTBEAT&remote-start=YES")
+    polls.end()
+
+
+def test_a_space_press_on_start_race_that_spans_a_status_swap_still_taps(login, event):
+    """D125 on the status card (#646): Space goes down on a focused Start
+    Race before the card's poll brings a change and comes up after it, and
+    Start Race's POST still goes out. Without the hold the swap moved the
+    focus to the page's body, and the keyup there clicked nothing."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    start.focus()
+    page.keyboard.down(" ")
+    polls.answer(0)
+    page.keyboard.up(" ")
+    polls.settled()
+    log = polls.log()
+    assert "/timer/start/" in [r["path"] for r in log if r["what"] == "send"], log
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    polls.end()
+
+
+def test_a_press_moved_off_start_race_applies_only_the_newest_held_card(login, event):
+    """Two polls bring a change while the mouse is down on Start Race, 6
+    lanes and then 8. The mouse then moves off Start Race, which ends the
+    press, and the card swaps once, to 8 lanes: a held card does not stack
+    (D102, #646). No POST goes out."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, start)
+    polls.answer(0)
+    lanes_change(page, polls, 8, 2)
+    polls.answer(1)
+    log = polls.log()
+    down = after(log, "down")
+    assert swaps_since(log, down) == [], log
+    heading = page.locator("#ts-h").bounding_box()  # one read: a point off
+    page.mouse.move(heading["x"] + 2, heading["y"] + heading["height"] / 2)
+    lanes = page.locator("#timer-status [data-lane-count]")
+    expect(lanes).to_have_text("8 lanes")
+    page.mouse.up()
+    polls.settled()
+    log = polls.log()
+    assert len(swaps_since(log, down)) == 1, log
+    # one read: a click would have sent its POST before mouse.up() returned.
+    assert [r for r in log[down:] if r["what"] == "click"] == [], log
+    assert [r for r in log[down:] if r.get("verb") == "post"] == [], log
+    polls.end()
+
+
+def test_a_press_outside_the_status_card_holds_nothing(login, event):
+    """The mouse down on Timer settings, outside the status card, holds no
+    swap of the card: the poll that brings 6 lanes swaps it in while the
+    mouse is still down (#646: only a press on a control inside the card
+    holds it)."""
+    page = login("RaceCoordinator")
+    _, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, page.get_by_role("button", name="Timer settings"))
+    polls.answer(0)
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    log = polls.log()
+    down = after(log, "down")
+    assert after(log, "reply", down) < after(log, "swap", down), log
+    page.mouse.move(1, 1)
+    page.mouse.up()
+    polls.end()
+
+
+TOAST = '<div data-toast="info" role="status">Another section</div>'
+
+
+@pytest.mark.parametrize(
+    "swap, reply",
+    [
+        ("beforeend", TOAST),
+        ("none", f'<div hx-swap-oob="beforeend:#toasts">{TOAST}</div>'),
+    ],
+    ids=["target", "out-of-band"],
+)
+def test_a_swap_of_another_section_under_a_press_goes_through(
+    login, event, swap, reply
+):
+    """A reply that swaps #toasts while the mouse is down on Start Race,
+    as its own target or out of band (toast.html, which the timer's start
+    sends), swaps it in at once, and the card held under the press keeps
+    its 6 lanes for the press's end: the hold takes only the card's own
+    swaps (#646 review)."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, start)
+    polls.answer(0)
+    page.route(
+        "**/another-section/",
+        lambda route: route.fulfill(content_type="text/html", body=reply),
+    )
+    page.evaluate(
+        "swap => htmx.ajax('GET', '/another-section/', {target: '#toasts', swap})",
+        swap,
+    )
+    expect(page.locator("#toasts").get_by_text("Another section")).to_be_visible()
+    log = polls.log()
+    assert swaps_since(log, after(log, "down")) == [], log
+    heading = page.locator("#ts-h").bounding_box()  # one read: a point off
+    page.mouse.move(heading["x"] + 2, heading["y"] + heading["height"] / 2)
+    page.mouse.up()
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    polls.end()
+
+
+def test_a_press_never_released_holds_the_status_card_one_poll_interval(login, event):
+    """A pointer that never comes up holds the card no longer than one poll
+    interval, `state.STATUS_POLL_SECONDS`, from its pointerdown (#646's
+    Risks). The swap comes no sooner than the pointerdown's timeStamp plus
+    the bound, since a timer never fires early, and no later than one more
+    poll interval of slack after the later of that and the reply: the reply
+    comes after the bound under load, and then nothing holds it."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page, stretch=False)
+    lanes_change(page, polls, 6, 1)
+    press(page, start)
+    polls.answer(0)
+    lanes = page.locator("#timer-status [data-lane-count]")
+    expect(lanes).to_have_text("6 lanes")
+    log = polls.log()
+    down = after(log, "down")
+    bound_ms = timer_state.STATUS_POLL_SECONDS * 1000
+    swap = swaps_since(log, down)[0]
+    reply = log[after(log, "reply", down)]
+    assert swap["at"] >= log[down]["at"] + bound_ms, log
+    assert swap["at"] <= max(log[down]["at"] + bound_ms, reply["at"]) + bound_ms, log
+    page.mouse.move(1, 1)
+    page.mouse.up()
+    polls.end()
 
 
 # ----- the timer test --------------------------------------------------------------
