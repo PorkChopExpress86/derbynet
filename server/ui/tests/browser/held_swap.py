@@ -37,7 +37,6 @@ class HeldReplies:
     def __init__(self, page, section_id: str, pattern: str):
         self.page = page
         self.held = []
-        self.answered = 0
         self.section_id = section_id
         self.pattern = pattern
         page.evaluate(SWAP_LOG, section_id)
@@ -58,7 +57,6 @@ class HeldReplies:
         """Let request `index` through, and wait until htmx has handled its
         reply."""
         self.held[index].continue_()
-        self.answered = index + 1
         self.page.wait_for_function(
             "n => window.swapLog.filter((r) => r.what === 'reply').length >= n",
             arg=index + 1,
@@ -74,8 +72,7 @@ class HeldReplies:
         )
 
     def end(self):
-        for route in self.held[self.answered :]:
-            route.continue_()
+        # Playwright lets each request still held go on when its route goes.
         self.page.unroute(self.pattern)
 
     def log(self) -> list[dict]:
