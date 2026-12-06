@@ -16,7 +16,7 @@ document.addEventListener('alpine:init', () => {
   // hidden, as #50's risks ask, since every manager watching it polls.
   //
   // While a pointer is down on Start Race, the card's swap waits, at most one
-  // poll interval (D102, #646, `holdSwapsUnderPress` in app.js).
+  // poll interval (D102, D156, #646, `holdSwapsUnderPress` in app.js).
   Alpine.data('timerStatus', (serverNow, contact, logUrl, pollSeconds) => ({
     offset: serverNow - Date.now() / 1000,
     pressBound: pollSeconds * 1000,

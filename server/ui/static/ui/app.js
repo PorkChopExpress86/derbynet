@@ -51,9 +51,9 @@ window.derbynet = {
 // kiosk's data changes under it: it rebuilds every kiosk's controls with
 // `.empty()` (kiosk-dashboard.js:99) when its hash of the kiosks changes
 // (kiosk-dashboard.js:76-92). #646 holds the timer status card's poll and the
-// photo racer sheet's list the same way (D102); PHP's pages have neither swap
-// (#646's probe). Only the newest reply held is kept, and a reply swapped in
-// unheld drops it.
+// photo racer sheet's list the same way (D102, D156); PHP's pages have
+// neither swap (#646's probe). Only the newest reply held is kept, and a reply
+// swapped in unheld drops it.
 //
 // The press ends on the control's click, once its own handlers and default
 // action have run; when the pointer leaves the control while still down,

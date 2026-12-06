@@ -7,7 +7,7 @@ const UPLOAD_TIMEOUT_MS = 60000;
 
 // While a pointer is down on a racer choice in the photo's racer sheet, a
 // search's reply waits to swap the list, so the tap assigns the racer it went
-// down on (D102, #646, `holdSwapsUnderPress` in app.js). The list is in the
+// down on (D102, D156, #646, `holdSwapsUnderPress` in app.js). The list is in the
 // open sheet, which `derbynet.pollable` refuses, so the held list is applied
 // whatever is open. Held at most 2 s, the bound the kiosk board's and the
 // timer card's 2 s polls give theirs.
