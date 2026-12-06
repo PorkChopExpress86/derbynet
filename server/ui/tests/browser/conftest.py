@@ -1185,8 +1185,14 @@ def page(browser, live_server, size, page_errors):
         if getattr(page, "blocker", None) and WEBKIT_BLOCKED_LINE.fullmatch(msg.text):
             return
         text, url = msg.text, msg.location.get("url", "")
-        if text in WEBKIT_HTMX_ERROR and in_flight.hold_with(
-            in_flight.xhr_frame, lambda: page_errors.console_error(text, url)
+        if text in WEBKIT_HTMX_ERROR and (
+            # An htmx request the document started as it was left: WebKit
+            # fails it with no request, where Chromium sends nothing
+            # (`test_an_htmx_request_as_the_page_leaves_is_no_page_error`).
+            page.main_frame in in_flight.leaving
+            or in_flight.hold_with(
+                in_flight.xhr_frame, lambda: page_errors.console_error(text, url)
+            )
         ):
             return
         page_errors.console_error(text, url)

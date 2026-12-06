@@ -2274,6 +2274,76 @@ def test_a_refused_fetch_once_the_page_has_loaded_is_a_page_error(
     page_errors.errors.clear()
 
 
+def test_an_htmx_request_as_the_page_leaves_is_no_page_error(page, page_errors, event):
+    """An htmx request a page's poll starts once its navigation is under
+    way: WebKit fails its XMLHttpRequest with no request, which htmx logs
+    as `htmx:afterRequest` and `htmx:sendError`, where Chromium sends
+    nothing, as the timer test page's poll showed on a `goto` away from it
+    (`test_the_help_link_opens_the_quick_reference_on_every_manager_page`,
+    #653)."""
+    page.goto("/login/")
+    page.evaluate(
+        """() => {
+          const poll = document.createElement('div');
+          poll.setAttribute('hx-get', '/login/?as-it-leaves');
+          poll.setAttribute('hx-trigger', 'every 5ms');
+          poll.setAttribute('hx-swap', 'none');
+          document.body.append(poll);
+          htmx.process(poll);
+        }"""
+    )
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+def test_a_failed_htmx_request_on_a_page_not_left_is_a_page_error(
+    page, page_errors, event
+):
+    """The htmx errors `test_an_htmx_request_as_the_page_leaves_is_no_page_error`
+    drops are page errors for a request that fails on a page nobody is
+    leaving (#653)."""
+    page.route("**/refused-request", lambda route: route.abort())
+    # The refusal's own failure and console line, which come in no set order.
+    page_errors.allow(
+        r"refused-request|^console: Failed to load resource: net::ERR_FAILED$"
+    )
+    page.goto("/login/")
+    with page.expect_event("console", lambda m: m.text == "htmx:sendError"):
+        page.evaluate(
+            """() => {
+              const d = document.createElement('div');
+              d.setAttribute('hx-get', '/refused-request');
+              d.setAttribute('hx-trigger', 'go');
+              d.setAttribute('hx-swap', 'none');
+              document.body.append(d);
+              htmx.process(d);
+              htmx.trigger(d, 'go');
+            }"""
+        )
+    page.in_flight.report_held()
+    # one read: htmx logged its pair before the awaited sendError.
+    assert page_errors.errors == [
+        "console: htmx:afterRequest",
+        "console: htmx:sendError",
+    ]
+    page_errors.errors.clear()
+
+
+def test_a_console_error_as_the_page_leaves_is_a_page_error(page, page_errors, event):
+    """Only htmx's errors are dropped as the page is left: the page's own
+    console error then is a page error, each one the browser logs (#653)."""
+    logged = []
+    page.on("console", lambda m: m.text == "as-it-leaves" and logged.append(m.text))
+    page.goto("/login/")
+    page.evaluate("() => setInterval(() => console.error('as-it-leaves'), 5)")
+    page.goto("/login/?next")
+    page.in_flight.report_held()
+    # one read: the old document's lines came before the commit the goto waited for.
+    assert page_errors.errors == [f"console: {text}" for text in logged]
+    page_errors.errors.clear()
+
+
 def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
     """A fetch a page's poll starts once its navigation is under way:
     WebKit refuses it with the page error "URL due to access control

@@ -542,6 +542,10 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " page no frames (#553, a port fix as #64's are); PHP keeps it off"
         " the page, as website/js/circular-frame-buffer.js does"
         " (website/js/circular-frame-buffer.js:19).",
+        "D12: a ring video with no frame for 2 s gets its stream again, since"
+        " WebKit can leave it at readyState 0 for good (#653, a port fix as"
+        " #64's are); PHP's ring gives its video the stream once and never"
+        " again (website/js/circular-frame-buffer.js:44-48).",
         "D9: the camera-change handler goes on once the camera picker is"
         " built, since WebKit fires devicechange as the first grant names the"
         " cameras, which replaced the remembered choice (#553); PHP's goes on"
