@@ -551,6 +551,25 @@ def test_a_press_on_start_race_that_spans_a_status_swap_still_taps(login, event)
     polls.end()
 
 
+def test_a_space_press_on_start_race_that_spans_a_status_swap_still_taps(login, event):
+    """D125 on the status card (#646): Space goes down on a focused Start
+    Race before the card's poll brings a change and comes up after it, and
+    Start Race's POST still goes out. Without the hold the swap moved the
+    focus to the page's body, and the keyup there clicked nothing."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    start.focus()
+    page.keyboard.down(" ")
+    polls.answer(0)
+    page.keyboard.up(" ")
+    polls.settled()
+    log = polls.log()
+    assert "/timer/start/" in [r["path"] for r in log if r["what"] == "send"], log
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
+    polls.end()
+
+
 def test_a_press_moved_off_start_race_applies_only_the_newest_held_card(login, event):
     """Two polls bring a change while the mouse is down on Start Race, 6
     lanes and then 8. The mouse then moves off Start Race, which ends the
@@ -596,6 +615,48 @@ def test_a_press_outside_the_status_card_holds_nothing(login, event):
     assert after(log, "reply", down) < after(log, "swap", down), log
     page.mouse.move(1, 1)
     page.mouse.up()
+    polls.end()
+
+
+TOAST = '<div data-toast="info" role="status">Another section</div>'
+
+
+@pytest.mark.parametrize(
+    "swap, reply",
+    [
+        ("beforeend", TOAST),
+        ("none", f'<div hx-swap-oob="beforeend:#toasts">{TOAST}</div>'),
+    ],
+    ids=["target", "out-of-band"],
+)
+def test_a_swap_of_another_section_under_a_press_goes_through(
+    login, event, swap, reply
+):
+    """A reply that swaps #toasts while the mouse is down on Start Race,
+    as its own target or out of band (toast.html, which the timer's start
+    sends), swaps it in at once, and the card held under the press keeps
+    its 6 lanes for the press's end: the hold takes only the card's own
+    swaps (#646 review)."""
+    page = login("RaceCoordinator")
+    start, polls = remote_start_offered(page)
+    lanes_change(page, polls, 6, 1)
+    press(page, start)
+    polls.answer(0)
+    page.route(
+        "**/another-section/",
+        lambda route: route.fulfill(content_type="text/html", body=reply),
+    )
+    page.evaluate(
+        "swap => htmx.ajax('GET', '/another-section/', {target: '#toasts', swap})",
+        swap,
+    )
+    expect(page.locator("#toasts").get_by_text("Another section")).to_be_visible()
+    log = polls.log()
+    assert swaps_since(log, after(log, "down")) == [], log
+    heading = page.locator("#ts-h").bounding_box()  # one read: a point off
+    page.mouse.move(heading["x"] + 2, heading["y"] + heading["height"] / 2)
+    page.mouse.up()
+    expect(page.locator("#timer-status [data-lane-count]")).to_have_text("6 lanes")
     polls.end()
 
 

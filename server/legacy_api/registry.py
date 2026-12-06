@@ -497,6 +497,12 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " so the timer never hears of the change"
         " (racing/tests/test_timer_test_lanes.py).",
         "D72: the log tail stops while the page is hidden.",
+        "D102, D125: a press on Start Race, by a pointer or by Space, holds"
+        " the status card's swap until the press ends, at most one poll"
+        " interval, so the tap is not lost when a poll replaces the card"
+        " (ui/tests/browser/test_timer.py); PHP's page only shows and hides"
+        " its one Start Race button (timer-test.js:267-269), so no poll takes"
+        " the tap there.",
     ),
     "kiosk.php": (
         "D10: the 15 pages are rebuilt (ADR-10) behind a registry keyed by the"
