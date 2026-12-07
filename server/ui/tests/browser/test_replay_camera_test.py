@@ -1185,7 +1185,10 @@ def test_a_replay_between_remote_settings_plays(login, event):
         polling="raf",
         timeout=first_ms + 10000,
     )
-    expect(page.locator("#replay")).to_have_attribute("data-replay-state", "playing")
+    # A loaded station's ring holds few frames of the clip's 1.5 s, and so
+    # short a showing is over between two looks at the state: the clip's
+    # frame count, set as its playback starts, says it played.
+    page.wait_for_function("g_last_clip !== null && g_last_clip.frames !== undefined")
     expect(page.locator("#replay")).to_have_attribute(
         "data-replay-state", "setup", timeout=10000
     )
