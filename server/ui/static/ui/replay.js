@@ -217,7 +217,10 @@ function start_playback(clip, upload) {
       announce_to_interior('replay-ended');
       if (g_recorder) g_recorder.start_recording();
       set_replay_state(replay_el('replay-setup').hidden ? 'watching' : 'setup');
-      // A later clip still to play keeps its ring until it is done.
+      // A ring can hold a gigabyte of frames: once played, the clip lets go
+      // of it, so the camera's next ring replaces it. A later clip still to
+      // play keeps its own ring until it is done.
+      clip.ring = null;
       if (g_camera_test.restore_after_replay && g_last_clip === clip) restore_camera_choice();
     },
   });

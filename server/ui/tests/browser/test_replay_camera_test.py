@@ -29,7 +29,13 @@ from playwright.sync_api import expect
 
 from core.models import RaceSettings
 from ui.tests.browser.conftest import assert_accessible, close_tab, shoot
-from ui.tests.browser.test_replay import open_replay, saved_choice, stream_info
+from ui.tests.browser.test_replay import (
+    fast_replays,
+    open_replay,
+    replay_state,
+    saved_choice,
+    stream_info,
+)
 
 pytestmark = pytest.mark.chromium_only(
     reason="Chromium's fake camera at 30 fps (--use-fake-device-for-media-stream"
@@ -577,6 +583,35 @@ def test_a_camera_chosen_during_the_replay_that_stopped_a_test_stands(login, eve
         "width": 1280,
         "height": 720,
     }
+
+
+# The page's g_ variables, and each one's own fields, that hold
+# `window.played_ring`.
+HOLDS_PLAYED_RING = """() => Object.keys(window).filter((k) => {
+  if (!k.startsWith('g_')) return false;
+  const v = window[k];
+  return v === played_ring ||
+    (v !== null && typeof v == 'object' && Object.values(v).includes(played_ring));
+})"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_played_clip_lets_go_of_its_ring_once_the_camera_reopens(login, event):
+    """A ring can hold over a gigabyte of frames, so once its clip has
+    played and the camera reopens, nothing on the page still holds it."""
+    fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.wait_for_function("g_recorder && g_recorder.frames_captured() > 30")
+    page.evaluate("window.played_ring = g_recorder; on_replay('x')")
+    page.wait_for_function("g_last_clip.frames !== undefined")
+    expect(replay_state(page)).to_have_attribute(
+        "data-replay-state", "setup", timeout=10000
+    )
+    page.get_by_label("Resolution").select_option("1280x720")
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+    # one read: the camera has reopened on a new ring
+    assert page.evaluate(HOLDS_PLAYED_RING) == []
 
 
 # ----- the remote camera -----------------------------------------------------------
