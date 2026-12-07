@@ -32,9 +32,11 @@ import re
 import time
 
 import pytest
+from django.utils import timezone
 from playwright.sync_api import expect
 
 from core.models import RaceSettings
+from racing.services import replay
 from ui.tests.browser.conftest import (
     PLAIN_HTTP_HOST,
     assert_accessible,
@@ -471,6 +473,27 @@ def test_a_slow_upload_fits_the_upload_limit(settings, login, event, videos):
     assert page.evaluate("g_recorder.bitrate()") > 360000
     assert options["videoBitsPerSecond"] <= 360000, options
     assert 0 < video.stat().st_size < 1_000_000
+
+
+# Holds the fetches a page makes as it loads, so its first poll comes long
+# after its camera.
+HOLD_THE_FIRST_POLLS = """(() => {
+  const fetch = window.fetch;
+  window.fetch = (...args) => performance.now() >= 1500 ? fetch(...args)
+    : new Promise((resolve) => setTimeout(resolve, 1500 - performance.now()))
+      .then(() => fetch(...args));
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_open_replay_returns_a_page_the_server_sends_commands_to(login, event):
+    """#665: with the page's first poll held until long after its camera,
+    `open_replay` still returns a page that has polled, so the server queues
+    the commands of a heat driven next."""
+    page = login("RaceCoordinator")
+    page.add_init_script(HOLD_THE_FIRST_POLLS)
+    open_replay(page)
+    assert replay.connected(event.id, timezone.now())
 
 
 # A heat the timer stops at 9.999 s (D159).
