@@ -117,7 +117,7 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
 # Records what playback draws: the timestamp, in ms, of each VideoFrame drawn
 # on a canvas, and the rectangle each canvas is drawn at on another; counts
 # the frames the ring encodes, and those it asks to be keyframes; and keeps
-# each VideoDecoder made, whose frames come 300 ms late, as from a slow one.
+# each VideoDecoder made, whose frames come late, as from a slow one.
 RECORD_PLAYBACK = """(() => {
   window.__drawn = {frames: [], rects: []};
   const draw = CanvasRenderingContext2D.prototype.drawImage;

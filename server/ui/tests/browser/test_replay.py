@@ -633,9 +633,9 @@ RECORD_ENCODERS = """(() => {
 })()"""
 
 
-# The camera is a 640x480 canvas, `window.__camera`, that changes colour
-# every 33 ms and streams at 30 fps: a test resizes it, and its stream's
-# frames take the new size at once.
+# The camera is a 640x480 canvas, `window.__camera`, that changes colour as
+# it streams at 30 fps: a test resizes it, and its stream's frames take the
+# new size at once.
 CANVAS_CAMERA = """(() => {
   const canvas = document.createElement('canvas');
   canvas.width = 640;
@@ -757,8 +757,8 @@ def test_an_encoder_with_a_full_queue_is_given_no_frame(login, event):
     assert page.evaluate("g_recorder.frames_captured()") == 0
 
 
-# A VideoDecoder's eleventh chunk reaches it 300 ms late as four bytes,
-# which it fails to decode; the frames of the others are shown meanwhile.
+# A VideoDecoder's eleventh chunk reaches it late, as bytes it fails to
+# decode; the frames of the others are shown meanwhile.
 CORRUPT_THE_CHUNKS = """(() => {
   const decode = VideoDecoder.prototype.decode;
   VideoDecoder.prototype.decode = function (chunk) {
