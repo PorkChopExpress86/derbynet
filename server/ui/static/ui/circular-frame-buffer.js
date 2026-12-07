@@ -62,16 +62,12 @@ function choose_replay_config(config) {
   }, Promise.resolve(null));
 }
 
-// A frame comes at most this often. Animation frames land on the
-// display's 16.7 ms ticks, so a little slack keeps 30 fps from dropping to
-// 20.
-function replay_interval_ms(fps) {
-  return 1000 / Math.min(fps || 30, REPLAY_MAX_FPS) * 0.9;
-}
-
 function CircularFrameBuffer(stream, length_ms, fps) {
-  var interval_ms = replay_interval_ms(fps);
   var frame_rate = Math.min(fps || 30, REPLAY_MAX_FPS);
+  // A frame comes at most this often. Animation frames land on the
+  // display's 16.7 ms ticks, so a little slack keeps 30 fps from dropping
+  // to 20.
+  var interval_ms = 1000 / frame_rate * 0.9;
   var this_cfb = this;
   var now_msg = (new Date()).toTimeString().split(' ', 1)[0];
 
@@ -112,12 +108,12 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // Every chunk kept since the ring was made, for the camera test (#664).
   var captured = 0;
   var records = replay_records();
-  // The encoder, the size it is being set up for, the size it encodes, its
-  // bitrate, the decoder config of its latest keyframe, and when it was
-  // last asked for a keyframe.
+  // The encoder, the frame size it is being set up for, the frame size it
+  // encodes, its bitrate, the decoder config of its latest keyframe, and
+  // when it was last asked for a keyframe.
   var encoder = null;
-  var encoding = null;
-  var encodes = null;
+  var size_asked = null;
+  var size_encoded = null;
   var bitrate = 0;
   var decoder_config = null;
   var key_at = -Infinity;
@@ -271,11 +267,11 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // Frames that come while the codec is chosen are dropped.
   function configure_encoder(width, height) {
     var size = {width: width, height: height};
-    var rate = send_bitrate({width: width, height: height, frameRate: frame_rate});
-    encoding = size;
-    choose_replay_config({width: width, height: height, bitrate: rate, framerate: frame_rate,
-                          latencyMode: 'realtime'}).then(function (config) {
-      if (encoding !== size) return;
+    var rate = send_bitrate(Object.assign({frameRate: frame_rate}, size));
+    size_asked = size;
+    choose_replay_config(Object.assign({bitrate: rate, framerate: frame_rate, latencyMode: 'realtime'},
+                                       size)).then(function (config) {
+      if (size_asked !== size) return;
       if (!config) {
         fail('This browser cannot encode ' + width + ' × ' + height + ' for replay.');
         return;
@@ -283,7 +279,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       try {
         if (!encoder) encoder = new VideoEncoder({output: keep_chunk, error: encoder_failed});
         encoder.configure(config);
-        encodes = size;
+        size_encoded = size;
         bitrate = rate;
         key_at = -Infinity;
       } catch (error) {
@@ -297,7 +293,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // until the stream's size changes, so the camera test's ring rate fails.
   function encoder_failed(error) {
     encoder = null;
-    fail('The replay encoder stopped at ' + encoding.width + ' × ' + encoding.height +
+    fail('The replay encoder stopped at ' + size_asked.width + ' × ' + size_asked.height +
          ' (' + error.message + ').');
   }
 
@@ -317,11 +313,12 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   }
 
   function encode(frame, ts) {
-    if (!encoding || encoding.width != frame.displayWidth || encoding.height != frame.displayHeight) {
+    if (!size_asked || size_asked.width != frame.displayWidth ||
+        size_asked.height != frame.displayHeight) {
       configure_encoder(frame.displayWidth, frame.displayHeight);
       return;
     }
-    if (!encoder || encodes !== encoding || encoder.encodeQueueSize >= ENCODE_QUEUE_MAX) return;
+    if (!encoder || size_encoded !== size_asked || encoder.encodeQueueSize >= ENCODE_QUEUE_MAX) return;
     var key = ts - key_at >= REPLAY_KEYFRAME_MS;
     if (key) key_at = ts;
     encoder.encode(frame, {keyFrame: key});
@@ -413,7 +410,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     offscreen_video.remove();
     if (encoder) encoder.close();
     encoder = null;
-    encoding = null;
+    size_asked = null;
   };
 
   this.width = function () { return offscreen_video.width; };
