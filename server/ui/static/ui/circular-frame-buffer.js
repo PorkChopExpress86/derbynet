@@ -115,6 +115,8 @@ function CircularFrameBuffer(stream, length_ms, fps) {
           if (result.done) return ended();
           try {
             var now = performance.now();
+            if (read_at) gaps = [gaps[1], now - read_at];
+            read_at = now;
             if (recording && allowed(now)) capture(now, result.value);
           } finally {
             result.value.close();
@@ -129,8 +131,34 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     });
   }
   // A stream that gives no frame leaves its read waiting, with no frame on
-  // its way, so the wait for the reader ends after this long.
+  // its way, so the wait for the reader ends once the page has run with
+  // none for END_READING_MS, or for END_READING_GAPS times the longer of
+  // the last two gaps between frames if that is longer, END_READING_MAX_MS
+  // at most: a Remote Camera on a loaded machine sends a frame or two a
+  // second, in pairs. A page that was held up has not run: the frame waits
+  // behind what held it, and a timer that came due meanwhile runs first.
+  // So the time counts in steps, and a step that comes late counts none.
   var END_READING_MS = 250;
+  var END_READING_GAPS = 3;
+  var END_READING_MAX_MS = 5000;
+  var END_STEP_MS = 50;
+  var read_at = 0;
+  var gaps = [0, 0];
+  function runs_with_no_frame() {
+    return new Promise(function (ran) {
+      var left = Math.min(END_READING_MAX_MS,
+                          Math.max(END_READING_MS, END_READING_GAPS * Math.max(gaps[0], gaps[1])));
+      var stepped_at = performance.now();
+      (function step() {
+        setTimeout(function () {
+          var now = performance.now();
+          if (now - stepped_at < 2 * END_STEP_MS) left -= END_STEP_MS;
+          stepped_at = now;
+          if (left > 0) step(); else ran();
+        }, END_STEP_MS);
+      })();
+    });
+  }
   var BURST = 2;
   var allowance = BURST;
   var allowed_at = 0;
@@ -265,9 +293,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   this.end_stream = function () {
     recording = false;
     reads = false;
-    return Promise.race([read_ended, new Promise(function (waited) {
-      setTimeout(waited, END_READING_MS);
-    })]);
+    return Promise.race([read_ended, runs_with_no_frame()]);
   };
 
   // Stops the ring for good and takes its video out of the page, which a
