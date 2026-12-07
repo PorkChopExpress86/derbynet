@@ -151,7 +151,7 @@ def test_a_collection_lists_no_case_at_a_size_the_test_does_not_name():
             "-q",
             "-k",
             "test_the_camera_page or test_the_delay_counts_after_the_post_roll"
-            " or test_the_page_cuts_a_clip_as_the_service_does",
+            " or test_an_upload_keeps_its_clip_under_the_upload_limit",
             "ui/tests/browser/test_replay.py",
         ],
         cwd=SERVER_DIR,
@@ -164,17 +164,12 @@ def test_a_collection_lists_no_case_at_a_size_the_test_does_not_name():
     ids = [line for line in result.stdout.splitlines() if "::" in line]
     replay = "ui/tests/browser/test_replay.py::"
     assert ids == [
+        *(
+            f"{replay}test_an_upload_keeps_its_clip_under_the_upload_limit"
+            f"[desktop-chromium-{case}]"
+            for case in ("100-12441600", "50-12441600", "10-6000000")
+        ),
         f"{replay}test_the_camera_page[phone-chromium]",
         f"{replay}test_the_camera_page[desktop-chromium]",
-        *(
-            f"{replay}test_the_page_cuts_a_clip_as_the_service_does"
-            f"[desktop-chromium-{clip}]"
-            for clip in (
-                "4000-2000-10000",
-                "4000-2000-5000",
-                "9000-3000-10000",
-                "500-0-300",
-            )
-        ),
         f"{replay}test_the_delay_counts_after_the_post_roll[desktop-chromium]",
     ], result.stdout
