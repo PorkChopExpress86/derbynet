@@ -1,14 +1,14 @@
 // The replay page's ring of recent camera frames (#53), ported from
 // website/js/circular-frame-buffer.js.
 //
-// Each animation frame draws the stream into an offscreen canvas and keeps
-// its pixels, at most `fps` frames a second, in a ring that holds
-// `length_ms` of video. Frame times are animation-frame timestamps, the
-// clock of performance.now(). Where the browser has
-// requestVideoFrameCallback, an animation frame keeps a frame only when
-// the camera has sent a new one since the last, so a 30 fps camera in a
-// 60 fps ring fills it at 30, with no copies (#664); elsewhere it keeps one
-// each animation frame, as PHP's does (website/js/circular-frame-buffer.js:63-85).
+// The ring draws the stream into an offscreen canvas and keeps its pixels,
+// at most `fps` frames a second, in a ring that holds `length_ms` of video.
+// Frame times are rendering timestamps, the clock of performance.now().
+// Where the browser has requestVideoFrameCallback, the ring keeps each
+// frame the video presents, so a 30 fps camera in a 60 fps ring fills it
+// at 30, with no copies, and frames that come in a burst, as a remote
+// camera's do, are all kept (#664); elsewhere it keeps one each animation
+// frame, as PHP's does (website/js/circular-frame-buffer.js:63-85).
 //
 // PHP played the last `length_ms` before recording stopped. A clip is now
 // a time window (D18): playback(canvas, {start, end, ...}) shows the frames
@@ -77,20 +77,31 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var recording = false;
   // Every frame captured since the ring was made, for the camera test (#664).
   var captured = 0;
-  // Whether the camera has sent a frame since the last one kept. Each
-  // stream the video gets starts its own callback loop, and an older
-  // loop stops.
+  // Keeps each frame the video presents. Each stream the video gets starts
+  // its own callback loop, and an older loop stops.
   var counts_camera_frames = typeof offscreen_video.requestVideoFrameCallback == 'function';
-  var camera_frame_new = false;
   var frame_loop = 0;
   function watch_camera_frames() {
     if (!counts_camera_frames) return;
     var loop = ++frame_loop;
-    offscreen_video.requestVideoFrameCallback(function on_frame() {
+    offscreen_video.requestVideoFrameCallback(function on_frame(now) {
       if (loop != frame_loop) return;
-      camera_frame_new = true;
+      if (recording && allowed(now)) capture(now);
       offscreen_video.requestVideoFrameCallback(on_frame);
     });
+  }
+  // A camera's frames may come BURST at a time, but the ring keeps no more
+  // than one each interval_ms on average, the rate its slots hold; the two
+  // spare slots hold a burst.
+  var BURST = 2;
+  var allowance = BURST;
+  var allowed_at = 0;
+  function allowed(ts) {
+    allowance = Math.min(BURST, allowance + (ts - allowed_at) / interval_ms);
+    allowed_at = ts;
+    if (allowance < 1) return false;
+    allowance -= 1;
+    return true;
   }
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
@@ -140,6 +151,26 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
   }
 
+  // Keeps the video's frame now, at `ts`.
+  function capture(ts) {
+    try {
+      fit_to_stream();
+      if (offscreen_canvas.width > 0 && offscreen_canvas.height > 0 &&
+          offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA) {
+        offscreen_context.drawImage(offscreen_video, 0, 0);
+        frames[frame_index] = offscreen_context.getImageData(
+          0, 0, offscreen_canvas.width, offscreen_canvas.height);
+        frame_times[frame_index] = ts;
+        last_recorded_frame_index = frame_index;
+        ++captured;
+        frame_index = (frame_index + 1) % frames.length;
+      }
+    } catch (error) {
+      console.log('CFB ' + now_msg + ' caught error ' + error.message +
+                  ' at frame_index ' + frame_index);
+    }
+  }
+
   function recording_callback(ts) {
     report_fps(ts, 'rec ');
     if (!recording) return;
@@ -155,24 +186,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
         watch_camera_frames();
         offscreen_video.play().catch(function () {});
       }
-      try {
-        fit_to_stream();
-        if (offscreen_canvas.width > 0 && offscreen_canvas.height > 0 &&
-            offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA &&
-            (camera_frame_new || !counts_camera_frames)) {
-          camera_frame_new = false;
-          offscreen_context.drawImage(offscreen_video, 0, 0);
-          frames[frame_index] = offscreen_context.getImageData(
-            0, 0, offscreen_canvas.width, offscreen_canvas.height);
-          frame_times[frame_index] = ts;
-          last_recorded_frame_index = frame_index;
-          ++captured;
-          frame_index = (frame_index + 1) % frames.length;
-        }
-      } catch (error) {
-        console.log('CFB ' + now_msg + ' caught error ' + error.message +
-                    ' at frame_index ' + frame_index);
-      }
+      if (!counts_camera_frames) capture(ts);
     }
 
     if (this_cfb === window.g_recorder) {

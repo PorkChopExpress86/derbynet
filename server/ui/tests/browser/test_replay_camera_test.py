@@ -218,6 +218,51 @@ def test_a_ring_keeps_camera_frames_not_animation_frames(login, event):
     assert 0 < rate < 33, rate
 
 
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_keeps_camera_frames_that_come_in_bursts(login, event):
+    """A remote camera's frames come in bursts. Here 30 a second come three
+    at a time, 17 ms apart, so the video presents each on its own display
+    frame, one after another; the ring keeps them all, where keeping one
+    each other display frame kept 20 of the 30."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    # one read: the measurement settles once
+    m = page.evaluate(
+        """async () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 240;
+          const context = canvas.getContext('2d');
+          const stream = canvas.captureStream(0);
+          const track = stream.getVideoTracks()[0];
+          let n = 0;
+          function draw() {
+            context.fillStyle = ++n % 2 ? 'red' : 'blue';
+            context.fillRect(0, 0, 320, 240);
+            track.requestFrame();
+          }
+          const bursts = setInterval(() => {
+            draw();
+            setTimeout(draw, 17);
+            setTimeout(draw, 34);
+          }, 100);
+          g_recorder.release();
+          g_recorder = new CircularFrameBuffer(stream, 6000, 30);
+          g_recorder.start_recording();
+          try {
+            const setting = {width: 320, height: 240, frameRate: 30};
+            return await measure_camera(
+              stream, null, 3000, {ring: g_recorder, clip_ms: 6000, setting});
+          } finally {
+            clearInterval(bursts);
+          }
+        }"""
+    )
+    assert m["frame_rate_measured"] and m["ring_rate_measured"], m
+    assert m["frame_rate"] > 25, m
+    assert abs(m["ring_rate"] - m["frame_rate"]) <= 0.1 * m["frame_rate"], m
+
+
 # A canvas stream at 320x240 measured with a ring and, with `link`, a
 # connection whose getStats() gives 1 Mbps and answers after `delay` ms.
 # The ring captures 50 frames a second. With `frames` set, the measuring
