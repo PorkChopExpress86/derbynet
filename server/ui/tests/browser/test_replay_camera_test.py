@@ -84,10 +84,9 @@ def status(page):
 
 
 RECOMMEND = """(cases) => {
-  const budget = 2e9;
   function passing(s) {
     return {width: s.width, height: s.height, frame_rate: s.frameRate,
-            frame_rate_measured: true, ring_rate: s.frameRate, ring_bytes: budget,
+            frame_rate_measured: true, ring_rate: s.frameRate, ring_bytes: 0,
             exposure_control: false,
             link: {bitrate: 1e6, frames_dropped: 0,
                    frames_decoded: 1000, packets_lost: 0, packets_received: 1000,
@@ -98,22 +97,22 @@ RECOMMEND = """(cases) => {
   for (const [name, change] of Object.entries(cases)) {
     const results = CAMERA_LADDER.map((s) => ({setting: s, measurement: passing(s)}));
     new Function('m', 's', change)(results[0].measurement, results[0].setting);
-    const found = recommend(results, budget);
+    const found = recommend(results);
     out[name] = {chosen: found.chosen, first: found.rows[0].failures,
                  result: result_text(found.rows[0])};
   }
-  out.budgets = [undefined, 2, 4, 8, 16].map(camera_budget_bytes);
   const unmeasured = CAMERA_LADDER.map((s) => (
     {setting: s, measurement: {...passing(s), frame_rate_measured: false}}));
-  out.unmeasured = recommend(unmeasured, budget).chosen;
+  out.unmeasured = recommend(unmeasured).chosen;
   return out;
 }"""
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_recommend_names_each_check_that_fails_alone(login, event):
-    """The ticket's six cases each fail one check of the first setting, so
-    the second is chosen; each has a near miss that passes."""
+    """#664's cases, but its memory check, which #665 dropped, each fail
+    one check of the first setting, so the second is chosen; each has a
+    near miss that passes."""
     page = login("RaceCoordinator")
     open_replay(page)
     # one read: recommend() is a pure function of the cases sent
@@ -126,7 +125,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             "rate at 90 percent": "m.frame_rate = 0.9 * s.frameRate;",
             "ring under 90 percent": "m.ring_rate = 0.9 * s.frameRate - 0.1;",
             "ring at 90 percent": "m.ring_rate = 0.9 * s.frameRate;",
-            "memory over": "m.ring_bytes = 2e9 + 1;",
             "loss at 1 percent": "m.link.packets_lost = 10;",
             "loss under 1 percent": "m.link.packets_lost = 9;",
             "dropped at 2 percent": "m.link.frames_dropped = 20;",
@@ -150,7 +148,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
         "smaller size": "size",
         "rate under 90 percent": "frame rate",
         "ring under 90 percent": "ring rate",
-        "memory over": "memory",
         "loss at 1 percent": "loss",
         "dropped at 2 percent": "dropped frames",
     }
@@ -199,7 +196,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     )
     assert found["held back by nothing"]["result"] == rate
     assert found["unmeasured"] == {"width": 1920, "height": 1080, "frameRate": 30}
-    assert found["budgets"] == [1e9, 5e8, 1e9, 2e9, 2e9]
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -583,17 +579,14 @@ KEPT = re.compile(
     r"^Kept (\d+) × (\d+), 30 fps as the setting\. This browser remembers it\.$"
 )
 NONE_PASSED = "No setting passed every check, so your previous choice stays."
-MEMORY_FAILURE = "The replay clip needs more memory than this station can spare."
-# The encoded bytes the ring holds (#665), which a few seconds at any
-# setting of the ladder keep far under the 2 GB budget.
+# The encoded bytes the ring holds (#665).
 MEMORY_HELD = re.compile(r"^\d+\.\d MB held$")
 
 
 def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
-    settings. The ring holds its clip encoded (#665), so no setting fails
-    the memory check (its budget is 2 GB at most).
-    Which setting passes, if any, depends on how fast this machine records
+    settings. The Memory column shows the encoded bytes the ring holds
+    (#665). Which setting passes, if any, depends on how fast this machine records
     under its load, so the test asserts the rule: the first setting that
     passes is kept and survives a reload, every setting before it failed a
     check it names, and with none passing the operator's choice stays."""
@@ -621,7 +614,6 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
     )
     for r in tried:
         assert MEMORY_HELD.match(r["memory"]), r
-        assert MEMORY_FAILURE not in r["text"], r
     kept = KEPT.match(status(page).inner_text())
     if kept is None:
         assert [r["result"] for r in tried] == ["fail"] * len(tried), tried

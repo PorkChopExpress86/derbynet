@@ -564,7 +564,6 @@ function start_camera_test(ladder) {
   var capabilities = !remote && track && track.getCapabilities ? track.getCapabilities() : {};
   var run = ++g_camera_test.run;
   var settings = ladder ? CAMERA_LADDER : [chosen_size()];
-  var budget = camera_budget_bytes(navigator.deviceMemory);
   var results = [];
   g_camera_test.state = 'testing';
   g_camera_test.reopens = ladder;
@@ -576,7 +575,7 @@ function start_camera_test(ladder) {
 
   function step(index) {
     if (run != g_camera_test.run) return;
-    var found = recommend(results, budget);
+    var found = recommend(results);
     draw_camera_results(found.rows, remote);
     if (index == settings.length || (ladder && found.chosen)) {
       finish(found);
