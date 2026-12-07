@@ -742,6 +742,24 @@ def test_the_camera_answers_stats_with_what_the_table_shows(replay_and_camera):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_overlapping_stats_requests_each_get_the_camera_answer(replay_and_camera):
+    """A superseded measurement can ask for the camera's figures while the
+    current one waits; neither loses the answer."""
+    page, camera = replay_and_camera
+    choose_remote(page, "640x480", "30")
+    answers = page.evaluate(
+        """async () => {
+          const first = g_remote_poller.camera_stats(10000);
+          await new Promise((r) => setTimeout(r, 200));
+          const second = g_remote_poller.camera_stats(10000);
+          return [await first, await second];
+        }"""
+    )
+    assert all(a and "qualityLimitationReason" in a for a in answers), answers
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
     """D157: a viewer gone without a bye leaves when its connection fails."""
     page, camera = replay_and_camera

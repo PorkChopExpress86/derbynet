@@ -20,7 +20,9 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   // Once closed, a message that comes late builds no connection and hands
   // over no stream.
   var closed = false;
-  // Resolves the camera test's request for the camera's figures (#664).
+  // The camera test's request for the camera's figures still waiting for
+  // its answer (#664), and what resolves it.
+  var pending_stats = null;
   var on_stats = null;
 
   // Messages are handled one at a time: an offer's answer is set before the
@@ -124,19 +126,24 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
 
   // Asks the camera for its sender's figures, which only it knows: what
   // limits its encoder and the bitrate it estimates it can send (#664).
-  // Resolves to its answer, or null after `ms`.
+  // Resolves to its answer, or null after `ms`. A request made while one
+  // waits shares its answer, which says how the camera sends now, whoever
+  // asked.
   this.camera_stats = function (ms) {
     if (!poller) return Promise.resolve(null);
-    return new Promise(function (resolve) {
-      var timer = setTimeout(function () { on_stats = null; resolve(null); }, ms);
+    if (pending_stats) return pending_stats;
+    pending_stats = new Promise(function (resolve) {
+      var timer = setTimeout(function () { on_stats(null); }, ms);
       on_stats = function (stats) {
         clearTimeout(timer);
         on_stats = null;
+        pending_stats = null;
         resolve(stats);
       };
       logsent('stats');
       poller.send_message({recipient: 'camera-replay', type: 'stats', from: viewer_id});
     });
+    return pending_stats;
   };
 
   // Says bye first, so the camera no longer counts this viewer's size
