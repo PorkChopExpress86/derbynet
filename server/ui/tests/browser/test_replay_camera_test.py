@@ -3,8 +3,10 @@ at 30 fps, as the owner's webcam gives at most.
 
 - `recommend` names each check that fails alone, and an all-passing ladder
   gives its first setting.
-- The ring keeps camera frames, not animation frames, all of them when
-  they come in bursts, and a measurement's window, its wait for the size
+- The ring keeps camera frames, not animation frames: each frame of the
+  track, in pairs faster than the display shows too, closing each one it
+  reads; with no MediaStreamTrackProcessor, each frame its video presents
+  when they come in bursts. A measurement's window, its wait for the size
   and its rates hold under stubbed timing.
 - Find the best setting with a local camera fills the table, keeps the
   first setting that passes, if any, and remembers it; with the Remote
@@ -238,14 +240,17 @@ def test_a_ring_keeps_camera_frames_not_animation_frames(login, event):
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_ring_keeps_camera_frames_that_come_in_bursts(login, event):
-    """A remote camera's frames come in bursts. Here 30 a second come three
-    at a time, 17 ms apart, so the video presents each on its own display
-    frame, one after another; the ring keeps each one the page sees, where
-    keeping one each other display frame kept 20 of the 30. The count to
-    match is the frames a second video of the stream shows the page's
-    callbacks, not the video's presented frames: a loaded machine's main
-    thread misses display frames that the compositor still presents."""
+    """A browser with no MediaStreamTrackProcessor keeps each frame its
+    video presents. A remote camera's frames come in bursts. Here 30 a
+    second come three at a time, 17 ms apart, so the video presents each on
+    its own display frame, one after another; the ring keeps each one the
+    page sees, where keeping one each other display frame kept 20 of the
+    30. The count to match is the frames a second video of the stream
+    shows the page's callbacks, not the video's presented frames: a loaded
+    machine's main thread misses display frames that the compositor still
+    presents."""
     page = login("RaceCoordinator")
+    page.add_init_script("delete window.MediaStreamTrackProcessor;")
     open_replay(page)
     # one read: the counts settle once
     counts = page.evaluate(
@@ -297,6 +302,110 @@ def test_a_ring_keeps_camera_frames_that_come_in_bursts(login, event):
     )
     assert counts["seen"] > 30, counts
     assert abs(counts["kept"] - counts["seen"]) <= 0.1 * counts["seen"], counts
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_keeps_frames_that_come_faster_than_the_display_shows(login, event):
+    """The owner's remote camera sent its frames in pairs, which a video
+    presents within one rendering step, so its callbacks, and the ring
+    with them, saw one of each pair. Here 30 a second come two at a time,
+    5 ms apart, and the ring keeps what a MediaStreamTrackProcessor on
+    the same track reads in the same 3 s."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    # one read: the counts settle once
+    counts = page.evaluate(
+        """async () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 240;
+          const context = canvas.getContext('2d');
+          const stream = canvas.captureStream(0);
+          const track = stream.getVideoTracks()[0];
+          let n = 0;
+          function draw() {
+            context.fillStyle = ++n % 2 ? 'red' : 'blue';
+            context.fillRect(0, 0, 320, 240);
+            track.requestFrame();
+          }
+          const pairs = setInterval(() => {
+            draw();
+            setTimeout(draw, 5);
+          }, 66);
+          g_recorder.release();
+          g_recorder = new CircularFrameBuffer(stream, 6000, 30);
+          g_recorder.start_recording();
+          const reader = new MediaStreamTrackProcessor({track}).readable.getReader();
+          let read = 0;
+          let counting = false;
+          (async () => {
+            for (;;) {
+              const {done, value} = await reader.read();
+              if (done) return;
+              value.close();
+              if (counting) ++read;
+            }
+          })();
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          await wait(1000);
+          const kept_before = g_recorder.frames_captured();
+          counting = true;
+          await wait(3000);
+          counting = false;
+          const kept = g_recorder.frames_captured() - kept_before;
+          clearInterval(pairs);
+          await reader.cancel();
+          return {read, kept, counts: g_recorder.counts_camera_frames()};
+        }"""
+    )
+    assert counts["counts"] is True
+    assert counts["read"] > 45, counts
+    assert counts["kept"] >= 0.9 * counts["read"], counts
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_closes_each_frame_it_reads(login, event):
+    """A VideoFrame holds its camera buffer until it is closed. A 10 fps
+    ring of the 30 fps camera closes each frame it reads, the two of three
+    it skips too, and a released ring leaves none open."""
+    page = login("RaceCoordinator")
+    page.add_init_script(
+        """(() => {
+          window.frames_read = 0;
+          window.frames_closed = 0;
+          const read = ReadableStreamDefaultReader.prototype.read;
+          ReadableStreamDefaultReader.prototype.read = function () {
+            return read.call(this).then((result) => {
+              if (result.value instanceof VideoFrame) ++frames_read;
+              return result;
+            });
+          };
+          const close = VideoFrame.prototype.close;
+          VideoFrame.prototype.close = function () {
+            ++frames_closed;
+            return close.call(this);
+          };
+        })();"""
+    )
+    open_replay(page)
+    # one read: the counts settle once the ring is released
+    counts = page.evaluate(
+        """async () => {
+          const stream = document.getElementById('preview').srcObject;
+          g_recorder.release();
+          const ring = g_recorder = new CircularFrameBuffer(stream, 6000, 10);
+          ring.start_recording();
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          await wait(3000);
+          const kept = ring.frames_captured();
+          ring.release();
+          await wait(500);
+          return {kept, read: frames_read, closed: frames_closed};
+        }"""
+    )
+    assert counts["read"] > 30, counts
+    assert 0 < counts["kept"] < 0.6 * counts["read"], counts
+    assert counts["closed"] == counts["read"], counts
 
 
 # A canvas stream at 320x240 measured with a ring and, with `link`, a
@@ -513,11 +622,14 @@ def test_test_this_setting_measures_the_open_camera_and_keeps_the_choice(login, 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
-    """Without requestVideoFrameCallback the ring keeps a frame each
-    animation frame and the camera's rate is the one it reports, so the
-    table says neither rate was measured."""
+    """Without MediaStreamTrackProcessor and requestVideoFrameCallback the
+    ring keeps a frame each animation frame and the camera's rate is the
+    one it reports, so the table says neither rate was measured."""
     page = login("RaceCoordinator")
-    page.add_init_script("delete HTMLVideoElement.prototype.requestVideoFrameCallback;")
+    page.add_init_script(
+        "delete window.MediaStreamTrackProcessor;"
+        "delete HTMLVideoElement.prototype.requestVideoFrameCallback;"
+    )
     open_replay(page)
     page.get_by_role("button", name="Test this setting").click()
     tried = finished_one(page)

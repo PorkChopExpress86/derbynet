@@ -552,8 +552,10 @@ def test_a_stopped_ring_replaced_leaves_one_video(login, event):
 # Counts the streams the ring's video is given, in `window.ring_streams`,
 # and gives it an empty one the first time, so it stays at readyState 0 with
 # no frame, as WebKit left it now and then under load while the preview
-# played the camera (#653).
+# played the camera (#653). WebKit's page has no MediaStreamTrackProcessor,
+# and a ring that reads its track with one takes no frame from its video.
 STALL_THE_FIRST_RING_STREAM = """(() => {
+  delete window.MediaStreamTrackProcessor;
   const media = HTMLMediaElement.prototype;
   const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
   window.ring_streams = 0;

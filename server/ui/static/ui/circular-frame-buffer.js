@@ -3,11 +3,13 @@
 //
 // The ring draws the stream into an offscreen canvas and keeps its pixels,
 // at most `fps` frames a second, in a ring that holds `length_ms` of video.
-// Frame times are rendering timestamps, the clock of performance.now().
-// Where the browser has requestVideoFrameCallback, the ring keeps each
-// frame the video presents, so a 30 fps camera in a 60 fps ring fills it
-// at 30, with no copies, and frames that come in a burst, as a remote
-// camera's do, are all kept (#664); elsewhere it keeps one each animation
+// Frame times are on the clock of performance.now(). Where the browser has
+// MediaStreamTrackProcessor, the ring reads each frame of the stream's
+// track, so a 30 fps camera in a 60 fps ring fills it at 30, with no
+// copies, and a remote camera's frames, which come in pairs that a video
+// presents in one rendering step, are all kept (#664). Without it the ring
+// keeps each frame its video presents (requestVideoFrameCallback), which
+// is one of such a pair; without that too it keeps one each animation
 // frame, as PHP's does (website/js/circular-frame-buffer.js:63-85).
 //
 // PHP played the last `length_ms` before recording stopped. A clip is now
@@ -77,18 +79,51 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var recording = false;
   // Every frame captured since the ring was made, for the camera test (#664).
   var captured = 0;
+  var reads_track = typeof MediaStreamTrackProcessor == 'function';
+  var watches_video = !reads_track &&
+      typeof offscreen_video.requestVideoFrameCallback == 'function';
+  var counts_camera_frames = reads_track || watches_video;
   // Keeps each frame the video presents. Each stream the video gets starts
   // its own callback loop, and an older loop stops.
-  var counts_camera_frames = typeof offscreen_video.requestVideoFrameCallback == 'function';
   var frame_loop = 0;
   function watch_camera_frames() {
-    if (!counts_camera_frames) return;
+    if (!watches_video) return;
     var loop = ++frame_loop;
     offscreen_video.requestVideoFrameCallback(function on_frame(now) {
       if (loop != frame_loop) return;
-      if (recording && allowed(now)) capture(now);
+      if (recording && allowed(now)) capture(now, offscreen_video);
       offscreen_video.requestVideoFrameCallback(on_frame);
     });
+  }
+  // Keeps each frame of the track. A frame's time is performance.now() when
+  // it is read, the clock a clip's start and end are on: a VideoFrame's own
+  // timestamp is on another clock, for a remote camera the sender's, which
+  // need not keep step with this one. Each frame is closed as soon as it is
+  // drawn or skipped, since an open one holds its camera buffer.
+  var track_reader = null;
+  function read_track_frames() {
+    var reader = track_reader = new MediaStreamTrackProcessor(
+      {track: stream.getVideoTracks()[0], maxBufferSize: BURST}).readable.getReader();
+    (function read_next() {
+      reader.read().then(function (result) {
+        if (result.done) return;
+        try {
+          var now = performance.now();
+          if (recording && allowed(now)) capture(now, result.value);
+        } finally {
+          result.value.close();
+        }
+        read_next();
+      }, function (error) {
+        console.log('CFB ' + now_msg + ' stopped reading its track:', error);
+      });
+    })();
+  }
+  // Ends the reader; the stream closes the frames it still holds.
+  function stop_reading_track() {
+    if (!track_reader) return;
+    track_reader.cancel().catch(function () {});
+    track_reader = null;
   }
   // A camera's frames may come BURST at a time, but the ring keeps no more
   // than one each interval_ms on average, the rate its slots hold; the two
@@ -106,7 +141,8 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
   // records nothing and every replay is empty (#653). A video with no frame
-  // for STALL_MS gets its stream again
+  // for STALL_MS gets its stream again, unless the ring reads its track
+  // and so needs no frame of the video
   // (test_replay.py::test_a_ring_video_with_no_frames_gets_its_stream_again).
   // PHP's ring never does; D12 and #64 put such a fix in the port only.
   var STALL_MS = 2000;
@@ -115,6 +151,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
 
   offscreen_video.srcObject = stream;
   watch_camera_frames();
+  if (reads_track) read_track_frames();
   offscreen_video.play().then(
     function () { console.log('Video play() started'); },
     function (reason) { console.log('Video element play() rejected:', reason); });
@@ -151,13 +188,14 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
   }
 
-  // Keeps the video's frame now, at `ts`.
-  function capture(ts) {
+  // Keeps `source`'s frame, the video's now or a VideoFrame, at `ts`.
+  function capture(ts, source) {
     try {
       fit_to_stream();
       if (offscreen_canvas.width > 0 && offscreen_canvas.height > 0 &&
-          offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA) {
-        offscreen_context.drawImage(offscreen_video, 0, 0);
+          (source !== offscreen_video ||
+           offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA)) {
+        offscreen_context.drawImage(source, 0, 0);
         frames[frame_index] = offscreen_context.getImageData(
           0, 0, offscreen_canvas.width, offscreen_canvas.height);
         frame_times[frame_index] = ts;
@@ -178,7 +216,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     if (last_recorded_frame_index < 0 || ts - frame_times[last_recorded_frame_index] >= interval_ms) {
       if (offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA) {
         framed_at = ts;
-      } else if (ts - framed_at >= STALL_MS) {
+      } else if (!reads_track && ts - framed_at >= STALL_MS) {
         logstream('No camera frame for ' + STALL_MS + ' ms, so the ring starts its video again');
         framed_at = ts;
         offscreen_video.srcObject = null;
@@ -186,16 +224,14 @@ function CircularFrameBuffer(stream, length_ms, fps) {
         watch_camera_frames();
         offscreen_video.play().catch(function () {});
       }
-      if (!counts_camera_frames) capture(ts);
+      if (!counts_camera_frames) capture(ts, offscreen_video);
     }
 
     if (this_cfb === window.g_recorder) {
       requestAnimationFrame(recording_callback);
     } else {
       console.log('g_recorder has changed, so stopping the ' + now_msg + ' recorder.');
-      this_cfb.stop_recording();
-      offscreen_video.srcObject = null;
-      offscreen_video.remove();
+      this_cfb.release();
     }
   }
 
@@ -230,6 +266,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // (test_replay.py::test_a_stopped_ring_replaced_leaves_one_video, #553).
   this.release = function () {
     recording = false;
+    stop_reading_track();
     offscreen_video.srcObject = null;
     offscreen_video.remove();
   };
