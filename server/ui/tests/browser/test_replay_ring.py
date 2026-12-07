@@ -30,6 +30,9 @@ pytestmark = pytest.mark.chromium_only(
 FAKE_CAMERA = "--use-fake-device-for-media-stream=device-count=2"
 LONGEST_MS = 12000
 KEYFRAME_MS = 1000
+# The slowest a loaded machine decodes 1920x1080, and the slack past it.
+DECODE_FPS_LOADED = 5
+PLAYBACK_SLACK_MS = 5000
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +52,18 @@ def open_at_1080p60(page):
     page.get_by_label("Resolution").select_option("1920x1080")
     page.get_by_label("Frame rate").select_option("60")
     expect(stream_info(page)).to_have_text("1920x1080, 60 fps")
+
+
+def ring_holds(page, ms, timeout=30000):
+    """Waits until the page's ring holds chunks from `ms` ago. The page
+    makes its ring for a stream before it shows the stream's size, so after
+    `open_at_1080p60` this is the 1920x1080 ring."""
+    page.wait_for_function(
+        "(ms) => g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= ms",
+        arg=ms,
+        timeout=timeout,
+    )
 
 
 # Counts the decoded frames the page holds open: each frame a VideoDecoder
@@ -89,12 +104,21 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
 
     Its playback decodes at most DECODE_AHEAD frames ahead of the one it
     shows, so the page holds DECODE_AHEAD decoded frames at most, and
-    none once the replay is done (#665)."""
+    none once the replay is done (#665).
+
+    The ring holds 1250 ms before RACE_STARTS is sent, the pre-roll and
+    the poll's 250 ms. The replay is done once its one showing at 100% has
+    played and its frames are decoded, whichever takes longer: the clip's
+    `end - start` ms, or its frames and the keyframe group before them
+    (`frames + 60`) at `DECODE_FPS_LOADED`: a loaded machine decodes
+    1920x1080 at whatever its load leaves, so it is half the slowest rate
+    measured under load (#665's PR body gives the runs). The bound is the
+    longer plus `PLAYBACK_SLACK_MS`."""
     fast_replays(event)
     page = login("RaceCoordinator")
     page.add_init_script(COUNT_DECODED_FRAMES)
     open_at_1080p60(page)
-    page.wait_for_timeout(2000)
+    ring_holds(page, 1250)
     clip = race_a_heat(page, event, HEAT_MS)
 
     assert clip["end"] - clip["finish"] == 1000, clip
@@ -104,7 +128,12 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
 
-    page.wait_for_function("g_last_clip.ring === null", timeout=20000)
+    playing_ms = clip["end"] - clip["start"]
+    decoding_ms = (clip["frames"] + 60) / DECODE_FPS_LOADED * 1000
+    page.wait_for_function(
+        "g_last_clip.ring === null",
+        timeout=max(playing_ms, decoding_ms) + PLAYBACK_SLACK_MS,
+    )
     # one read: the replay is done, so no decoder is left to add a frame
     decoded = page.evaluate("window.__decoded")
     # one read: the ring's constant
@@ -179,7 +208,7 @@ def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
     page.add_init_script(RECORD_PLAYBACK)
     open_replay(page)
     size = track_settings(page)
-    page.wait_for_timeout(6000)
+    ring_holds(page, 6000)
     # one read: it answers once the clip is done
     played = page.evaluate(PLAY_A_CLIP_INSIDE_THE_RING, [width, height])
 
@@ -220,6 +249,8 @@ def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event):
     frames and the newest chunk's encoding."""
     page = login("RaceCoordinator")
     open_at_1080p60(page)
+    # The ticket's 15 s: the ring drops groups for 3 s past the longest
+    # clip, and no page state counts how long it has recorded.
     page.wait_for_timeout(15000)
     # one read: the ring's figures at one moment
     held = page.evaluate(
