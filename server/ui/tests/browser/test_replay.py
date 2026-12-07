@@ -6,10 +6,17 @@ Chromium's two fake cameras, or WebKit's two mock ones (`CAMERAS`).
   STARTED and FINISHED, replays: the page records the post-roll, plays a
   clip from the pre-roll before RACE_STARTS (D159), posts
   `replay-started` and `replay-ended` to the kiosk frame, and uploads the
-  first showing. A 9.999 s heat cut to a 5 s longest clip plays its last
-  5 s; a REPLAY with no RACE_STARTS plays from `skipback` before the
-  finish (D18), as does one after START, CANCEL or the replay that took
-  the heat's RACE_STARTS, and a right-click.
+  first showing. A 9.999 s heat with a 3 s post-roll plays its last 12 s,
+  the longest clip; a REPLAY with no RACE_STARTS plays from `skipback`
+  before the finish (D18), as does one after START, CANCEL or the replay
+  that took the heat's RACE_STARTS, and a right-click. RACE_STARTS with no
+  finish replays the longest clip less the pre-roll after it (D159).
+- An upload records at the ring's bitrate or less, to keep its clip, shown
+  at the replay rate, under the upload limit (D159).
+- The ring follows its stream's size with one encoder, drops a late codec
+  answer, says when no codec takes the size, drops frames while its encode
+  queue is full, and closes its encoder; a clip that fails to decode, or
+  has no frame, ends its replay (#665).
 - The parity boxes of `replay.php` and `camera.php`, the remote camera over
   WebRTC with no ICE server, and with only ICE URLs Chromium refuses
   stored, which the server drops (#259), and C32's websocket flush.
