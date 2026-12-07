@@ -926,6 +926,7 @@ def test_the_camera_answers_stats_with_what_the_table_shows(replay_and_camera):
     two figures the table's camera columns show, and nothing else."""
     page, camera = replay_and_camera
     choose_remote(page, "640x480", "30")
+    # one read: the request resolves once, with the camera's answer
     answer = page.evaluate("g_remote_poller.camera_stats(10000)")
     assert answer and "qualityLimitationReason" in answer, answer
     assert set(answer) <= {"qualityLimitationReason", "availableOutgoingBitrate"}, (
@@ -940,6 +941,7 @@ def test_overlapping_stats_requests_each_get_the_camera_answer(replay_and_camera
     current one waits; neither loses the answer."""
     page, camera = replay_and_camera
     choose_remote(page, "640x480", "30")
+    # one read: each request resolves once, with the camera's answer
     answers = page.evaluate(
         """async () => {
           const first = g_remote_poller.camera_stats(10000);
