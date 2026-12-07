@@ -100,31 +100,40 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // timestamp is on another clock, for a remote camera the sender's, which
   // need not keep step with this one. Each frame is closed as soon as it is
   // drawn or skipped, since an open one holds its camera buffer.
-  var track_reader = null;
+  //
+  // Chromium drops a frame unclosed when a track stops while a read waits
+  // and that read's frame is on its way, and warns when it collects one. So
+  // a ring ends its reader with no read waiting: `reads` goes false, the
+  // read that waits takes its frame, and no other follows. `read_ended`
+  // settles then, or when the track ends.
+  var reads = false;
+  var read_ended = Promise.resolve();
   function read_track_frames() {
-    var reader = track_reader = new MediaStreamTrackProcessor(
+    var reader = new MediaStreamTrackProcessor(
       {track: stream.getVideoTracks()[0], maxBufferSize: BURST}).readable.getReader();
-    (function read_next() {
-      reader.read().then(function (result) {
-        if (result.done) return;
-        try {
-          var now = performance.now();
-          if (recording && allowed(now)) capture(now, result.value);
-        } finally {
-          result.value.close();
-        }
-        read_next();
-      }, function (error) {
-        console.log('CFB ' + now_msg + ' stopped reading its track:', error);
-      });
-    })();
+    reads = true;
+    read_ended = new Promise(function (ended) {
+      (function read_next() {
+        reader.read().then(function (result) {
+          if (result.done) return ended();
+          try {
+            var now = performance.now();
+            if (recording && allowed(now)) capture(now, result.value);
+          } finally {
+            result.value.close();
+          }
+          if (reads) return read_next();
+          reader.cancel().then(ended, ended);
+        }, function (error) {
+          console.log('CFB ' + now_msg + ' stopped reading its track:', error);
+          ended();
+        });
+      })();
+    });
   }
-  // Ends the reader; the stream closes the frames it still holds.
-  function stop_reading_track() {
-    if (!track_reader) return;
-    track_reader.cancel().catch(function () {});
-    track_reader = null;
-  }
+  // A stream that gives no frame leaves its read waiting, with no frame on
+  // its way, so the wait for the reader ends after this long.
+  var END_READING_MS = 250;
   // A camera's frames may come BURST at a time, but the ring keeps no more
   // than one each interval_ms on average, the rate its slots hold; the two
   // spare slots hold a burst.
@@ -261,12 +270,21 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     recording = false;
   };
 
+  // The ring's stream is over: it keeps its frames and reads no more. The
+  // promise settles once its reader has ended, and its track may stop.
+  this.end_stream = function () {
+    recording = false;
+    reads = false;
+    return Promise.race([read_ended, new Promise(function (waited) {
+      setTimeout(waited, END_READING_MS);
+    })]);
+  };
+
   // Stops the ring for good and takes its video out of the page, which a
   // stopped ring's loop no longer does when the page replaces it
   // (test_replay.py::test_a_stopped_ring_replaced_leaves_one_video, #553).
   this.release = function () {
-    recording = false;
-    stop_reading_track();
+    this_cfb.end_stream();
     offscreen_video.srcObject = null;
     offscreen_video.remove();
   };

@@ -286,9 +286,18 @@ var g_camera_request = Promise.resolve();
 function close_camera(keep_ring) {
   ++g_open_count;
   show_stream_info('');
-  stop_stream(replay_el('preview'));
+  var preview = replay_el('preview');
+  var stream = preview.srcObject;
+  preview.srcObject = null;
+  // The tracks stop once the ring's reader has ended (CircularFrameBuffer),
+  // and the next camera opens after that.
+  var ended = g_recorder ? g_recorder.end_stream() : Promise.resolve();
+  var stopped = ended.then(function () {
+    if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+  });
+  g_camera_request = g_camera_request.then(function () { return stopped; });
   if (g_remote_poller) {
-    g_remote_poller.close();
+    g_remote_poller.close(stopped);
     g_remote_poller = null;
   }
   if (keep_ring) return;

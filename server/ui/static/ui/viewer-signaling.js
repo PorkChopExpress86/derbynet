@@ -147,8 +147,9 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   };
 
   // Says bye first, so the camera no longer counts this viewer's size
-  // (D157).
-  this.close = function () {
+  // (D157). The connection closes, and its track ends, once
+  // `before_closing` settles, if one is given.
+  this.close = function (before_closing) {
     closed = true;
     logstream('------------ closed -----------------');
     if (poller) {
@@ -158,7 +159,10 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
     }
     poller = null;
     clearInterval(nag);
-    if (pc) pc.close();
+    var connection = pc;
     pc = null;
+    if (connection) {
+      Promise.resolve(before_closing).then(function () { connection.close(); });
+    }
   };
 }
