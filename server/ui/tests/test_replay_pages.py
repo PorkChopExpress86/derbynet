@@ -145,6 +145,8 @@ def test_the_camera_page_gets_the_ice_servers_and_debug(login, event):
     assert found["ice_servers"] == []
     assert found["websocket_url"] == ""
     assert found["debug"] is True
+    # The camera uploads nothing, so it gets no upload limit (D159).
+    assert "upload_max_bytes" not in found
     assert 'id="log" class="camera-log" role="log" aria-label="Camera log">' in (
         client.get("/replay/camera/?debug").content.decode()
     )

@@ -9,6 +9,7 @@ import logging
 import re
 from datetime import datetime
 
+from django.conf import settings as django_settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -242,4 +243,14 @@ def page_settings(settings: RaceSettings) -> dict:
         "upload_videos": settings.upload_videos,
         "ice_servers": ice_servers(settings.replay_ice_servers),
         "websocket_url": "",
+    }
+
+
+def replay_page_settings(settings: RaceSettings) -> dict:
+    """What the replay page is given: `page_settings()` and the largest
+    clip upload, which an upload records under (replay.js
+    `upload_bitrate()`, D159). The camera uploads nothing."""
+    return {
+        **page_settings(settings),
+        "upload_max_bytes": django_settings.VIDEO_UPLOAD_MAX_BYTES,
     }

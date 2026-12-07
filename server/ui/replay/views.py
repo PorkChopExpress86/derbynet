@@ -12,7 +12,6 @@ entries say; PHP's pages are anonymous. `replay.php` and `camera.php` answer
 with a 301 to them, query string kept (D20, `ui.redirects`).
 """
 
-from django.conf import settings as django_settings
 from django.shortcuts import render
 from django.urls import reverse
 from django.views.decorators.http import require_safe
@@ -22,14 +21,12 @@ from racing.services import replay
 from ui.responses import active_event
 
 
-def _config(request) -> tuple[RaceSettings, dict]:
+def _config(request, page_settings) -> tuple[RaceSettings, dict]:
     settings = RaceSettings.objects.get(event=active_event(request))
     config = {
-        **replay.page_settings(settings),
+        **page_settings(settings),
         "action": reverse("action-php"),
         "debug": "debug" in request.GET,
-        # An upload records under this (replay.js `upload_bitrate()`, D159).
-        "upload_max_bytes": django_settings.VIDEO_UPLOAD_MAX_BYTES,
     }
     return settings, config
 
@@ -76,7 +73,7 @@ def _settings_rows(settings: RaceSettings) -> list[tuple[str, str, str]]:
 
 @require_safe
 def page(request):
-    settings, config = _config(request)
+    settings, config = _config(request, replay.replay_page_settings)
     return render(
         request,
         "ui/replay/page.html",
@@ -92,7 +89,7 @@ def page(request):
 
 @require_safe
 def camera(request):
-    _, config = _config(request)
+    _, config = _config(request, replay.page_settings)
     return render(
         request,
         "ui/replay/camera.html",
