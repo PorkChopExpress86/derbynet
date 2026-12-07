@@ -3,14 +3,16 @@ at 30 fps, as the owner's webcam gives at most.
 
 - `recommend` names each check that fails alone, and an all-passing ladder
   gives its first setting.
-- The ring keeps camera frames, not animation frames, and a measurement's
-  window, its wait for the size and its rates hold under stubbed timing.
+- The ring keeps camera frames, not animation frames, all of them when
+  they come in bursts, and a measurement's window, its wait for the size
+  and its rates hold under stubbed timing.
 - Find the best setting with a local camera fills the table, keeps the
   first setting that passes, if any, and remembers it; with the Remote
   Camera it shows the link's and the camera's figures, and a later,
-  smaller setting comes at its own size. Whether a given setting passes
-  depends on the machine's load, so the tests assert the rule, not the
-  setting kept.
+  smaller setting comes at its own size. The camera answers `stats` with
+  only what the table shows, and overlapping requests share its answer.
+  Whether a given setting passes depends on the machine's load, so the
+  tests assert the rule, not the setting kept.
 - The camera sends with `maintain-framerate` and 0.1 bits per pixel per
   frame (D158), again when it reopens at a new size; a viewer that says
   bye, even before its solicitation arrives, whose connection fails, or
@@ -18,7 +20,7 @@ at 30 fps, as the owner's webcam gives at most.
   connection closes (D157).
 - A second click, Proceed or a REPLAY stops a test, and the replay plays,
   between a Remote Camera's settings too; a camera chosen during that
-  replay stands.
+  replay stands, and the played clip no longer holds its ring.
 """
 
 import re
