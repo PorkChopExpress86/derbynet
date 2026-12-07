@@ -552,10 +552,8 @@ def test_a_stopped_ring_replaced_leaves_one_video(login, event):
 # Counts the streams the ring's video is given, in `window.ring_streams`,
 # and gives it an empty one the first time, so it stays at readyState 0 with
 # no frame, as WebKit left it now and then under load while the preview
-# played the camera (#653). WebKit's page has no MediaStreamTrackProcessor,
-# and a ring that reads its track with one takes no frame from its video.
+# played the camera (#653).
 STALL_THE_FIRST_RING_STREAM = """(() => {
-  delete window.MediaStreamTrackProcessor;
   const media = HTMLMediaElement.prototype;
   const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
   window.ring_streams = 0;
@@ -585,6 +583,9 @@ def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
     fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
     page = login("RaceCoordinator")
     page.add_init_script(STALL_THE_FIRST_RING_STREAM)
+    # As in WebKit's page: a ring that reads its track with a
+    # MediaStreamTrackProcessor takes no frame from its video.
+    page.add_init_script("delete window.MediaStreamTrackProcessor;")
     open_replay(page)
     page.wait_for_function(
         "document.querySelector('video[aria-hidden]').readyState >= 2"
