@@ -5,6 +5,12 @@ commands to run before a push (owner, 2026-11-11).
 Usage: plan/bin/affected-tests [--flake-ticket] [BASE]  # BASE defaults to origin/master
        plan/bin/affected-tests --stdin < FILES  # one repo-relative path a line
        plan/bin/affected-tests --source-checks [--stdin] ...  # see below
+       plan/bin/affected-tests --commands [--stdin] [BASE]  # the hand-off's commands alone
+
+`--commands` prints only the lines under "Run from server/", one command a
+line, whole and unindented, for a hand-off loop to read: #665's hand-off
+read the report through `cut -c1-300`, ran cut-off commands, and its first
+run collected 0 items (#665 retro).
 
 It reads `git diff --name-only BASE...HEAD`, plus the uncommitted and
 untracked files, and prints for each file the rule that maps it and its
@@ -3017,6 +3023,20 @@ def report(plan, tree):
     return '\n'.join(out) + '\n'
 
 
+def run_commands(text):
+    """The commands the report lists under "Run from server/", unindented:
+    the indented lines up to the first line that is not, leaving out the
+    note that there is no pytest target."""
+    lines = text.split('\nRun from server/', 1)[1].splitlines()[1:]
+    found = []
+    for line in lines:
+        if not line.startswith('  '):
+            break
+        if not line.startswith('  (no pytest target'):
+            found.append(line[2:])
+    return found
+
+
 def main(argv):
     args = list(argv)
     root = None
@@ -3029,6 +3049,9 @@ def main(argv):
     flake_ticket = '--flake-ticket' in args
     if flake_ticket:
         args.remove('--flake-ticket')
+    only_commands = '--commands' in args
+    if only_commands:
+        args.remove('--commands')
     if '--root' in args:
         i = args.index('--root')
         root = Path(args[i + 1]).resolve()
@@ -3052,6 +3075,8 @@ def main(argv):
             map_file(plan, tree, path)
         if only_checks:
             sys.stdout.write(''.join(f'{t}\n' for t in source_check_targets(plan, tree)))
+        elif only_commands:
+            sys.stdout.write(''.join(f'{line}\n' for line in run_commands(report(plan, tree))))
         else:
             sys.stdout.write(report(plan, tree))
     except subprocess.CalledProcessError as failed:

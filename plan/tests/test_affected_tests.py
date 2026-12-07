@@ -1406,6 +1406,28 @@ class Command(unittest.TestCase):
         self.assertNotIn('[ui-python]', block)
 
 
+class Commands(unittest.TestCase):
+    def test_it_prints_the_run_block_alone_whole(self):
+        """#665's hand-off read the report through `cut -c1-300` and its
+        first run collected 0 items (#665 retro): `--commands` prints each
+        command under "Run from server/" whole, one a line."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, text in TREE.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            argv = [sys.executable, '-I', str(AFFECTED), '--stdin', '--root', str(root)]
+            files = 'server/ui/management/commands/build_css.py\n'
+            full = subprocess.run(argv, input=files, capture_output=True, text=True)
+            only = subprocess.run([*argv, '--commands'], input=files, capture_output=True,
+                                  text=True)
+        self.assertEqual((only.returncode, only.stderr), (0, ''))
+        block = commands(full.stdout).split('\n\n', 1)[0].splitlines()[1:]
+        self.assertEqual(only.stdout.splitlines(), [line[2:] for line in block])
+        self.assertIn('tools/dev.sh tools/source-checks.sh', only.stdout.splitlines())
+        self.assertIn('ui/tests/test_build_css_command.py', only.stdout)
+
+
 class ToolPackage(unittest.TestCase):
     def test_a_packages_main_runs_the_tests_that_import_or_name_the_package(self):
         out = run('server/tools/standings_differential/__main__.py')
