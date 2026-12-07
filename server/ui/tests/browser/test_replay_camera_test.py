@@ -49,7 +49,7 @@ pytestmark = pytest.mark.chromium_only(
     " test (its 1 px on-page video, the loadeddata fallback) is #569's"
 )
 
-# The default fake camera gives at most 20 fps, so no setting of the
+# The default fake camera's rate is too low, so no setting of the
 # ladder (30 and 60 fps) opens; at 30 fps it gives 1280x720 and 1920x1080
 # at 30 and refuses 60, as the owner's webcam does (#664).
 FAKE_CAMERA = "--use-fake-device-for-media-stream=device-count=2"
@@ -359,8 +359,7 @@ def test_a_ring_closes_each_frame_it_reads(login, event):
     """A VideoFrame holds its camera buffer until it is closed. A 10 fps
     ring of the 30 fps camera closes each frame it reads, the two of three
     it skips too, and a released ring leaves none open. Only the frames
-    read count: the ring also closes the frame it stamps for its encoder
-    from each one it keeps (#665)."""
+    read count, not the frame the ring stamps for its encoder (#665)."""
     page = login("RaceCoordinator")
     page.add_init_script(
         """(() => {
@@ -593,7 +592,7 @@ MEMORY_HELD = re.compile(r"^\d+\.\d MB held$")
 def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
     settings. The ring holds its clip encoded (#665), so no setting fails
-    the memory check (2 GB here: Chromium reports 32 GB of device memory).
+    the memory check (its budget is 2 GB at most).
     Which setting passes, if any, depends on how fast this machine records
     under its load, so the test asserts the rule: the first setting that
     passes is kept and survives a reload, every setting before it failed a
@@ -886,9 +885,8 @@ def test_a_played_clip_lets_go_of_its_ring_once_the_camera_reopens(login, event)
     assert page.evaluate(HOLDS_PLAYED_RING) == []
 
 
-# Chromium's fake camera ignores an ideal size and stays at 640x480 (a
-# probe for #664 asked it for an ideal 1280x720 and got 640x480), where a
-# real camera opens its nearest mode. The camera page asks for the
+# Chromium's fake camera ignores an ideal size and keeps its default one,
+# where a real camera opens its nearest mode. The camera page asks for the
 # viewers' size as ideal values (camera.js), so in these tests the camera
 # page's ideal width and height become exact ones; its frame rate stays
 # ideal, so a 60 fps ask still opens the 30 fps fake camera.

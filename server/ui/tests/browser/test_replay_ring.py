@@ -15,7 +15,6 @@ from playwright.sync_api import expect
 
 from ui.tests.browser.test_replay import (
     HEAT_MS,
-    PAST_THE_HEAT_MS,
     fast_replays,
     open_replay,
     race_a_heat,
@@ -83,20 +82,14 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     RACE_STARTS arrived and ends 1 s after the finish, 12 s at most. The
     page hears each command at its next 250 ms poll, so the finish arrives
     9.999 s after RACE_STARTS give or take 250 ms: a clip of 11.75 s to
-    12.25 s, which the longest clip cuts to 12 s from its start. A frame
-    comes every 16.7 ms, and a loaded machine skips some: 250 ms of slack
-    at each end, as in test_replay.py.
+    12.25 s, which the longest clip cuts to 12 s from its start. A loaded
+    machine skips some frames: 250 ms of slack at each end, as in
+    test_replay.py.
 
     Its playback decodes at most DECODE_AHEAD frames ahead of the one it
     shows, so the page holds DECODE_AHEAD decoded frames at most, and
     none once the replay is done (#665)."""
-    fast_replays(
-        event,
-        replay_skipback_ms=PAST_THE_HEAT_MS,
-        replay_pre_roll_ms=1000,
-        replay_post_roll_ms=1000,
-        replay_max_clip_ms=LONGEST_MS,
-    )
+    fast_replays(event)
     page = login("RaceCoordinator")
     page.add_init_script(COUNT_DECODED_FRAMES)
     open_at_1080p60(page)

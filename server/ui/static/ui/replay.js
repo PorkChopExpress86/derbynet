@@ -6,9 +6,10 @@
 // handles the six commands of racing/services/replay.py:
 //   HELLO; TEST, REPLAY and RACE_STARTS `<skipback> <showings> <rate>`;
 //   START `<class>_Round<n>_Heat<NN>`, which names the next clip; CANCEL.
-// RACE_STARTS replays `skipback` ms after the gate opens unless a REPLAY
-// comes first, and a REPLAY after such a timeout replay is ignored until the
-// next START (replay.php:125-162).
+// RACE_STARTS replays the longest clip less the pre-roll after the gate
+// opens unless a REPLAY comes first, where PHP waits `skipback` (D159), and
+// a REPLAY after such a timeout replay is ignored until the next START
+// (replay.php:125-162).
 //
 // The clip window (D159, amending D18): when the finish arrives, the page
 // keeps recording for the post-roll, then plays from the pre-roll before
@@ -129,7 +130,7 @@ function handle_replay_message(cmdline) {
       g_preempted = true;
       logstream('Replay after the RACE_STARTS timeout');
       on_replay(root, take_race_start());
-    }, g_replay_options.length);
+    }, g_replay_config.max_clip_ms - g_replay_config.pre_roll_ms);
   } else {
     console.log('Unrecognized replay message: ' + cmdline);
   }
@@ -179,6 +180,15 @@ function announce_to_interior(msg) {
   replay_el('interior').contentWindow.postMessage(msg, '*');
 }
 
+// The bitrate an upload records at: the ring's, lowered only as far as
+// keeps a clip of `clip_ms`, shown at `rate` percent of real time, under the
+// upload limit less a tenth for the container (D159).
+function upload_bitrate(ring_bitrate, clip_ms, rate) {
+  var shown_s = clip_ms / 1000 * 100 / (rate || 100);
+  return Math.min(ring_bitrate,
+                  Math.floor(g_replay_config.upload_max_bytes * 8 * 0.9 / shown_s));
+}
+
 function upload_video(root, blob) {
   if (!blob) return;
   logsent('Uploading video ' + root + '.mkv');
@@ -208,7 +218,8 @@ function start_playback(clip, upload) {
     rate: g_replay_options.rate,
     on_precanvas: function (pre_canvas) {
       if (upload && clip.root != '') {
-        vc = new VideoCapture(pre_canvas.captureStream(), clip.ring.bitrate());
+        vc = new VideoCapture(pre_canvas.captureStream(), upload_bitrate(
+          clip.ring.bitrate(), clip.end - clip.start, g_replay_options.rate));
       } else if (!upload) {
         console.log('No video upload planned.');
       } else {

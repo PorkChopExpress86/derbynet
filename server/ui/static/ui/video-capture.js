@@ -3,7 +3,7 @@
 // of a clip from its offscreen canvas and uploads it.
 //
 // VideoCapture(stream, bits_per_second) starts recording, at that video
-// bitrate when one is given, as the replay ring encodes (#665); PHP's
+// bitrate when one is given, the replay ring's or less (#665, D159); PHP's
 // records at the browser's default (website/js/video-capture.js:11).
 // stop(cb) stops it and calls cb with the recorded Blob, or null when
 // nothing was recorded.

@@ -70,9 +70,11 @@ def test_a_role_without_race_control_cannot_run_replay(login, page, role):
     assert response["Location"].startswith(reverse("login"))
 
 
-def test_the_replay_page_gets_its_settings(login, event, caplog):
+def test_the_replay_page_gets_its_settings(login, event, caplog, settings):
     """The stored settings reach the page. The turn: URL, which Chromium
-    refuses with no credential, is dropped with a warning (#259)."""
+    refuses with no credential, is dropped with a warning (#259). The upload
+    limit comes too, which an upload's bitrate keeps under (D159)."""
+    settings.VIDEO_UPLOAD_MAX_BYTES = 7_000_000
     RaceSettings.objects.filter(event=event).update(
         upload_videos=False,
         replay_skipback_ms=3000,
@@ -101,6 +103,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
         "websocket_url": "",
         "action": "/action.php",
         "debug": False,
+        "upload_max_bytes": 7_000_000,
     }
     html = response.content.decode()
     shown = dict(re.findall(r'data-setting="([\w-]+)">([^<]*)<', html))

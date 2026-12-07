@@ -3,7 +3,7 @@
 
 `bounding_box()` reads the layout once, and Playwright's `LocatorAssertions`
 has no assertion on a box to retry instead, so a read right after a click
-or a load can land before the layout settles. #237's review sent back two
+or a load can land before the layout settles. #237's review sent back
 such reads in `test_kiosk_thumbnails.py`; the fix waits with
 `wait_for_function` (its `scaled()` helper). plan/AGENT-BRIEF.md (UI
 pages) keeps a one-shot read only where one read is the point, and says so
