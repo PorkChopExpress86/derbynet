@@ -562,7 +562,7 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " opens the camera with them as exact constraints, and this browser"
         " remembers them; PHP asks for the window's size as ideal values and"
         " remembers nothing.",
-        "D9: the setup tests the camera (#664): Test this setting measures"
+        "D158: the setup tests the camera (#664): Test this setting measures"
         " the size and frame rate delivered, the rate the ring records, its"
         " memory for one clip (skipback plus post-roll, at most the longest"
         " clip) at the setting's size and, for the Remote Camera, the link"
