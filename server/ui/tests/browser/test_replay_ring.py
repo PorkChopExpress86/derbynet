@@ -19,6 +19,7 @@ from ui.tests.browser.test_replay import (
     open_replay,
     race_a_heat,
     stream_info,
+    track_settings,
 )
 
 pytestmark = pytest.mark.chromium_only(
@@ -111,6 +112,100 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     assert decoded["total"] >= clip["frames"], decoded
     assert decoded["most"] <= ahead, decoded
     assert decoded["open"] == 0, decoded
+
+
+# Records what playback draws: the timestamp, in ms, of each VideoFrame drawn
+# on a canvas, and the rectangle each canvas is drawn at on another; counts
+# the frames the ring encodes, and those it asks to be keyframes; and keeps
+# each VideoDecoder made, whose frames come 300 ms late, as from a slow one.
+RECORD_PLAYBACK = """(() => {
+  window.__drawn = {frames: [], rects: []};
+  const draw = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+    if (image instanceof VideoFrame) window.__drawn.frames.push(image.timestamp / 1000);
+    else if (image instanceof HTMLCanvasElement) window.__drawn.rects.push(args);
+    return draw.call(this, image, ...args);
+  };
+  window.__encoded = {frames: 0, keys: 0};
+  const encode = VideoEncoder.prototype.encode;
+  VideoEncoder.prototype.encode = function (frame, options) {
+    window.__encoded.frames++;
+    if (options && options.keyFrame) window.__encoded.keys++;
+    return encode.call(this, frame, options);
+  };
+  window.__decoders = [];
+  const Real = window.VideoDecoder;
+  window.VideoDecoder = class extends Real {
+    constructor(init) {
+      super({...init, output: (frame) => setTimeout(() => init.output(frame), 300)});
+      window.__decoders.push(this);
+    }
+  };
+})()"""
+
+# Plays the clip from 2.5 s to 1.5 s ago on a canvas of the given size, and
+# answers with its window and what playback() returned, once it is done.
+PLAY_A_CLIP_INSIDE_THE_RING = """([w, h]) => new Promise((done) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const now = performance.now();
+  const start = now - 2500, end = now - 1500;
+  let played = null;
+  played = g_recorder.playback(canvas, {start, end, on_done: () => {
+    setTimeout(() => done({start, end, ...played}), 0);
+  }});
+})"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    ("width", "height"), [(400, 100), (100, 400)], ids=["wide", "tall"]
+)
+def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
+    login, event, width, height
+):
+    """#665: a clip from 2.5 s to 1.5 s ago, in a ring 6 s long, decodes
+    from the keyframe at or before its start, not the ring's oldest, so at
+    most a group, as long as the clip, of frames more than it shows. It
+    draws its first frame first, though the decoder is slow, and none
+    outside it, letterboxed in the middle of the canvas at the camera's
+    shape, and closes its decoder once done. The ring asks for a keyframe
+    each second, so about one a second since the page opened, 3 either
+    way."""
+    fast_replays(event)
+    page = login("RaceCoordinator")
+    page.add_init_script(COUNT_DECODED_FRAMES)
+    page.add_init_script(RECORD_PLAYBACK)
+    open_replay(page)
+    size = track_settings(page)
+    page.wait_for_timeout(6000)
+    # one read: it answers once the clip is done
+    played = page.evaluate(PLAY_A_CLIP_INSIDE_THE_RING, [width, height])
+
+    assert played["frames"] > 0, played
+    assert played["start"] <= played["first"], played
+    assert played["last"] <= played["end"], played
+    # one read: the clip is done, so nothing draws or decodes for it now
+    drawn = page.evaluate("window.__drawn")
+    assert drawn["frames"][0] == played["first"], (drawn["frames"][:3], played)
+    assert played["start"] <= min(drawn["frames"]), played
+    assert max(drawn["frames"]) <= played["end"], played
+    # one read: as above
+    decoded = page.evaluate("window.__decoded")
+    assert decoded["total"] - played["frames"] <= played["frames"] + 2, decoded
+    for x, y, w, h in drawn["rects"]:
+        assert w / h == pytest.approx(size["width"] / size["height"], rel=0.01)
+        assert w <= width + 0.5 and h <= height + 0.5, (w, h)
+        assert max(w / width, h / height) == pytest.approx(1, rel=0.01), (w, h)
+        assert x == pytest.approx((width - w) / 2), x
+        assert y == pytest.approx((height - h) / 2), y
+    # one read: the clip is done, so its decoder is too
+    assert page.evaluate("window.__decoders.every((d) => d.state == 'closed')")
+    # one read: the ring has encoded since the page opened, `now` ms ago
+    encoded = page.evaluate("({...window.__encoded, now: performance.now()})")
+    assert abs(encoded["keys"] - encoded["now"] / 1000) <= 3, encoded
+    assert encoded["keys"] * 10 < encoded["frames"], encoded
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")

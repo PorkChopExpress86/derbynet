@@ -691,8 +691,9 @@ def test_test_this_setting_measures_the_open_camera_and_keeps_the_choice(login, 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
     """Without MediaStreamTrackProcessor and requestVideoFrameCallback the
-    ring keeps a frame each animation frame and the camera's rate is the
-    one it reports, so the table says neither rate was measured."""
+    ring keeps a frame each animation frame, at most its 30 fps, and the
+    camera's rate is the one it reports, so the table says neither rate was
+    measured."""
     page = login("RaceCoordinator")
     page.add_init_script(
         "delete window.MediaStreamTrackProcessor;"
@@ -704,9 +705,11 @@ def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, ev
     expect(tried.locator('[data-field="delivered"]')).to_have_text(
         re.compile(r"^640 × 480, \d+ fps \(rate not measured\)$")
     )
-    expect(tried.locator('[data-field="ring_rate"]')).to_have_text(
-        re.compile(r"^\d+ fps \(not measured\)$")
-    )
+    ring_rate = tried.locator('[data-field="ring_rate"]')
+    expect(ring_rate).to_have_text(re.compile(r"^\d+ fps \(not measured\)$"))
+    # one read: the row is finished; the animation frames come at 60 Hz, so
+    # a ring that kept each would read about 60
+    assert int(ring_rate.inner_text().split()[0]) <= 33
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")

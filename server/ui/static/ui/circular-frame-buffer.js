@@ -302,7 +302,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   }
 
   function keep_chunk(chunk, metadata) {
-    if (metadata && metadata.decoderConfig) decoder_config = metadata.decoderConfig;
+    if (metadata.decoderConfig) decoder_config = metadata.decoderConfig;
     if (chunk.type == 'key') groups.push({config: decoder_config, chunks: [], bytes: 0});
     var group = groups[groups.length - 1];
     if (!group) return;
@@ -411,7 +411,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     this_cfb.end_stream();
     offscreen_video.srcObject = null;
     offscreen_video.remove();
-    if (encoder && encoder.state != 'closed') encoder.close();
+    if (encoder) encoder.close();
     encoder = null;
     encoding = null;
   };
@@ -480,7 +480,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
 
     function feed() {
-      if (decoder.state == 'closed') return;
       while (next < clip.length && ready.length + decoding < DECODE_AHEAD) {
         var c = clip[next++];
         if (c.config !== config) {
