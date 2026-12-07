@@ -6,7 +6,6 @@
 
 var SEND_BITS_PER_PIXEL = 0.1;
 
-// The bitrate for `size`, its width, height and frameRate.
 function send_bitrate(size) {
   return Math.round(SEND_BITS_PER_PIXEL * size.width * size.height * size.frameRate);
 }

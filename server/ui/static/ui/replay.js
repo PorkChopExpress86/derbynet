@@ -144,8 +144,6 @@ function on_replay(root) {
   var finish = performance.now();
   var post_roll = g_replay_config.post_roll_ms;
   var delay = Math.max(0, (replay_el('delay').valueAsNumber || 0) * 1000);
-  // The clip plays the ring recording now, though a camera test's next
-  // setting may open another before it plays.
   var clip = {
     root: root,
     finish: finish,
@@ -155,8 +153,6 @@ function on_replay(root) {
   };
   g_last_clip = clip;
   set_replay_state('post-roll');
-  // After the state, so the operator's choice opens again once the replay
-  // is done, not over the ring it plays.
   stop_camera_test(true);
   setTimeout(function () {
     clip.ring.stop_recording();
@@ -217,9 +213,6 @@ function start_playback(clip, upload) {
       announce_to_interior('replay-ended');
       if (g_recorder) g_recorder.start_recording();
       set_replay_state(replay_el('replay-setup').hidden ? 'watching' : 'setup');
-      // A ring can hold a gigabyte of frames: once played, the clip lets go
-      // of it, so the camera's next ring replaces it. A later clip still to
-      // play keeps its own ring until it is done.
       clip.ring = null;
       if (g_camera_test.restore_after_replay && g_last_clip === clip) restore_camera_choice();
     },
@@ -280,9 +273,6 @@ function fill_constraint_pickers(capabilities, settings) {
 var g_open_count = 0;
 var g_camera_request = Promise.resolve();
 
-// With `keep_ring`, the ring and the frames it holds stay until the next
-// stream replaces it, so a REPLAY between a camera test's settings still
-// plays.
 function close_camera(keep_ring) {
   ++g_open_count;
   show_stream_info('');
@@ -384,8 +374,7 @@ function open_local_camera(device_id, exact, remember) {
   return handled;
 }
 
-// `remember` is true when the operator chose (D9), and that choice stands
-// over one a stopped camera test would open after a replay.
+// `remember` is true when the operator chose (D9).
 function on_device_selection(remember, keep_ring) {
   if (remember) g_camera_test.restore_after_replay = false;
   close_camera(keep_ring);
@@ -436,12 +425,6 @@ function build_device_picker() {
 
 // ----- the camera test (#664) --------------------------------------------------
 
-// One test at a time, in state idle, testing, done or stopped. Each start
-// and stop counts `run` up, so a step of an older run that settles late is
-// dropped, as g_open_count drops a stale camera. `on_stream` hands the
-// test each stream that opens; `previous` is the operator's choice from
-// before a Find the best setting, which opens again when it stops or finds
-// nothing.
 var g_camera_test = {state: 'idle', run: 0, on_stream: null, reopens: false, previous: null,
                      restore_after_replay: false};
 var CAMERA_TEST_BUTTONS = ['camera-test-one', 'camera-test-ladder'];
@@ -469,8 +452,6 @@ function restore_camera_choice() {
   on_device_selection(false);
 }
 
-// Stops a test in progress. With `restore`, a Find the best setting's
-// camera goes back to the operator's choice, once a replay playing is done.
 function stop_camera_test(restore) {
   if (g_camera_test.state != 'testing') return;
   ++g_camera_test.run;
@@ -484,7 +465,6 @@ function stop_camera_test(restore) {
 function draw_camera_results(rows, remote) {
   var table = replay_el('camera-test-results');
   var columns = CAMERA_COLUMNS.filter(function (c) { return remote || !c.remote; });
-  // The scrolling region, a tab stop, shows only with rows.
   replay_el('camera-test-region').hidden = !rows.length;
   var head = document.createElement('tr');
   ['Setting'].concat(columns.map(function (c) { return c.label; }), ['Result']).forEach(function (label) {
@@ -512,9 +492,6 @@ function draw_camera_results(rows, remote) {
   }));
 }
 
-// Opens `setting` with `reopen`, or keeps the open stream, and measures the
-// stream that arrives. A stream that comes again, as the Remote Camera's
-// does when its camera reopens at the size asked, is measured again.
 function test_setting(run, setting, reopen) {
   return new Promise(function (resolve) {
     var measuring = 0;
@@ -543,9 +520,6 @@ function test_setting(run, setting, reopen) {
   });
 }
 
-// Test this setting measures the open camera; Find the best setting (with
-// `ladder`) opens each setting of CAMERA_LADDER the camera can give, and
-// keeps the first that passes every check.
 function start_camera_test(ladder) {
   if (g_camera_test.state == 'testing') {
     stop_camera_test(true);
@@ -656,7 +630,6 @@ document.addEventListener('DOMContentLoaded', function () {
     replay_el('recorder-warning').hidden = false;
   }
 
-  // The operator's own choice stops a test and stands.
   replay_el('device-picker').addEventListener('change', function () {
     stop_camera_test(false);
     on_device_selection(true);
@@ -697,7 +670,6 @@ document.addEventListener('DOMContentLoaded', function () {
       refresh_device_picker().then(function () {
         if (replay_el('device-picker').value != before) {
           stop_camera_test(false);
-          // The camera that is left stands over a stopped test's choice.
           g_camera_test.restore_after_replay = false;
           on_setup();
           on_device_selection(false);

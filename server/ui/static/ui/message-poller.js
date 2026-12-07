@@ -151,7 +151,6 @@ function MessagePoller(recipient, on_message, topics) {
       in_flight = true;
       post_action({action: 'message.retrieve', recipient: recipient})
         .then(function (data) {
-          // A reply that comes after close() is dropped.
           if (interval === null) return;
           (data.messages || []).forEach(function (msg) { on_message(msg); });
         })

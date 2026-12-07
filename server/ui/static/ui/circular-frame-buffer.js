@@ -30,7 +30,6 @@ function replay_interval_ms(fps) {
   return 1000 / Math.min(fps || 30, REPLAY_MAX_FPS) * 0.9;
 }
 
-// The frames a ring of `length_ms` at `fps` holds.
 function replay_slots(length_ms, fps) {
   return Math.ceil(length_ms / replay_interval_ms(fps)) + 2;
 }
@@ -83,8 +82,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var watches_video = !reads_track &&
       typeof offscreen_video.requestVideoFrameCallback == 'function';
   var counts_camera_frames = reads_track || watches_video;
-  // Keeps each frame the video presents. Each stream the video gets starts
-  // its own callback loop, and an older loop stops.
   var frame_loop = 0;
   function watch_camera_frames() {
     if (!watches_video) return;
@@ -134,9 +131,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // A stream that gives no frame leaves its read waiting, with no frame on
   // its way, so the wait for the reader ends after this long.
   var END_READING_MS = 250;
-  // A camera's frames may come BURST at a time, but the ring keeps no more
-  // than one each interval_ms on average, the rate its slots hold; the two
-  // spare slots hold a burst.
   var BURST = 2;
   var allowance = BURST;
   var allowed_at = 0;
@@ -150,8 +144,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
   // records nothing and every replay is empty (#653). A video with no frame
-  // for STALL_MS gets its stream again, unless the ring reads its track
-  // and so needs no frame of the video
+  // for STALL_MS gets its stream again
   // (test_replay.py::test_a_ring_video_with_no_frames_gets_its_stream_again).
   // PHP's ring never does; D12 and #64 put such a fix in the port only.
   var STALL_MS = 2000;
@@ -197,7 +190,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
   }
 
-  // Keeps `source`'s frame, the video's now or a VideoFrame, at `ts`.
   function capture(ts, source) {
     try {
       fit_to_stream();
@@ -270,8 +262,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     recording = false;
   };
 
-  // The ring's stream is over: it keeps its frames and reads no more. The
-  // promise settles once its reader has ended, and its track may stop.
   this.end_stream = function () {
     recording = false;
     reads = false;

@@ -57,7 +57,6 @@ function on_device_selection() {
     camera_el('camera-error').hidden = false;
     camera_el('camera-error').textContent = 'The camera did not start (' + error.name + ').';
   });
-  // The chain goes on after a failure, and the failure still shows.
   g_camera_request = handled.catch(function (e) { console.error(e); });
 }
 
@@ -82,7 +81,6 @@ document.addEventListener('DOMContentLoaded', function () {
     show_no_camera_warning(camera_el('no-camera-warning'));
     return;
   }
-  // A viewer that comes or goes may change the size wanted.
   g_client_manager = new ViewClientManager(on_device_selection);
   camera_el('device-picker').addEventListener('change', on_device_selection);
   navigator.mediaDevices.ondevicechange = function () { build_device_picker(true); };

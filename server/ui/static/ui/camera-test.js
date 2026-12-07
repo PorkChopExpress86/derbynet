@@ -4,9 +4,6 @@
 // ladder, the measurement, the checks and the recommendation.
 'use strict';
 
-// The settings to try, best first for motion. A frame rate beats a size: a
-// replay plays at `replay-rate` (50 percent by default), so a 30 fps clip
-// shows 15 frames a second and a 60 fps clip shows 30.
 var CAMERA_LADDER = [
   {width: 1920, height: 1080, frameRate: 60},
   {width: 1280, height: 720, frameRate: 60},
@@ -15,33 +12,26 @@ var CAMERA_LADDER = [
   {width: 640, height: 480, frameRate: 30},
 ];
 
-// A test measures this long after the stream's first frame.
 var CAMERA_TEST_MS = 4000;
-// A stream with no frame in this long is measured as empty.
 var CAMERA_FIRST_FRAME_MS = 20000;
 // A WebRTC stream starts small and grows as the sender's estimate of the
 // link's bitrate climbs, so a Remote Camera's window starts once a frame
 // comes at the size asked, or this long after the first frame, and then
 // the setting fails its size check.
 var CAMERA_SETTLE_MS = 40000;
-// How long the window's end waits for the Remote Camera's own figures.
 var CAMERA_STATS_MS = 3000;
 
-// A quarter of the device's memory, at most 2 GB, and 1 GB when the
-// browser does not say.
 function camera_budget_bytes(device_memory_gb) {
   var gb = device_memory_gb ? Math.min(device_memory_gb / 4, 2) : 1;
   return gb * 1e9;
 }
 
-// The measurement of a stream that gave no frame.
 function empty_measurement() {
   return {width: 0, height: 0, frame_rate: 0, frame_rate_measured: true, settle_waited: false,
           settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0, clip_ms: 0,
           exposure_control: false, link: null, camera: null};
 }
 
-// A Remote Camera that waited CAMERA_SETTLE_MS and never reached the size.
 function missed_size(m) { return m.settle_waited && m.settle_ms === null; }
 
 // What held back the Remote Camera's encoder, as its sender's
@@ -56,9 +46,6 @@ var CAMERA_LIMITS = {
 
 function mbps(bits) { return (bits / 1e6).toFixed(1) + ' Mbps'; }
 
-// A camera held back by bandwidth whose own estimate of the link covers
-// `setting`'s bitrate was still raising its bitrate when the wait ended;
-// the link was not short.
 function bandwidth_failure(m, setting) {
   var available = m.camera.available_bitrate;
   if (available === null || available === undefined) return 'The link was short of bandwidth.';
@@ -69,7 +56,6 @@ function bandwidth_failure(m, setting) {
     : 'The link was short of bandwidth: ') + figures;
 }
 
-// Whether a camera with these capabilities can give `setting`.
 function setting_fits(capabilities, setting) {
   capabilities = capabilities || {};
   return _within(capabilities.width, setting.width) &&
@@ -77,11 +63,6 @@ function setting_fits(capabilities, setting) {
     _within(capabilities.frameRate, setting.frameRate);
 }
 
-// The checks a setting passes, in the order the panel lists failures.
-// `context` is {setting, budget_bytes}. A failure is its text, or a
-// function of the measurement giving it. Without requestVideoFrameCallback
-// a frame rate is the one the camera reports, which is the one asked, so
-// it passes at 30 fps at most.
 var CAMERA_CHECKS = [
   {name: 'size',
    test: function (m, c) {
@@ -113,10 +94,6 @@ var CAMERA_CHECKS = [
    failure: 'This station dropped 2 percent of the frames or more.'},
 ];
 
-// `results` are {setting, measurement} in the order tried, a skipped
-// setting with no measurement. Returns {chosen, rows}: the first setting
-// that passes every check, or null, and each result with the names of the
-// checks it failed.
 function recommend(results, budget_bytes) {
   var chosen = null;
   var rows = results.map(function (result) {
@@ -136,8 +113,6 @@ function failure_text(name, m) {
   return typeof failure == 'function' ? failure(m) : failure;
 }
 
-// A row's Result: skipped, passed, or each check it failed and what held
-// back the Remote Camera's encoder.
 function result_text(row) {
   var m = row.measurement;
   if (!m) return 'Skipped: the camera cannot give this setting.';
@@ -157,8 +132,6 @@ function dash(value, text) {
   return value === undefined || value === null ? '–' : text(value);
 }
 
-// The results table's columns. `remote` columns show for the Remote Camera
-// only.
 var CAMERA_COLUMNS = [
   {field: 'delivered', label: 'Delivered',
    text: function (m) {
@@ -208,8 +181,6 @@ function inbound_video(report) {
   return {rtp: found || {}, pair: selected};
 }
 
-// The link's figures between two getStats() reads, over the time between
-// their stats, or `seconds` when the first has no video yet.
 function link_figures(start, end, seconds) {
   var a = inbound_video(start);
   var b = inbound_video(end);
@@ -225,8 +196,6 @@ function link_figures(start, end, seconds) {
   };
 }
 
-// The Remote Camera's answer to `stats` (camera-signaling.js), its
-// numbers sent as text, or null for no answer.
 function camera_figures(answer) {
   if (!answer) return null;
   function number(v) { return v === undefined || v === null || v === '' ? null : Number(v); }
@@ -237,16 +206,6 @@ function camera_figures(answer) {
   };
 }
 
-// Measures `stream` for `ms` after its first frame: the size and rate it
-// delivers, the rate `options.ring` (a CircularFrameBuffer) captured
-// meanwhile, and the bytes the ring holds once full at `options.setting`,
-// for a clip of `options.clip_ms`. With `connection` (the Remote Camera's
-// RTCPeerConnection) it adds the link's figures, and `options.camera_stats`
-// the camera's own, and its window starts once a frame comes at
-// `options.setting`'s size, or CAMERA_SETTLE_MS after the first frame
-// whether frames still come or not, calling `options.on_settling` while it
-// waits. Resolves to one measurement; a stream with no first frame
-// resolves to an empty one.
 function measure_camera(stream, connection, ms, options) {
   var ring = options.ring;
   var setting = options.setting;
@@ -270,9 +229,6 @@ function measure_camera(stream, connection, ms, options) {
     return options.camera_stats ? options.camera_stats(CAMERA_STATS_MS) : Promise.resolve(null);
   }
 
-  // Resolves to the frame the window starts at, its time, size and
-  // presented-frame count, with whether it waited for the size and how
-  // long; or null.
   var first = new Promise(function (resolve) {
     var done = false;
     var first_time = null;
@@ -325,7 +281,6 @@ function measure_camera(stream, connection, ms, options) {
       });
     }
     return stats().then(function (stats_start) {
-      // The ring's window is the timer's, after the first getStats().
       var ring_start = ring.frames_captured();
       var ring_t0 = performance.now();
       return new Promise(function (resolve) { setTimeout(resolve, ms); }).then(function () {

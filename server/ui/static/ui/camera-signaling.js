@@ -49,8 +49,7 @@ function set_send_parameters(sender) {
 // A live viewer still connecting nags again within 5 s, and comes back.
 var VIEWER_CONNECT_MS = 20000;
 
-// A ViewClient is a remote viewer that wants the camera's stream. `on_gone`
-// is called when its connection fails or closes, or never connects.
+// A ViewClient is a remote viewer that wants the camera's stream.
 function ViewClient(recipient, poller, on_gone) {
   var pc = new RTCPeerConnection(camera_rtc_configuration());
   var connect_timer = setTimeout(on_gone, VIEWER_CONNECT_MS);
@@ -191,17 +190,12 @@ function ViewClient(recipient, poller, on_gone) {
 // (website/js/camera-signaling.js:117-165).
 function ViewClientManager(on_viewers_changed) {
   var dispatcher = {};  // viewer id => ViewClient
-  // Viewers that said bye. Messages travel as separate requests, so a
-  // viewer's solicitation can come after its bye, and is ignored. A viewer
-  // id is new for each Remote Camera (make_id_string).
   var gone = {};
   var current_stream = null;
   var this_manager = this;
 
   function known(viewer) { return Object.prototype.hasOwnProperty.call(dispatcher, viewer); }
 
-  // Drops `client` if it is still `viewer`'s. With no viewer left, the
-  // camera keeps its stream for the next one.
   function drop(viewer, client) {
     if (!known(viewer) || dispatcher[viewer] !== client) return;
     var before = this_manager.ideal();

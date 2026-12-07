@@ -17,8 +17,6 @@ function replay_rtc_configuration() {
 // width, height and, from the setup screen, frameRate.
 function RemoteCamera(viewer_id, ideal, stream_cb) {
   var pc = new RTCPeerConnection(replay_rtc_configuration());
-  // Once closed, a message that comes late builds no connection and hands
-  // over no stream.
   var closed = false;
   // The camera test's request for the camera's figures still waiting for
   // its answer (#664), and what resolves it.
