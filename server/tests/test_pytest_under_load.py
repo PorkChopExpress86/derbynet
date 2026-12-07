@@ -1780,6 +1780,36 @@ def test_after_a_sigkill_while_it_waits_the_next_run_takes_the_lock(tmp_path, sc
 ORDER_HAND_OFF = 'echo "${PWD##*/}" >> ../order'
 
 
+@SCRIPTS
+def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(
+    tmp_path, script
+):
+    """A run that finds the line empty and the lock free takes the lock in
+    line_join and makes no entry. A waiter that joins once that run has
+    left the line's mutex names it as the holder, with every line it
+    writes, not the record of the run before it (#658, from #652's review).
+    The pause holds the taker right after it left the mutex."""
+    env = logged_kill(tmp_path)
+    lock = tmp_path / "load.lock"
+    lock.write_text("pid 1, since then\n")
+    copy = paused_copy(tmp_path, script, r"    LINE_STATE=took", "took")
+    if script == SCRIPT:
+        taker = start(tmp_path, "taker", lock, env, go=True, script=copy)
+    else:
+        taker = hold(tmp_path, lock, name="taker", extra_env=env, script=copy)
+    runs = [taker]
+    try:
+        wait_until((tmp_path / "at-took").exists, "the run took the lock", 30)
+        assert entries(lock) == []
+        runs.append(start_waiting(tmp_path, script, lock))
+        said = (tmp_path / "waiter.out").read_text()
+        block = holder_block(tmp_path / "waiter.out")
+        assert block[0].startswith(f"  pid {taker.pid}, since "), said
+        assert [line.split()[0] for line in block] == ["pid", "cwd", "head", "args"]
+    finally:
+        finish(tmp_path, *runs)
+
+
 def join(tmp_path, script, name, lock, extra_env=None, copy=None):
     """`script`, or `copy`, a copy of it, started on `lock` with a stub or
     a command that adds `name` to `tmp_path/order` and ends at once."""
