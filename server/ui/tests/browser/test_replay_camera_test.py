@@ -6,8 +6,10 @@ at 30 fps, as the owner's webcam gives at most.
 - The ring keeps camera frames, not animation frames: each frame of the
   track, in pairs faster than the display shows too, closing each one it
   reads; with no MediaStreamTrackProcessor, each frame its video presents
-  when they come in bursts. A measurement's window, its wait for the size
-  and its rates hold under stubbed timing.
+  when they come in bursts. A camera closed as the page is held up leaves
+  no frame open, and one whose frames come slowly closes with no read
+  waiting. A measurement's window, its wait for the size and its rates
+  hold under stubbed timing.
 - Find the best setting with a local camera fills the table, keeps the
   first setting that passes, if any, and remembers it; with the Remote
   Camera it shows the link's and the camera's figures, and a later,
@@ -397,6 +399,100 @@ def test_a_ring_closes_each_frame_it_reads(login, event):
     assert counts["closed"] == counts["read"], counts
 
 
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_closed_as_the_page_is_held_up_leaves_no_frame_open(login, event):
+    """A page held up for 400 ms as its camera closes, as a loaded station
+    holds it, runs the ring's 250 ms wait for its reader out before the
+    frame that reader waits for. The tracks stop only once the page has run
+    with no frame, so Chromium drops none unclosed: it logs an error for
+    each one it collects, which fails this test as it ends."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    for size in ["1280x720", "640x480"] * 5:
+        page.wait_for_function("g_recorder && g_recorder.frames_captured() > 5")
+        page.evaluate(
+            """(size) => {
+              const picker = document.getElementById('resolution-picker');
+              picker.value = size;
+              picker.dispatchEvent(new Event('change'));
+              const until = performance.now() + 400;
+              while (performance.now() < until) {}
+            }""",
+            size,
+        )
+        expect(stream_info(page)).to_have_text(f"{size}, 30 fps")
+    page.context.new_cdp_session(page).send("HeapProfiler.collectGarbage")
+    page.wait_for_timeout(500)
+
+
+SLOW_FRAMES_MS = 400
+
+# A camera whose frames come SLOW_FRAMES_MS apart, and a count of the
+# tracks stopped while a read of any stream waited.
+SLOW_FRAMES_CAMERA = """(() => {
+  window.tracks_stopped = 0;
+  window.stopped_under_a_read = 0;
+  let waiting = 0;
+  const read = ReadableStreamDefaultReader.prototype.read;
+  ReadableStreamDefaultReader.prototype.read = function () {
+    ++waiting;
+    return read.call(this).finally(() => { --waiting; });
+  };
+  const stop = MediaStreamTrack.prototype.stop;
+  MediaStreamTrack.prototype.stop = function () {
+    ++tracks_stopped;
+    if (waiting) ++stopped_under_a_read;
+    return stop.call(this);
+  };
+  navigator.mediaDevices.getUserMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    const context = canvas.getContext('2d');
+    const stream = canvas.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    const drawing = setInterval(() => {
+      if (track.readyState == 'ended') return clearInterval(drawing);
+      context.fillRect(0, 0, Math.random() * 320, 1);
+      track.requestFrame();
+    }, SLOW_FRAMES_MS);
+    return stream;
+  };
+})();""".replace("SLOW_FRAMES_MS", str(SLOW_FRAMES_MS))
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_with_slow_frames_closes_with_no_read_waiting(login, event):
+    """A Remote Camera on a loaded machine sends a frame or two a second.
+    The ring's reader waits longer than 250 ms for a frame of such a
+    stream, so the tracks stop after the read that waited has had its
+    frame: Chromium drops a frame unclosed when a track stops under a
+    waiting read (#664, CI load run 47753020044)."""
+    page = login("RaceCoordinator")
+    page.add_init_script(SLOW_FRAMES_CAMERA)
+    open_replay(page)
+    for size in ["1280x720", "640x480"] * 2:
+        page.wait_for_function(
+            """(size) => {
+              if (!window.g_recorder || g_recorder === window.ring_seen ||
+                  g_recorder.frames_captured() < 3) {
+                return false;
+              }
+              window.ring_seen = g_recorder;
+              const picker = document.getElementById('resolution-picker');
+              picker.value = size;
+              picker.dispatchEvent(new Event('change'));
+              return true;
+            }""",
+            arg=size,
+            polling="raf",
+        )
+    page.wait_for_function("g_recorder && g_recorder !== window.ring_seen")
+    # one read: four cameras have closed, so their counts are fixed
+    counts = page.evaluate("[tracks_stopped, stopped_under_a_read]")
+    assert counts[0] >= 4 and counts[1] == 0, counts
+
+
 MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
   const canvas = document.createElement('canvas');
   canvas.width = 320;
@@ -686,8 +782,23 @@ SLOW_CAMERA = """(() => {
 })();"""
 
 
-def replay_state_is(page, state):
-    return f"document.getElementById('replay').dataset.replayState == '{state}'"
+# Animation frame callbacks run in the order they were asked for, so this
+# one, asked for before any replay, runs before the playback's in the frame
+# that ends the clip.
+SECOND_REPLAY_AS_THE_FIRST_ENDS = """() => {
+  requestAnimationFrame(function watch(now) {
+    const clip = g_last_clip;
+    if (!clip || clip.frames === undefined ||
+        now - clip.played_at < clip.last - clip.first) {
+      requestAnimationFrame(watch);
+      return;
+    }
+    const replay = document.getElementById('replay');
+    window.second_replay_came_while = replay.dataset.replayState;
+    handle_replay_message('START Wolves_Round1_Heat06');
+    handle_replay_message('REPLAY 1000 1 100');
+  });
+}"""
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -696,7 +807,10 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
 ):
     """A heat that finishes as the replay that stopped a test ends plays
     too: the operator's choice opens again after the last clip, not under
-    it."""
+    it. The page sends the second REPLAY itself, in the animation frame
+    that ends the first clip: sent from here 1250 ms into a 1500 ms clip,
+    it came after a clip that load had made shorter, to a camera closed for
+    the choice (#664, CI load run 47753020044)."""
     RaceSettings.objects.filter(event=event).update(
         replay_num_showings=1,
         replay_rate=100,
@@ -707,18 +821,15 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
     page.add_init_script(SLOW_CAMERA)
     open_replay(page)
     find_button(page).click()
-    expect(status(page)).to_have_text(re.compile(r"^Testing "))
-    page.wait_for_function("g_recorder && g_recorder.frames_captured() > 30")
+    expect(stream_info(page)).to_have_text("1920x1080, 30 fps")
+    page.wait_for_function("g_recorder.frames_captured() > 10")
+    page.evaluate(SECOND_REPLAY_AS_THE_FIRST_ENDS)
     page.evaluate("handle_replay_message('REPLAY 1000 1 100')")
-    page.wait_for_function(replay_state_is(page, "playing"), polling="raf")
-    page.wait_for_timeout(1250)
-    page.evaluate(
-        "handle_replay_message('START Wolves_Round1_Heat06');"
-        " handle_replay_message('REPLAY 1000 1 100')"
-    )
     page.wait_for_function(
         "g_last_clip.root == 'Wolves_Round1_Heat06' && g_last_clip.frames !== undefined"
     )
+    # one read: the second REPLAY has come, so what it came to is fixed
+    assert page.evaluate("second_replay_came_while") == "playing"
     expect(page.locator("#replay")).to_have_attribute(
         "data-replay-state", "setup", timeout=10000
     )
