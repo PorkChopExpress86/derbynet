@@ -410,7 +410,6 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     offscreen_video.remove();
     if (encoder) encoder.close();
     encoder = null;
-    size_asked = null;
   };
 
   this.width = function () { return offscreen_video.width; };
