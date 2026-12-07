@@ -108,8 +108,8 @@ function ViewClient(recipient, poller, on_gone) {
   function failed(e) { logstream('Signaling failed: ' + e); }
 
   // The video sender's figures, which only the camera knows, for the camera
-  // test (#664): what limits its encoder, the size and rate it sends, and
-  // the bitrate it estimates the link can carry. Names are WebRTC's.
+  // test (#664): what limits its encoder and the bitrate it estimates the
+  // link can carry. Names are WebRTC's.
   function send_stats() {
     var sender = senders.filter(function (s) { return s.track && s.track.kind == 'video'; })[0];
     (sender ? sender.getStats() : Promise.resolve(new Map())).then(function (report) {
@@ -118,15 +118,13 @@ function ViewClient(recipient, poller, on_gone) {
       var pair_id = null;
       report.forEach(function (stat) {
         if (stat.type == 'outbound-rtp' && stat.kind == 'video') {
-          ['qualityLimitationReason', 'qualityLimitationDurations', 'frameWidth', 'frameHeight',
-           'framesPerSecond'].forEach(function (key) { stats[key] = stat[key]; });
+          stats.qualityLimitationReason = stat.qualityLimitationReason;
         }
         if (stat.type == 'candidate-pair') pairs[stat.id] = stat;
         if (stat.type == 'transport' && stat.selectedCandidatePairId) pair_id = stat.selectedCandidatePairId;
       });
       var pair = pairs[pair_id] || {};
       stats.availableOutgoingBitrate = pair.availableOutgoingBitrate;
-      stats.currentRoundTripTime = pair.currentRoundTripTime;
       camera_sent(recipient, 'stats');
       poller.send_message({recipient: recipient, type: 'stats', from: 'camera-replay', stats: stats});
     }).catch(failed);

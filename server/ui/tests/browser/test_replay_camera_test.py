@@ -86,7 +86,7 @@ RECOMMEND = """(cases) => {
     return {width: s.width, height: s.height, frame_rate: s.frameRate,
             frame_rate_measured: true, ring_rate: s.frameRate, ring_bytes: budget,
             exposure_control: false,
-            link: {bitrate: 1e6, frame_rate: s.frameRate, frames_dropped: 0,
+            link: {bitrate: 1e6, frames_dropped: 0,
                    frames_decoded: 1000, packets_lost: 0, packets_received: 1000,
                    round_trip_ms: 1},
             camera: null};
@@ -724,6 +724,20 @@ def test_the_camera_sends_at_its_frame_rate_and_bitrate(replay_and_camera):
     # one read: the 1280x720 viewer has left, as the sender above shows
     assert camera.evaluate(KEPT_CLOSED)
     expect(stream_info(page)).to_have_text("640x480", timeout=20000)
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_camera_answers_stats_with_what_the_table_shows(replay_and_camera):
+    """What limits the camera's encoder and the bitrate it can send: the
+    two figures the table's camera columns show, and nothing else."""
+    page, camera = replay_and_camera
+    choose_remote(page, "640x480", "30")
+    answer = page.evaluate("g_remote_poller.camera_stats(10000)")
+    assert answer and "qualityLimitationReason" in answer, answer
+    assert set(answer) <= {"qualityLimitationReason", "availableOutgoingBitrate"}, (
+        answer
+    )
     close_tab(page, camera)
 
 

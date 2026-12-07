@@ -202,7 +202,6 @@ function link_figures(start, end, seconds) {
   if (a.rtp.timestamp && b.rtp.timestamp) seconds = (b.rtp.timestamp - a.rtp.timestamp) / 1000;
   return {
     bitrate: diff('bytesReceived') * 8 / seconds,
-    frame_rate: b.rtp.framesPerSecond,
     frames_dropped: diff('framesDropped'),
     frames_decoded: diff('framesDecoded'),
     packets_lost: diff('packetsLost'),
@@ -216,19 +215,10 @@ function link_figures(start, end, seconds) {
 function camera_figures(answer) {
   if (!answer) return null;
   function number(v) { return v === undefined || v === null || v === '' ? null : Number(v); }
-  var durations = {};
-  Object.keys(answer.qualityLimitationDurations || {}).forEach(function (k) {
-    durations[k] = number(answer.qualityLimitationDurations[k]);
-  });
   var reason = answer.qualityLimitationReason;
   return {
     limit: reason ? (CAMERA_LIMITS[reason] ? reason : 'other') : null,
-    limit_durations: durations,
-    width: number(answer.frameWidth),
-    height: number(answer.frameHeight),
-    frame_rate: number(answer.framesPerSecond),
     available_bitrate: number(answer.availableOutgoingBitrate),
-    round_trip_ms: number(answer.currentRoundTripTime) === null ? null : number(answer.currentRoundTripTime) * 1000,
   };
 }
 
