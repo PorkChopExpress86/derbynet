@@ -98,7 +98,6 @@ EVALUATE_KNOWN = {
     ("test_replay.py", "test_race_starts_times_out_and_the_late_replay_is_ignored"): 4,
     ("test_replay.py", "test_the_delay_counts_after_the_post_roll"): 1,
     ("test_replay.py", "test_the_delay_right_click_and_resize"): 3,
-    ("test_replay.py", "test_the_page_cuts_a_clip_as_the_service_does"): 2,
     ("test_results.py", "test_d37_a_closed_lanes_times_show_dropped"): 1,
     ("test_settings_ice_servers.py", "test_the_field_takes_what_chromium_takes"): 3,
     ("test_timer.py", "test_the_browser_timer_loads_every_file"): 2,
@@ -113,8 +112,8 @@ EVALUATE_KNOWN = {
         "test_closing_from_another_session_shows_closed_within_six_seconds",
     ): 2,
 }
-KNOWN_TESTS = 47
-KNOWN_READS = 83
+KNOWN_TESTS = 46
+KNOWN_READS = 81
 
 MARK = "# one read:"
 

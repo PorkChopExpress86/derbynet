@@ -28,7 +28,7 @@ function camera_budget_bytes(device_memory_gb) {
 
 function empty_measurement() {
   return {width: 0, height: 0, frame_rate: 0, frame_rate_measured: true, settle_waited: false,
-          settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0, clip_ms: 0,
+          settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0,
           exposure_control: false, link: null, camera: null};
 }
 
@@ -142,7 +142,7 @@ var CAMERA_COLUMNS = [
    text: function (m) { return Math.round(m.ring_rate) + ' fps' + (m.ring_rate_measured ? '' : ' (not measured)'); }},
   {field: 'ring_bytes', label: 'Memory',
    text: function (m) {
-     return (m.ring_bytes / 1e9).toFixed(2) + ' GB for a ' + m.clip_ms / 1000 + ' s clip';
+     return (m.ring_bytes / 1e6).toFixed(1) + ' MB held';
    }},
   {field: 'settle_ms', label: 'Reached size', remote: true,
    text: function (m) {
@@ -303,8 +303,7 @@ function measure_camera(stream, connection, ms, options) {
             settle_ms: start.settle_ms,
             ring_rate: ring_frames / ring_seconds,
             ring_rate_measured: ring.counts_camera_frames(),
-            ring_bytes: ring.bytes_for(setting.width, setting.height, setting.frameRate),
-            clip_ms: options.clip_ms,
+            ring_bytes: ring.bytes_held(),
             exposure_control: 'exposureTime' in capabilities,
             link: stats_end ? link_figures(stats_start, stats_end, ring_seconds) : null,
             camera: connection ? camera_figures(ends[1]) : null,

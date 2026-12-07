@@ -3,7 +3,7 @@
 - `/replay/` is `replay.php`: the camera setup, then a kiosk page in a
   full-window frame that the page replays each heat over. Its script,
   `ui/replay.js`, polls `replay.message` and plays the clips; the clip
-  window is D18's (`racing.services.replay.clip_length_ms`).
+  window is D159's (`replay.js` `on_replay()`).
 - `/replay/camera/` is `camera.php`: a phone's camera as the remote camera
   the replay page can choose.
 
@@ -52,14 +52,22 @@ def _settings_rows(settings: RaceSettings) -> list[tuple[str, str, str]]:
     return [
         ("replay-rate", "Playback speed", f"{settings.replay_rate}%"),
         ("replay-num-showings", "Showings", str(settings.replay_num_showings)),
-        ("replay-skipback", "Before the finish", _seconds(settings.replay_skipback_ms)),
+        (
+            "replay-pre-roll",
+            "Before the gate opens",
+            _seconds(settings.replay_pre_roll_ms),
+        ),
+        (
+            "replay-skipback",
+            "Before the finish, with no start",
+            _seconds(settings.replay_skipback_ms),
+        ),
         (
             "replay-post-roll",
             "After the last finisher",
             _seconds(settings.replay_post_roll_ms),
         ),
         ("replay-max-clip", "Longest clip", _seconds(settings.replay_max_clip_ms)),
-        ("clip", "Each clip runs", _seconds(replay.clip_length_ms(settings))),
     ]
 
 

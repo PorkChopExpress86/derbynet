@@ -1,17 +1,20 @@
-// Records a stream with MediaRecorder (#53), ported unchanged in behavior
-// from website/js/video-capture.js. The replay page records the first
-// showing of a clip from its offscreen canvas and uploads it.
+// Records a stream with MediaRecorder (#53), ported from
+// website/js/video-capture.js. The replay page records the first showing
+// of a clip from its offscreen canvas and uploads it.
 //
-// VideoCapture(stream) starts recording; stop(cb) stops it and calls cb
-// with the recorded Blob, or null when nothing was recorded.
+// VideoCapture(stream, bits_per_second) starts recording, at that video
+// bitrate when one is given, as the replay ring encodes (#665); PHP's
+// records at the browser's default (website/js/video-capture.js:11).
+// stop(cb) stops it and calls cb with the recorded Blob, or null when
+// nothing was recorded.
 'use strict';
 
-function VideoCapture(stream) {
+function VideoCapture(stream, bits_per_second) {
   var recorder = null;
   var recordedChunks = [];
 
   try {
-    recorder = new MediaRecorder(stream, {});
+    recorder = new MediaRecorder(stream, bits_per_second ? {videoBitsPerSecond: bits_per_second} : {});
   } catch (e) {
     console.log('Exception while creating MediaRecorder: ' + e);
     this.stop = function (cb) { if (cb) cb(null); };

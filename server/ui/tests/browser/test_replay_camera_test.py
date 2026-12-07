@@ -358,22 +358,28 @@ def test_a_ring_keeps_frames_that_come_faster_than_the_display_shows(login, even
 def test_a_ring_closes_each_frame_it_reads(login, event):
     """A VideoFrame holds its camera buffer until it is closed. A 10 fps
     ring of the 30 fps camera closes each frame it reads, the two of three
-    it skips too, and a released ring leaves none open."""
+    it skips too, and a released ring leaves none open. Only the frames
+    read count: the ring also closes the frame it stamps for its encoder
+    from each one it keeps (#665)."""
     page = login("RaceCoordinator")
     page.add_init_script(
         """(() => {
           window.frames_read = 0;
           window.frames_closed = 0;
+          const read_frames = new WeakSet();
           const read = ReadableStreamDefaultReader.prototype.read;
           ReadableStreamDefaultReader.prototype.read = function () {
             return read.call(this).then((result) => {
-              if (result.value instanceof VideoFrame) ++frames_read;
+              if (result.value instanceof VideoFrame) {
+                ++frames_read;
+                read_frames.add(result.value);
+              }
               return result;
             });
           };
           const close = VideoFrame.prototype.close;
           VideoFrame.prototype.close = function () {
-            ++frames_closed;
+            if (read_frames.delete(this)) ++frames_closed;
             return close.call(this);
           };
         })();"""
@@ -527,10 +533,10 @@ MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
     return new Promise((r) => setTimeout(() => r(report), delay || 0));
   }};
   const ring = {frames_captured: () => Math.floor(performance.now() * 0.05),
-                bytes_for: () => 0, counts_camera_frames: () => true};
+                bytes_held: () => 0, counts_camera_frames: () => true};
   try {
     const m = await Promise.race([
-      measure_camera(stream, connection, 2000, {ring, clip_ms: 6000, setting}),
+      measure_camera(stream, connection, 2000, {ring, setting}),
       new Promise((r) => setTimeout(() => r(null), 8000)),
     ]);
     const reached = CAMERA_COLUMNS.find((c) => c.field == 'settle_ms');
@@ -579,25 +585,19 @@ KEPT = re.compile(
 )
 NONE_PASSED = "No setting passed every check, so your previous choice stays."
 MEMORY_FAILURE = "The replay clip needs more memory than this station can spare."
-MEMORY_10_S = {
-    "1920x1080": "2.79 GB for a 10 s clip",
-    "1280x720": "1.24 GB for a 10 s clip",
-    "640x480": "0.41 GB for a 10 s clip",
-}
+# The encoded bytes the ring holds (#665), which a few seconds at any
+# setting of the ladder keep far under the 2 GB budget.
+MEMORY_HELD = re.compile(r"^\d+\.\d MB held$")
 
 
 def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
-    settings. A 10 s clip (8 s skipback, 2 s post-roll) puts 1920x1080 at
-    30 over the 2 GB budget (Chromium reports 32 GB of device memory here),
-    at the setting's size whatever size arrived. Which later setting passes,
-    if any, depends on how fast this machine records under its load, so the
-    test asserts the rule: the first setting that passes is kept and
-    survives a reload, every setting before it failed a check it names,
-    and with none passing the operator's choice stays."""
-    RaceSettings.objects.filter(event=event).update(
-        replay_skipback_ms=8000, replay_post_roll_ms=2000
-    )
+    settings. The ring holds its clip encoded (#665), so no setting fails
+    the memory check (2 GB here: Chromium reports 32 GB of device memory).
+    Which setting passes, if any, depends on how fast this machine records
+    under its load, so the test asserts the rule: the first setting that
+    passes is kept and survives a reload, every setting before it failed a
+    check it names, and with none passing the operator's choice stays."""
     page = login("RaceCoordinator")
     open_replay(page)
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
@@ -609,9 +609,6 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
     )
     expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "skipped")
     expect(row(page, "1280x720@60")).to_have_attribute("data-result", "skipped")
-    big = row(page, "1920x1080@30")
-    expect(big).to_have_attribute("data-result", "fail")
-    expect(big.locator('[data-field="result"]')).to_contain_text(MEMORY_FAILURE)
     # one read: the test is done, so its table no longer changes
     tried = (
         results(page)
@@ -624,9 +621,8 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
         )
     )
     for r in tried:
-        assert r["memory"] == MEMORY_10_S[r["setting"].split("@")[0]], r
-        if r["setting"] != "1920x1080@30":
-            assert MEMORY_FAILURE not in r["text"], r
+        assert MEMORY_HELD.match(r["memory"]), r
+        assert MEMORY_FAILURE not in r["text"], r
     kept = KEPT.match(status(page).inner_text())
     if kept is None:
         assert [r["result"] for r in tried] == ["fail"] * len(tried), tried
@@ -1207,7 +1203,7 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
     assert any(r["limited_by"] != "–" for r in rows), rows
     first = rows[0]
     assert first["setting"] == "1920x1080@60" and first["outcome"] == "fail", first
-    assert first["ring_bytes"] == "3.33 GB for a 6 s clip", first
+    assert MEMORY_HELD.match(first["ring_bytes"]), first
     assert int(first["ring_rate"].split()[0]) <= 33, first
     at_own_size = [
         r["setting"]

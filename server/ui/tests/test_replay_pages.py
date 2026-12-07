@@ -78,6 +78,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
         replay_skipback_ms=3000,
         replay_num_showings=3,
         replay_rate=25,
+        replay_pre_roll_ms=500,
         replay_post_roll_ms=1500,
         replay_max_clip_ms=4000,
         replay_ice_servers="stun:a.example:3478, turn:b.example",
@@ -91,6 +92,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
         "skipback_ms": 3000,
         "showings": 3,
         "rate": 25,
+        "pre_roll_ms": 500,
         "post_roll_ms": 1500,
         "max_clip_ms": 4000,
         "upload_videos": False,
@@ -105,11 +107,10 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
     assert shown == {
         "replay-rate": "25%",
         "replay-num-showings": "3",
+        "replay-pre-roll": "0.5 s",
         "replay-skipback": "3 s",
         "replay-post-roll": "1.5 s",
         "replay-max-clip": "4 s",
-        # 3 s + 1.5 s, cut to the 4 s maximum (D18).
-        "clip": "4 s",
     }
     assert 'href="/settings/#replay"' in html
     assert 'id="debug" class="replay-log-panel" hidden' in html
@@ -229,19 +230,3 @@ def test_the_default_ice_server_is_phps_stun_server(event):
         {"urls": ["stun:stun.l.google.com:19302"]}
     ]
     assert replay.ice_servers("  \n ,") == []
-
-
-@pytest.mark.parametrize(
-    ("skipback", "post_roll", "longest", "clip"),
-    [(4000, 2000, 10000, 6000), (4000, 2000, 5000, 5000), (9000, 3000, 10000, 10000)],
-)
-def test_a_clip_is_skipback_and_post_roll_cut_to_the_longest(
-    event, skipback, post_roll, longest, clip
-):
-    """D18."""
-    settings = RaceSettings.objects.get(event=event)
-    settings.replay_skipback_ms = skipback
-    settings.replay_post_roll_ms = post_roll
-    settings.replay_max_clip_ms = longest
-
-    assert replay.clip_length_ms(settings) == clip

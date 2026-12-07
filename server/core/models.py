@@ -159,8 +159,11 @@ class RaceSettings(PerEvent):
     replay_skipback_ms = models.PositiveIntegerField(default=4000)
     replay_num_showings = models.PositiveSmallIntegerField(default=2)
     replay_rate = models.PositiveSmallIntegerField(default=50)
-    replay_post_roll_ms = models.PositiveIntegerField(default=2000)
-    replay_max_clip_ms = models.PositiveIntegerField(default=10000)
+    # D159: a clip starts the pre-roll before RACE_STARTS arrived, ends the
+    # post-roll after the finish, and runs at most the longest clip.
+    replay_pre_roll_ms = models.PositiveIntegerField(default=1000)
+    replay_post_roll_ms = models.PositiveIntegerField(default=1000)
+    replay_max_clip_ms = models.PositiveIntegerField(default=12000)
     # The ICE server URLs for WebRTC, separated by spaces or commas (D76,
     # #53). The replay page and the remote camera get its STUN URLs only:
     # `replay.ice_servers()` drops a TURN URL, until TURN credentials can be

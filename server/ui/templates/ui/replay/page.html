@@ -31,6 +31,11 @@
       <p class="mt-1 text-sm">Replay is still possible, but you can't upload videos.</p>
       <p class="mt-1 break-all text-sm">Your browser's User Agent string is:<br><span id="user_agent"></span></p>
     </div>
+    <div id="encoder-warning" role="alert" class="rounded-xl border border-danger bg-danger-soft px-4 py-3 text-danger-ink" hidden>
+      <h2 class="font-semibold">This browser does not support VideoEncoder.</h2>
+      <p class="mt-1 text-sm">Replay cannot record in this browser.</p>
+      <p class="mt-1 break-all text-sm">Your browser's User Agent string is:<br><span id="encoder-user-agent"></span></p>
+    </div>
     <div id="no-camera-warning" role="alert" class="rounded-xl border border-danger bg-danger-soft px-4 py-3 text-danger-ink" hidden>
       <h2 id="reject" class="font-semibold">Access to cameras is blocked.</h2>
     </div>
