@@ -436,6 +436,9 @@ def test_an_upload_keeps_its_clip_under_the_upload_limit(login, event, rate, bit
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.chromium_only(
+    reason="MediaRecorder, which uploads the clip: Playwright's WebKit build has none"
+)
 def test_a_slow_upload_fits_the_upload_limit(settings, login, event, videos):
     """D159: with a 1 MB upload limit, a 2 s clip shown at 10% records for
     20 s, under 360000 bits a second, where the ring's bitrate is higher,
@@ -501,6 +504,8 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     fast_replays(event, replay_pre_roll_ms=1000, replay_post_roll_ms=3000)
     page = login("RaceCoordinator")
     open_replay(page)
+    # The ring records before the clip starts, 1 s after RACE_STARTS.
+    page.wait_for_timeout(2000)
     clip = race_a_heat(page, event, HEAT_MS)
     assert clip["end"] - clip["finish"] == 3000, clip
     assert clip["start"] == clip["end"] - 12000, clip
