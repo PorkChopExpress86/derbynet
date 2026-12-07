@@ -57,7 +57,7 @@ def open_at_1080p60(page):
 def ring_holds(page, ms, timeout=30000):
     """Waits until the page's ring holds chunks from `ms` ago. The page
     makes its ring for a stream before it shows the stream's size, so after
-    `open_at_1080p60` this is the 1920x1080 ring."""
+    `open_at_1080p60` this is the ring of the stream it opened."""
     page.wait_for_function(
         "(ms) => g_recorder.oldest() !== null"
         " && performance.now() - g_recorder.oldest() >= ms",
