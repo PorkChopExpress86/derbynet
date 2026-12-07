@@ -220,6 +220,7 @@ function ViewClientManager(on_viewers_changed) {
     'camera-replay',
     function (msg) {
       if (msg.type == 'bye') {
+        logrcvd('bye from ' + msg.from);
         gone[msg.from] = true;
         if (known(msg.from)) drop(msg.from, dispatcher[msg.from]);
       } else if (known(msg.from)) {

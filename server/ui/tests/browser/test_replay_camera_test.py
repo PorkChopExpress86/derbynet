@@ -896,11 +896,13 @@ def test_a_bye_before_its_viewers_solicitation_still_drops_it(replay_and_camera)
             break
         page.wait_for_timeout(50)
     assert held, "no solicitation was sent"
+    viewer = re.search(r"viewer-[\w-]+", held[0].request.post_data).group()
     page.get_by_label("Resolution").select_option("1280x720")
     # The camera reads the held viewer's bye, then its solicitation.
     camera.wait_for_function(
-        "() => [...document.querySelectorAll('#log p')].some((p) =>"
-        " p.textContent.includes('left'))",
+        "(viewer) => [...document.querySelectorAll('#log p')].some((p) =>"
+        " p.textContent.includes('bye from ' + viewer))",
+        arg=viewer,
         timeout=20000,
     )
     held[0].continue_()
