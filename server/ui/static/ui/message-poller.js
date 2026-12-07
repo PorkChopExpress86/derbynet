@@ -151,6 +151,7 @@ function MessagePoller(recipient, on_message, topics) {
       in_flight = true;
       post_action({action: 'message.retrieve', recipient: recipient})
         .then(function (data) {
+          if (interval === null) return;
           (data.messages || []).forEach(function (msg) { on_message(msg); });
         })
         .catch(function (e) { console.log('message.retrieve failed', e); })

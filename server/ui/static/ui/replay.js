@@ -136,6 +136,7 @@ function on_replay(root) {
   g_replay_timeout = 0;
   if (!g_recorder) {
     logstream('No camera, so no replay');
+    stop_camera_test(true);
     return;
   }
   if (root === undefined) root = g_video_name_root;
@@ -148,11 +149,13 @@ function on_replay(root) {
     finish: finish,
     end: finish + post_roll,
     start: finish + post_roll - clip_length_ms(),
+    ring: g_recorder,
   };
   g_last_clip = clip;
   set_replay_state('post-roll');
+  stop_camera_test(true);
   setTimeout(function () {
-    g_recorder.stop_recording();
+    clip.ring.stop_recording();
     set_replay_state('waiting');
     setTimeout(function () { start_playback(clip, upload); }, delay);
   }, post_roll);
@@ -184,7 +187,7 @@ function start_playback(clip, upload) {
   replay_el('playback-background').hidden = false;
 
   var vc = null;
-  var played = g_recorder.playback(playback, {
+  var played = clip.ring.playback(playback, {
     start: clip.start,
     end: clip.end,
     repeat: g_replay_options.count,
@@ -208,8 +211,10 @@ function start_playback(clip, upload) {
     on_done: function () {
       replay_el('playback-background').hidden = true;
       announce_to_interior('replay-ended');
-      g_recorder.start_recording();
+      if (g_recorder) g_recorder.start_recording();
       set_replay_state(replay_el('replay-setup').hidden ? 'watching' : 'setup');
+      clip.ring = null;
+      if (g_camera_test.restore_after_replay && g_last_clip === clip) restore_camera_choice();
     },
   });
   clip.first = played.first;
@@ -229,6 +234,7 @@ function on_stream_ready(stream, fps) {
   g_recorder = new CircularFrameBuffer(stream, clip_length_ms(), fps);
   g_recorder.start_recording();
   replay_el('preview').srcObject = stream;
+  if (g_camera_test.on_stream) g_camera_test.on_stream(stream);
 }
 
 function show_stream_info(text) {
@@ -267,14 +273,24 @@ function fill_constraint_pickers(capabilities, settings) {
 var g_open_count = 0;
 var g_camera_request = Promise.resolve();
 
-function close_camera() {
+function close_camera(keep_ring) {
   ++g_open_count;
   show_stream_info('');
-  stop_stream(replay_el('preview'));
+  var preview = replay_el('preview');
+  var stream = preview.srcObject;
+  preview.srcObject = null;
+  // The tracks stop once the ring's reader has ended (CircularFrameBuffer),
+  // and the next camera opens after that.
+  var ended = g_recorder ? g_recorder.end_stream() : Promise.resolve();
+  var stopped = ended.then(function () {
+    if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+  });
+  g_camera_request = g_camera_request.then(function () { return stopped; });
   if (g_remote_poller) {
-    g_remote_poller.close();
+    g_remote_poller.close(stopped);
     g_remote_poller = null;
   }
+  if (keep_ring) return;
   if (g_recorder) g_recorder.release();
   g_recorder = null;
 }
@@ -359,8 +375,9 @@ function open_local_camera(device_id, exact, remember) {
 }
 
 // `remember` is true when the operator chose (D9).
-function on_device_selection(remember) {
-  close_camera();
+function on_device_selection(remember, keep_ring) {
+  if (remember) g_camera_test.restore_after_replay = false;
+  close_camera(keep_ring);
   camera_error('');
   var device_id = replay_el('device-picker').value;
   if (device_id == REMOTE) {
@@ -406,11 +423,180 @@ function build_device_picker() {
   });
 }
 
+// ----- the camera test (#664) --------------------------------------------------
+
+var g_camera_test = {state: 'idle', run: 0, on_stream: null, reopens: false, previous: null,
+                     restore_after_replay: false};
+var CAMERA_TEST_BUTTONS = ['camera-test-one', 'camera-test-ladder'];
+
+function camera_test_status(text) { replay_el('camera-test-status').textContent = text; }
+
+function replay_busy() {
+  return ['post-roll', 'waiting', 'playing'].indexOf(replay_el('replay').dataset.replayState) >= 0;
+}
+
+function show_test_buttons(running) {
+  CAMERA_TEST_BUTTONS.forEach(function (id) {
+    var button = replay_el(id);
+    button.textContent = id == running ? 'Stop the test' : button.dataset.label;
+  });
+}
+
+function restore_camera_choice() {
+  if (replay_busy()) {
+    g_camera_test.restore_after_replay = true;
+    return;
+  }
+  g_camera_test.restore_after_replay = false;
+  g_choice = g_camera_test.previous;
+  on_device_selection(false);
+}
+
+function stop_camera_test(restore) {
+  if (g_camera_test.state != 'testing') return;
+  ++g_camera_test.run;
+  g_camera_test.state = 'stopped';
+  g_camera_test.on_stream = null;
+  show_test_buttons(null);
+  camera_test_status('The test stopped.');
+  if (restore && g_camera_test.reopens) restore_camera_choice();
+}
+
+function draw_camera_results(rows, remote) {
+  var table = replay_el('camera-test-results');
+  var columns = CAMERA_COLUMNS.filter(function (c) { return remote || !c.remote; });
+  replay_el('camera-test-region').hidden = !rows.length;
+  var head = document.createElement('tr');
+  ['Setting'].concat(columns.map(function (c) { return c.label; }), ['Result']).forEach(function (label) {
+    var th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = label;
+    head.appendChild(th);
+  });
+  table.tHead.replaceChildren(head);
+  table.tBodies[0].replaceChildren.apply(table.tBodies[0], rows.map(function (row) {
+    var m = row.measurement;
+    var tr = document.createElement('tr');
+    tr.dataset.setting = row.setting.width + 'x' + row.setting.height + '@' + row.setting.frameRate;
+    tr.dataset.result = !m ? 'skipped' : (row.failures.length ? 'fail' : 'pass');
+    function cell(field, text) {
+      var td = document.createElement('td');
+      td.dataset.field = field;
+      td.textContent = text;
+      tr.appendChild(td);
+    }
+    cell('setting', setting_text(row.setting));
+    columns.forEach(function (c) { cell(c.field, m && (!c.remote || m.link) ? c.text(m) : '–'); });
+    cell('result', result_text(row));
+    return tr;
+  }));
+}
+
+function test_setting(run, setting, reopen) {
+  return new Promise(function (resolve) {
+    var measuring = 0;
+    function measure(stream) {
+      var mine = ++measuring;
+      var connection = g_remote_poller ? g_remote_poller.connection() : null;
+      measure_camera(stream, connection, CAMERA_TEST_MS,
+                     {ring: g_recorder, clip_ms: clip_length_ms(), setting: setting,
+                      camera_stats: g_remote_poller ? g_remote_poller.camera_stats : null,
+                      on_settling: function () {
+                        if (run != g_camera_test.run) return;
+                        camera_test_status('Waiting for the camera to reach ' + setting.width + ' × ' +
+                                           setting.height + '...');
+                      }})
+        .then(function (m) { if (mine == measuring) resolve(m); });
+    }
+    g_camera_test.on_stream = function (stream) { if (run == g_camera_test.run) measure(stream); };
+    setTimeout(function () { if (!measuring) resolve(empty_measurement()); }, CAMERA_FIRST_FRAME_MS);
+    if (reopen) {
+      g_choice = {deviceId: replay_el('device-picker').value, label: g_choice.label,
+                  width: setting.width, height: setting.height, frameRate: setting.frameRate};
+      on_device_selection(false, true);
+    } else if (replay_el('preview').srcObject && g_recorder) {
+      measure(replay_el('preview').srcObject);
+    }
+  });
+}
+
+function start_camera_test(ladder) {
+  if (g_camera_test.state == 'testing') {
+    stop_camera_test(true);
+    return;
+  }
+  if (replay_busy() || replay_el('replay-setup').hidden) return;
+  var device_id = replay_el('device-picker').value;
+  if (!device_id) return;
+  var remote = device_id == REMOTE;
+  var stream = replay_el('preview').srcObject;
+  var track = stream && stream.getVideoTracks()[0];
+  var capabilities = !remote && track && track.getCapabilities ? track.getCapabilities() : {};
+  var run = ++g_camera_test.run;
+  var settings = ladder ? CAMERA_LADDER : [chosen_size()];
+  var budget = camera_budget_bytes(navigator.deviceMemory);
+  var results = [];
+  g_camera_test.state = 'testing';
+  g_camera_test.reopens = ladder;
+  g_camera_test.previous = Object.assign({}, g_choice);
+  replay_el('camera-test-remote-note').hidden = !remote;
+  replay_el('camera-test-exposure').hidden = true;
+  draw_camera_results([], remote);
+  show_test_buttons(ladder ? 'camera-test-ladder' : 'camera-test-one');
+
+  function step(index) {
+    if (run != g_camera_test.run) return;
+    var found = recommend(results, budget);
+    draw_camera_results(found.rows, remote);
+    if (index == settings.length || (ladder && found.chosen)) {
+      finish(found);
+      return;
+    }
+    var setting = settings[index];
+    if (ladder && !remote && !setting_fits(capabilities, setting)) {
+      results.push({setting: setting, measurement: null});
+      step(index + 1);
+      return;
+    }
+    camera_test_status('Testing ' + setting_text(setting) +
+                       (ladder ? ' (' + (index + 1) + ' of ' + settings.length + ')' : '') + '...');
+    test_setting(run, setting, ladder).then(function (m) {
+      if (run != g_camera_test.run) return;
+      if (m.exposure_control) replay_el('camera-test-exposure').hidden = false;
+      results.push({setting: setting, measurement: m});
+      step(index + 1);
+    });
+  }
+
+  function finish(found) {
+    g_camera_test.state = 'done';
+    g_camera_test.on_stream = null;
+    show_test_buttons(null);
+    camera_error('');
+    var tried = found.rows.filter(function (row) { return row.measurement; });
+    if (!ladder) {
+      camera_test_status(found.chosen ? 'This setting passed every check.'
+                         : 'This setting failed a check; the table says which.');
+    } else if (found.chosen) {
+      save_camera_choice(CAMERA_CHOICE_KEY, g_choice);
+      camera_test_status('Kept ' + setting_text(found.chosen) +
+                         ' as the setting. This browser remembers it.');
+    } else {
+      camera_test_status((tried.length ? 'No setting passed every check' : 'The camera can give no setting tried') +
+                         ', so your previous choice stays.');
+      restore_camera_choice();
+    }
+  }
+
+  step(0);
+}
+
 // ----- setup and running -----------------------------------------------------
 
 function on_resize() { on_setup(); }
 
 function on_proceed() {
+  stop_camera_test(true);
   replay_el('interior').src = replay_el('inner_url').value;
   if (replay_el('go-fullscreen').checked && window.screenfull && screenfull.enabled) {
     // Going full screen resizes the window; that resize is not the
@@ -444,9 +630,21 @@ document.addEventListener('DOMContentLoaded', function () {
     replay_el('recorder-warning').hidden = false;
   }
 
-  replay_el('device-picker').addEventListener('change', function () { on_device_selection(true); });
-  replay_el('resolution-picker').addEventListener('change', on_constraint_selection);
-  replay_el('frame-rate-picker').addEventListener('change', on_constraint_selection);
+  replay_el('device-picker').addEventListener('change', function () {
+    stop_camera_test(false);
+    on_device_selection(true);
+  });
+  ['resolution-picker', 'frame-rate-picker'].forEach(function (id) {
+    replay_el(id).addEventListener('change', function () {
+      stop_camera_test(false);
+      on_constraint_selection();
+    });
+  });
+  CAMERA_TEST_BUTTONS.forEach(function (id) {
+    var button = replay_el(id);
+    button.dataset.label = button.textContent;
+    button.addEventListener('click', function () { start_camera_test(id == 'camera-test-ladder'); });
+  });
   replay_el('proceed').addEventListener('click', on_proceed);
 
   var shield = replay_el('click-shield');
@@ -471,6 +669,8 @@ document.addEventListener('DOMContentLoaded', function () {
       var before = replay_el('device-picker').value;
       refresh_device_picker().then(function () {
         if (replay_el('device-picker').value != before) {
+          stop_camera_test(false);
+          g_camera_test.restore_after_replay = false;
           on_setup();
           on_device_selection(false);
         }

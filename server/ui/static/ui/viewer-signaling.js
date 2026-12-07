@@ -17,6 +17,11 @@ function replay_rtc_configuration() {
 // width, height and, from the setup screen, frameRate.
 function RemoteCamera(viewer_id, ideal, stream_cb) {
   var pc = new RTCPeerConnection(replay_rtc_configuration());
+  var closed = false;
+  // The camera test's request for the camera's figures still waiting for
+  // its answer (#664), and what resolves it.
+  var pending_stats = null;
+  var on_stats = null;
 
   // Messages are handled one at a time: an offer's answer is set before the
   // next offer is read. PHP handled them at once (viewer-signaling.js:17-55),
@@ -24,7 +29,8 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   // (#64 C54).
   var handled = Promise.resolve();
   var poller = new MessagePoller(viewer_id, function (msg) {
-    handled = handled.then(function () { return on_message(msg); })
+    if (closed) return;
+    handled = handled.then(function () { return closed ? null : on_message(msg); })
       .catch(function (e) { logstream('Signaling failed: ' + e); });
   });
 
@@ -38,7 +44,7 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
           logstream('NEGOTIATION NEEDED');
         };
         pc.onicecandidate = function (event) {
-          if (event.candidate) {
+          if (event.candidate && !closed) {
             logsent('ice-candidate');
             poller.send_message({recipient: 'camera-replay',
                                  type: 'ice-candidate',
@@ -47,6 +53,7 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
           }
         };
         pc.ontrack = function (event) {
+          if (closed) return;
           var wh = event.track.getSettings();
           logstream('ontrack with ' + wh.width + 'x' + wh.height +
                     ' (' + event.streams.length + ' streams)');
@@ -76,6 +83,9 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
         }
         logrcvd('ice-candidate');
         return pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      } else if (msg.type == 'stats') {
+        logrcvd('stats');
+        if (on_stats) on_stats(msg.stats || {});
       } else if (msg.type == 'solicitation') {
         // A broadcast solicitation, meant for the camera.
       } else {
@@ -108,12 +118,49 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   poller.send_message({recipient: 'camera-replay', type: 'solicitation',
                        from: viewer_id, ideal: ideal});
 
-  this.close = function () {
+  // The connection now, or null between connections, for the camera test's
+  // link figures (#664).
+  this.connection = function () { return pc; };
+
+  // Asks the camera for its sender's figures, which only it knows: what
+  // limits its encoder and the bitrate it estimates it can send (#664).
+  // Resolves to its answer, or null after `ms`. A request made while one
+  // waits shares its answer, which says how the camera sends now, whoever
+  // asked.
+  this.camera_stats = function (ms) {
+    if (!poller) return Promise.resolve(null);
+    if (pending_stats) return pending_stats;
+    pending_stats = new Promise(function (resolve) {
+      var timer = setTimeout(function () { on_stats(null); }, ms);
+      on_stats = function (stats) {
+        clearTimeout(timer);
+        on_stats = null;
+        pending_stats = null;
+        resolve(stats);
+      };
+      logsent('stats');
+      poller.send_message({recipient: 'camera-replay', type: 'stats', from: viewer_id});
+    });
+    return pending_stats;
+  };
+
+  // Says bye first, so the camera no longer counts this viewer's size
+  // (D157). The connection closes, and its track ends, once
+  // `before_closing` settles, if one is given.
+  this.close = function (before_closing) {
+    closed = true;
     logstream('------------ closed -----------------');
-    if (poller) poller.close();
+    if (poller) {
+      logsent('bye');
+      poller.send_message({recipient: 'camera-replay', type: 'bye', from: viewer_id});
+      poller.close();
+    }
     poller = null;
     clearInterval(nag);
-    if (pc) pc.close();
+    var connection = pc;
     pc = null;
+    if (connection) {
+      Promise.resolve(before_closing).then(function () { connection.close(); });
+    }
   };
 }

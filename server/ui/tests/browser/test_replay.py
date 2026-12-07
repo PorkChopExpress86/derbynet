@@ -583,6 +583,9 @@ def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
     fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
     page = login("RaceCoordinator")
     page.add_init_script(STALL_THE_FIRST_RING_STREAM)
+    # As in WebKit's page: a ring that reads its track with a
+    # MediaStreamTrackProcessor takes no frame from its video.
+    page.add_init_script("delete window.MediaStreamTrackProcessor;")
     open_replay(page)
     page.wait_for_function(
         "document.querySelector('video[aria-hidden]').readyState >= 2"
