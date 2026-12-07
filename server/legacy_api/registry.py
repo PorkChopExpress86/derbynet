@@ -564,9 +564,11 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " remembers nothing.",
         "D9: the setup tests the camera (#664): Test this setting measures"
         " the size and frame rate delivered, the rate the ring records, its"
-        " memory at the longest clip and, for the Remote Camera, the link;"
-        " Find the best setting tries a ladder of settings and keeps the"
-        " first that passes every check. PHP has no camera test.",
+        " memory for one clip (skipback plus post-roll, at most the longest"
+        " clip) at the setting's size and, for the Remote Camera, the link"
+        " and what the camera says limits it; Find the best setting tries a"
+        " ladder of settings and keeps the first that passes every check."
+        " PHP has no camera test.",
         "D18: a clip runs from replay-skipback before the finish to the"
         " post-roll after it, its start cut to the longest-clip setting, and"
         " the setup shows these settings with a link to the settings page;"
@@ -599,13 +601,17 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " viewer, and the two offers race at the viewer, and logs a known"
         " viewer's nag as unrecognized, so a viewer that lost its connection"
         " never connects again.",
-        "D157: a viewer that says bye, or whose connection fails or closes,"
-        " no longer counts toward the size the camera opens at, so it"
-        " reopens smaller; PHP keeps every viewer it has seen"
-        " (website/js/camera-signaling.js:117-165).",
-        "D9: each viewer's video is sent with maintain-framerate and at most"
-        " 0.1 bits per pixel per frame of the stream (#664); PHP sends with"
+        "D157: a viewer that says bye, even before its solicitation"
+        " arrives, whose connection fails or closes, or that has not"
+        " connected 20 s after it solicited (#664), no longer counts toward"
+        " the size the camera opens at, so it reopens smaller; PHP keeps"
+        " every viewer it has seen (website/js/camera-signaling.js:117-165).",
+        "D158: each viewer's video is sent with maintain-framerate and at"
+        " most 0.1 bits per pixel per frame of the stream; PHP sends with"
         " the browser's defaults.",
+        "D158: the camera answers a viewer's `stats` request with its"
+        " sender's figures, for the camera test (#664); PHP has no stats"
+        " message.",
         "C32: as replay.php's.",
     ),
     "vote.php": (

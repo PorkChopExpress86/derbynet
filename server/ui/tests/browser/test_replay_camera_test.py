@@ -3,13 +3,22 @@ at 30 fps, as the owner's webcam gives at most.
 
 - `recommend` names each check that fails alone, and an all-passing ladder
   gives its first setting.
-- Find the best setting with a local camera fills the table, keeps one
-  setting and remembers it; with the Remote Camera it shows the link's
-  figures, and a later, smaller setting comes at its own size.
+- The ring keeps camera frames, not animation frames, and a measurement's
+  window, its wait for the size and its rates hold under stubbed timing.
+- Find the best setting with a local camera fills the table, keeps the
+  first setting that passes, if any, and remembers it; with the Remote
+  Camera it shows the link's and the camera's figures, and a later,
+  smaller setting comes at its own size. Whether a given setting passes
+  depends on the machine's load, so the tests assert the rule, not the
+  setting kept.
 - The camera sends with `maintain-framerate` and 0.1 bits per pixel per
-  frame, again when it reopens at a new size; a viewer that says bye, or
-  whose connection fails, no longer counts toward the camera's size (D157).
-- A second click, Proceed or a REPLAY stops a test, and the replay plays.
+  frame (D158), again when it reopens at a new size; a viewer that says
+  bye, even before its solicitation arrives, whose connection fails, or
+  that never connects, no longer counts toward the camera's size, and its
+  connection closes (D157).
+- A second click, Proceed or a REPLAY stops a test, and the replay plays,
+  between a Remote Camera's settings too; a camera chosen during that
+  replay stands.
 """
 
 import re
@@ -24,7 +33,8 @@ from ui.tests.browser.test_replay import open_replay, saved_choice, stream_info
 
 pytestmark = pytest.mark.chromium_only(
     reason="Chromium's fake camera at 30 fps (--use-fake-device-for-media-stream"
-    "=fps=30); WebKit's mock cameras take no frame rate"
+    "=fps=30); WebKit's mock cameras take no frame rate; a real Safari's camera"
+    " test (its 1 px on-page video, the loadeddata fallback) is #569's"
 )
 
 # The default fake camera gives at most 20 fps, so no setting of the
@@ -72,16 +82,22 @@ RECOMMEND = """(cases) => {
             exposure_control: false,
             link: {bitrate: 1e6, frame_rate: s.frameRate, frames_dropped: 0,
                    frames_decoded: 1000, packets_lost: 0, packets_received: 1000,
-                   round_trip_ms: 1, available_bitrate: null}};
+                   round_trip_ms: 1},
+            camera: null};
   }
   const out = {};
   for (const [name, change] of Object.entries(cases)) {
     const results = CAMERA_LADDER.map((s) => ({setting: s, measurement: passing(s)}));
     new Function('m', 's', change)(results[0].measurement, results[0].setting);
     const found = recommend(results, budget);
-    out[name] = {chosen: found.chosen, first: found.rows[0].failures};
+    out[name] = {chosen: found.chosen, first: found.rows[0].failures,
+                 result: result_text(found.rows[0])};
   }
   out.budgets = [undefined, 2, 4, 8, 16].map(camera_budget_bytes);
+  // Without requestVideoFrameCallback, no rate is measured.
+  const unmeasured = CAMERA_LADDER.map((s) => (
+    {setting: s, measurement: {...passing(s), frame_rate_measured: false}}));
+  out.unmeasured = recommend(unmeasured, budget).chosen;
   return out;
 }"""
 
@@ -108,6 +124,11 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             "dropped at 2 percent": "m.link.frames_dropped = 20;",
             "dropped under 2 percent": "m.link.frames_dropped = 19;",
             "no link": "m.link = null;",
+            "missed its size": "m.settle_waited = true; m.settle_ms = null;",
+            "reached its size late": "m.settle_waited = true; m.settle_ms = 14900;",
+            "short of CPU": "m.frame_rate = 1; m.camera = {limit: 'cpu'};",
+            "short of bandwidth": "m.frame_rate = 1; m.camera = {limit: 'bandwidth'};",
+            "held back by nothing": "m.frame_rate = 1; m.camera = {limit: 'none'};",
         },
     )
     first = {"width": 1920, "height": 1080, "frameRate": 60}
@@ -121,7 +142,10 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
         "dropped at 2 percent": "dropped frames",
     }
     for name, check in failing.items():
-        assert found[name] == {"chosen": second, "first": [check]}, name
+        assert {k: found[name][k] for k in ("chosen", "first")} == {
+            "chosen": second,
+            "first": [check],
+        }, name
     for name in [
         "all pass",
         "rate at 90 percent",
@@ -129,57 +153,225 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
         "loss under 1 percent",
         "dropped under 2 percent",
         "no link",
+        "reached its size late",
     ]:
-        assert found[name] == {"chosen": first, "first": []}, name
+        assert found[name] == {
+            "chosen": first,
+            "first": [],
+            "result": "Passed every check.",
+        }, name
+    # A Remote Camera that never reached the size in its wait fails the
+    # size check, though the size came during the window.
+    assert found["missed its size"] == {
+        "chosen": second,
+        "first": ["size"],
+        "result": "The camera did not reach this size within 15 s.",
+    }
+    assert found["smaller size"]["result"] == "The camera sent a different size."
+    rate = "The camera sent under 90 percent of the frame rate."
+    assert found["short of CPU"]["result"] == (
+        f"{rate} The camera's encoder was short of CPU."
+    )
+    assert found["short of bandwidth"]["result"] == (
+        f"{rate} The link was short of bandwidth."
+    )
+    assert found["held back by nothing"]["result"] == rate
+    # A rate the browser cannot measure vouches for 30 fps at most.
+    assert found["unmeasured"] == {"width": 1920, "height": 1080, "frameRate": 30}
     # A quarter of the memory, at most 2 GB, and 1 GB unreported.
     assert found["budgets"] == [1e9, 5e8, 1e9, 2e9, 2e9]
+
+
+# ----- the ring and the measurement ------------------------------------------------
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_keeps_camera_frames_not_animation_frames(login, event):
+    """A 60 fps ring of the 30 fps camera keeps each camera frame once: its
+    rate is the camera's, not the display's 60 animation frames a second,
+    which it kept before with copies of each frame."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    expect(stream_info(page)).to_have_text("640x480, 30 fps")
+    # one read: the ring counts over its own 3 s
+    rate = page.evaluate(
+        """async () => {
+          const stream = document.getElementById('preview').srcObject;
+          g_recorder.release();
+          g_recorder = new CircularFrameBuffer(stream, 6000, 60);
+          g_recorder.start_recording();
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          await wait(500);
+          const start = g_recorder.frames_captured();
+          const t0 = performance.now();
+          await wait(3000);
+          const seconds = (performance.now() - t0) / 1000;
+          return (g_recorder.frames_captured() - start) / seconds;
+        }"""
+    )
+    assert 0 < rate < 33, rate
+
+
+# A canvas stream at 320x240 measured with a ring and, with `link`, a
+# connection whose getStats() gives 1 Mbps and answers after `delay` ms.
+# The ring captures 50 frames a second. With `frames` set, the measuring
+# video's requestVideoFrameCallback gives that many 320x240 frames and
+# then none; with `no_rvfc`, it has none.
+MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 240;
+  const context = canvas.getContext('2d');
+  const drawing = setInterval(() => context.fillRect(0, 0, Math.random() * 320, 1), 30);
+  const stream = canvas.captureStream(30);
+  const proto = HTMLVideoElement.prototype;
+  const real = proto.requestVideoFrameCallback;
+  const property = Object.getOwnPropertyDescriptor(proto, 'requestVideoFrameCallback');
+  let given = 0;
+  if (no_rvfc) {
+    // Gone from the measuring video only: the page's ring still uses it.
+    Object.defineProperty(proto, 'requestVideoFrameCallback', {configurable: true,
+      get() { return this.srcObject === stream ? undefined : real; }});
+  }
+  if (frames !== undefined) {
+    proto.requestVideoFrameCallback = function (cb) {
+      if (this.srcObject !== stream) return real.call(this, cb);
+      if (given++ < frames) {
+        const meta = {presentedFrames: given, width: 320, height: 240};
+        setTimeout(() => cb(performance.now(), meta), 50);
+      }
+      return 0;
+    };
+  }
+  const saved_settle = CAMERA_SETTLE_MS;
+  if (settle_ms) CAMERA_SETTLE_MS = settle_ms;
+  const connection = {getStats: () => {
+    const t = performance.now();
+    const report = new Map([['v', {type: 'inbound-rtp', kind: 'video', timestamp: t,
+                                   bytesReceived: t * 125, packetsReceived: 0}]]);
+    return new Promise((r) => setTimeout(() => r(report), delay || 0));
+  }};
+  const ring = {frames_captured: () => Math.floor(performance.now() * 0.05),
+                bytes_for: () => 0, counts_camera_frames: () => true};
+  try {
+    const m = await Promise.race([
+      measure_camera(stream, connection, 2000, {ring, clip_ms: 6000, setting}),
+      new Promise((r) => setTimeout(() => r(null), 8000)),
+    ]);
+    const reached = CAMERA_COLUMNS.find((c) => c.field == 'settle_ms');
+    return m && {...m, reached: reached.text(m)};
+  } finally {
+    clearInterval(drawing);
+    Object.defineProperty(proto, 'requestVideoFrameCallback', property);
+    CAMERA_SETTLE_MS = saved_settle;
+    stream.getTracks().forEach((t) => t.stop());
+  }
+}"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remote_measurement_ends_its_size_wait_and_times_its_window(login, event):
+    """The size wait ends CAMERA_SETTLE_MS after the first frame though no
+    frame comes after it; a browser with no requestVideoFrameCallback does
+    not wait, and its Reached size says so; and the ring's and the link's
+    rates are over the window itself, not the first getStats()'s 200 ms."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    big = {"width": 1280, "height": 720, "frameRate": 30}
+    small = {"width": 320, "height": 240, "frameRate": 30}
+    # one read: measure_camera resolves once
+    stopped = page.evaluate(MEASURE, {"setting": big, "frames": 2, "settle_ms": 1500})
+    assert stopped is not None, "the size wait never ended"
+    assert stopped["settle_waited"] is True
+    assert stopped["settle_ms"] is None
+    assert stopped["reached"] == "Not in 1.5 s"
+
+    # one read: measure_camera resolves once
+    unwaited = page.evaluate(MEASURE, {"setting": big, "no_rvfc": True})
+    assert unwaited["settle_waited"] is False
+    assert unwaited["reached"] == "–"
+
+    # one read: measure_camera resolves once
+    timed = page.evaluate(MEASURE, {"setting": small, "delay": 200})
+    assert timed["settle_waited"] is True
+    assert timed["settle_ms"] is not None
+    assert abs(timed["ring_rate"] - 50) < 1, timed["ring_rate"]
+    assert abs(timed["link"]["bitrate"] - 1e6) < 2e4, timed["link"]["bitrate"]
 
 
 # ----- a local camera --------------------------------------------------------------
 
 
-def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, event):
+KEPT = re.compile(
+    r"^Kept (\d+) × (\d+), 30 fps as the setting\. This browser remembers it\.$"
+)
+NONE_PASSED = "No setting passed every check, so your previous choice stays."
+MEMORY_FAILURE = "The replay clip needs more memory than this station can spare."
+# The ring's bytes once full for a 10 s clip at 30 fps: 336 frames
+# (ceil(10000 / 30) + 2, circular-frame-buffer.js) of 4 bytes a pixel.
+MEMORY_10_S = {
+    "1920x1080": "2.79 GB for a 10 s clip",
+    "1280x720": "1.24 GB for a 10 s clip",
+    "640x480": "0.41 GB for a 10 s clip",
+}
+
+
+def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
     settings. A 10 s clip (8 s skipback, 2 s post-roll) puts 1920x1080 at
-    30 over the 2 GB budget (Chromium reports 32 GB of device memory here).
-    1280x720 at 30 is kept when this machine records 90 percent of its
-    rate; under a full suite's load it may not, and 640x480 is kept. Either
-    way the kept setting is the first that passes, and the last row."""
+    30 over the 2 GB budget (Chromium reports 32 GB of device memory here),
+    at the setting's size whatever size arrived. Which later setting passes,
+    if any, depends on how fast this machine records under its load, so the
+    test asserts the rule: the first setting that passes is kept and
+    survives a reload, every setting before it failed a check it names,
+    and with none passing the operator's choice stays."""
     RaceSettings.objects.filter(event=event).update(
         replay_skipback_ms=8000, replay_post_roll_ms=2000
     )
     page = login("RaceCoordinator")
     open_replay(page)
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
+    before = saved_choice(page)
     find_button(page).click()
 
-    kept_text = re.compile(
-        r"^Kept (1280 × 720|640 × 480), 30 fps as the setting\. "
-        r"This browser remembers it\.$"
+    expect(status(page)).to_have_text(
+        re.compile(rf"{KEPT.pattern}|^{NONE_PASSED}$"), timeout=90000
     )
-    expect(status(page)).to_have_text(kept_text, timeout=60000)
-    width, height = map(int, kept_text.match(status(page).inner_text())[1].split(" × "))
     expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "skipped")
     expect(row(page, "1280x720@60")).to_have_attribute("data-result", "skipped")
     big = row(page, "1920x1080@30")
     expect(big).to_have_attribute("data-result", "fail")
-    expect(big.locator('[data-field="result"]')).to_contain_text(
-        "The replay clip needs more memory than this station can spare."
+    expect(big.locator('[data-field="result"]')).to_contain_text(MEMORY_FAILURE)
+    # one read: the test is done, so its table no longer changes
+    tried = (
+        results(page)
+        .locator("tbody tr:not([data-result=skipped])")
+        .evaluate_all(
+            "(rows) => rows.map((r) => ({setting: r.dataset.setting,"
+            " result: r.dataset.result,"
+            " memory: r.querySelector('[data-field=ring_bytes]').textContent,"
+            " text: r.querySelector('[data-field=result]').textContent}))"
+        )
     )
-    tried = results(page).locator("tbody tr")
-    kept = tried.last
-    expect(kept).to_have_attribute("data-setting", f"{width}x{height}@30")
-    expect(kept).to_have_attribute("data-result", "pass")
-    expect(tried.nth(-2)).to_have_attribute("data-result", "fail")
-    expect(kept.locator('[data-field="delivered"]')).to_have_text(
+    for r in tried:
+        assert r["memory"] == MEMORY_10_S[r["setting"].split("@")[0]], r
+        # 1280x720 and 640x480 fit the budget at 10 s.
+        if r["setting"] != "1920x1080@30":
+            assert MEMORY_FAILURE not in r["text"], r
+    kept = KEPT.match(status(page).inner_text())
+    if kept is None:
+        assert [r["result"] for r in tried] == ["fail"] * len(tried), tried
+        assert saved_choice(page) == before
+        expect(stream_info(page)).to_have_text("640x480, 30 fps")
+        return
+    width, height = map(int, kept.groups())
+    assert tried[-1]["setting"] == f"{width}x{height}@30", tried
+    assert tried[-1]["result"] == "pass", tried
+    assert [r["result"] for r in tried[:-1]] == ["fail"] * (len(tried) - 1), tried
+    last = results(page).locator(f'tr[data-setting="{width}x{height}@30"]')
+    expect(last.locator('[data-field="delivered"]')).to_have_text(
         re.compile(rf"^{width} × {height}, (2[7-9]|3\d) fps$")
     )
-    # The ring's own figure, not the ticket's arithmetic.
-    # one read: the test is done and the kept ring stays open
-    memory = page.evaluate(
-        "(g_recorder.full_bytes() / 1e9).toFixed(2) + ' GB for a 10 s clip'"
-    )
-    expect(kept.locator('[data-field="ring_bytes"]')).to_have_text(memory)
     expect(page.locator("#camera-test-exposure")).to_be_visible()
     expect(page.locator("#camera-test-remote-note")).to_be_hidden()
     assert_accessible(page)
@@ -194,16 +386,60 @@ def test_find_the_best_setting_keeps_a_setting_that_survives_a_reload(login, eve
     }
 
 
+def finished_one(page):
+    """The one row of a Test this setting, once it is done: its result
+    names each check it failed, or says it passed."""
+    expect(status(page)).to_have_text(
+        re.compile(
+            r"^This setting "
+            r"(passed every check|failed a check; the table says which)\.$"
+        ),
+        timeout=30000,
+    )
+    tried = results(page).locator("tbody tr")
+    expect(tried).to_have_count(1)
+    expect(tried).to_have_attribute("data-setting", "640x480@30")
+    passed = status(page).inner_text().startswith("This setting passed")
+    expect(tried).to_have_attribute("data-result", "pass" if passed else "fail")
+    expect(tried.locator('[data-field="result"]')).to_have_text(
+        "Passed every check." if passed else re.compile(r"^(The|This) .+\.$")
+    )
+    return tried
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_test_this_setting_measures_the_open_camera_and_keeps_the_choice(login, event):
+    """Whether 640x480 at 30 passes depends on the machine's load; either
+    way one row shows, and the choice stays. The results region is no tab
+    stop until it has rows."""
     page = login("RaceCoordinator")
     open_replay(page)
     before = saved_choice(page)
+    find_button(page).focus()
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("link", name="Change in Settings")).to_be_focused()
     page.get_by_role("button", name="Test this setting").click()
-    expect(status(page)).to_have_text("This setting passed every check.", timeout=30000)
-    expect(results(page).locator("tbody tr")).to_have_count(1)
-    expect(row(page, "640x480@30")).to_have_attribute("data-result", "pass")
+    finished_one(page)
+    expect(page.get_by_role("region", name="Camera test results")).to_be_visible()
     assert saved_choice(page) == before
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
+    """Without requestVideoFrameCallback the ring keeps a frame each
+    animation frame and the camera's rate is the one it reports, so the
+    table says neither rate was measured."""
+    page = login("RaceCoordinator")
+    page.add_init_script("delete HTMLVideoElement.prototype.requestVideoFrameCallback;")
+    open_replay(page)
+    page.get_by_role("button", name="Test this setting").click()
+    tried = finished_one(page)
+    expect(tried.locator('[data-field="delivered"]')).to_have_text(
+        re.compile(r"^640 × 480, \d+ fps \(rate not measured\)$")
+    )
+    expect(tried.locator('[data-field="ring_rate"]')).to_have_text(
+        re.compile(r"^\d+ fps \(not measured\)$")
+    )
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -265,6 +501,82 @@ def test_a_replay_during_a_test_plays_and_stops_the_test(login, event):
     # one read: the replay is over, so its clip is fixed
     assert page.evaluate("g_last_clip.frames") > 0
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
+
+
+# A camera that takes a second to open, as a real one can.
+SLOW_CAMERA = """(() => {
+  const media = navigator.mediaDevices;
+  const getUserMedia = media.getUserMedia.bind(media);
+  media.getUserMedia = (constraints) =>
+    new Promise((r) => setTimeout(r, 1000)).then(() => getUserMedia(constraints));
+})();"""
+
+
+def replay_state_is(page, state):
+    return f"document.getElementById('replay').dataset.replayState == '{state}'"
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
+    login, event
+):
+    """A heat that finishes as the replay that stopped a test ends plays
+    too: the operator's choice opens again after the last clip, not under
+    it."""
+    RaceSettings.objects.filter(event=event).update(
+        replay_num_showings=1,
+        replay_rate=100,
+        replay_skipback_ms=1000,
+        replay_post_roll_ms=500,
+    )
+    page = login("RaceCoordinator")
+    page.add_init_script(SLOW_CAMERA)
+    open_replay(page)
+    find_button(page).click()
+    expect(status(page)).to_have_text(re.compile(r"^Testing "))
+    page.wait_for_function("g_recorder && g_recorder.frames_captured() > 30")
+    page.evaluate("handle_replay_message('REPLAY 1000 1 100')")
+    page.wait_for_function(replay_state_is(page, "playing"), polling="raf")
+    # The first clip plays 1.5 s; the second's 0.5 s post-roll outlasts it.
+    page.wait_for_timeout(1250)
+    page.evaluate(
+        "handle_replay_message('START Wolves_Round1_Heat06');"
+        " handle_replay_message('REPLAY 1000 1 100')"
+    )
+    page.wait_for_function(
+        "g_last_clip.root == 'Wolves_Round1_Heat06' && g_last_clip.frames !== undefined"
+    )
+    expect(page.locator("#replay")).to_have_attribute(
+        "data-replay-state", "setup", timeout=10000
+    )
+    # one read: the second clip is over, so its count is fixed
+    assert page.evaluate("g_last_clip.frames") > 0
+    expect(stream_info(page)).to_have_text("640x480, 30 fps")
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_chosen_during_the_replay_that_stopped_a_test_stands(login, event):
+    RaceSettings.objects.filter(event=event).update(
+        replay_num_showings=3, replay_rate=100, replay_skipback_ms=2000
+    )
+    page = login("RaceCoordinator")
+    open_replay(page)
+    find_button(page).click()
+    expect(status(page)).to_have_text(re.compile(r"^Testing "))
+    page.wait_for_function("g_recorder && g_recorder.frames_captured() > 60")
+    page.evaluate("handle_replay_message('REPLAY 2000 3 100')")
+    expect(page.locator("#replay")).to_have_attribute("data-replay-state", "playing")
+    page.get_by_label("Resolution").select_option("1280x720")
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+    expect(page.locator("#replay")).to_have_attribute(
+        "data-replay-state", "setup", timeout=20000
+    )
+    page.wait_for_timeout(1500)  # a stale restore would reopen 640x480 here
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+    assert {k: saved_choice(page)[k] for k in ("width", "height")} == {
+        "width": 1280,
+        "height": 720,
+    }
 
 
 # ----- the remote camera -----------------------------------------------------------
@@ -346,6 +658,16 @@ def choose_remote(page, size, rate):
     expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
 
 
+# Keeps the camera's viewers' connections now, to check after they leave.
+KEEP_CONNECTIONS = (
+    "() => { window.kept = [];"
+    " g_client_manager.each_client((vc) => kept.push(vc.connection));"
+    " return kept.length; }"
+)
+KEPT_CLOSED = "() => kept.every((c) => c.signalingState == 'closed')"
+VIEWERS = "() => { let n = 0; g_client_manager.each_client(() => ++n); return n; }"
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_camera_sends_at_its_frame_rate_and_bitrate(replay_and_camera):
     """`maintain-framerate` and 0.1 bits per pixel per frame: 2764800 at
@@ -357,11 +679,15 @@ def test_the_camera_sends_at_its_frame_rate_and_bitrate(replay_and_camera):
         camera,
         {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
     )
+    # one read: the sender above shows the one viewer
+    assert camera.evaluate(KEEP_CONNECTIONS) == 1
 
     page.get_by_label("Resolution").select_option("640x480")
     wait_for_sender(
         camera, {"size": [640, 480, 30], "senders": [["maintain-framerate", [921600]]]}
     )
+    # one read: the 1280x720 viewer has left, as the sender above shows
+    assert camera.evaluate(KEPT_CLOSED)
     expect(stream_info(page)).to_have_text("640x480", timeout=20000)
     close_tab(page, camera)
 
@@ -377,6 +703,8 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
     )
     # one read: the camera's sender above already shows this viewer
     assert camera.evaluate("g_client_manager.ideal()")["width"] == 1280
+    # one read: the sender above shows the one viewer
+    assert camera.evaluate(KEEP_CONNECTIONS) == 1
     camera.evaluate(
         """() => g_client_manager.each_client((vc) => {
           Object.defineProperty(vc.connection, 'connectionState',
@@ -390,6 +718,92 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
         "height": 0,
         "frameRate": 0,
     }
+    # one read: the drop closed the connection before dispatchEvent returned
+    assert camera.evaluate(KEPT_CLOSED)
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_bye_before_its_viewers_solicitation_still_drops_it(replay_and_camera):
+    """Each message is its own request, so a viewer's bye can reach the
+    camera before its solicitation; the camera then never counts it."""
+    page, camera = replay_and_camera
+    choose_remote(page, "1280x720", "30")
+    wait_for_sender(
+        camera,
+        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+    )
+    held = []
+
+    def hold_first_solicitation(route):
+        if "solicitation" in (route.request.post_data or "") and not held:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/action.php", hold_first_solicitation)
+    page.get_by_label("Resolution").select_option("640x480")
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "no solicitation was sent"
+    page.get_by_label("Resolution").select_option("1280x720")
+    # The camera reads the held viewer's bye, then its solicitation.
+    camera.wait_for_function(
+        "() => [...document.querySelectorAll('#log p')].some((p) =>"
+        " p.textContent.includes('left'))",
+        timeout=20000,
+    )
+    held[0].continue_()
+    camera.wait_for_function(
+        "() => [...document.querySelectorAll('#log p')].some((p) =>"
+        " p.textContent.includes('which said bye, ignored'))",
+        timeout=20000,
+    )
+    wait_for_sender(
+        camera,
+        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+    )
+    # one read: the sender above shows the camera settled on one viewer
+    assert camera.evaluate(VIEWERS) == 1
+    page.unroute("**/action.php")
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_viewer_that_never_connects_no_longer_counts(login, event):
+    """A replay tab closed with its solicitation unread leaves the camera a
+    viewer that never answers; once VIEWER_CONNECT_MS has passed, the camera
+    no longer counts it and opens at the size of the viewer still there."""
+    page = login("RaceCoordinator")
+    page.event = event
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    ghost = page.context.new_page()
+    ghost.goto("/replay/?debug")
+    expect(stream_info(ghost)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
+    ghost.get_by_label("Camera", exact=True).select_option("remote")
+    ghost.get_by_label("Resolution").select_option("1920x1080")
+    ghost.wait_for_function(
+        "() => [...document.querySelectorAll('#log p')].some((p) =>"
+        " p.textContent.startsWith('solicitation 1920x1080'))"
+    )
+    close_tab(page, ghost)
+    camera = remote_camera(page)
+    camera.wait_for_function("g_client_manager.ideal().width == 1920", timeout=20000)
+
+    # The ghost tab remembered its Remote Camera in this browser.
+    page.evaluate("localStorage.clear()")
+    open_replay(page, "/replay/?debug")
+    choose_remote(page, "640x480", "30")
+    # one read: the camera page's constant
+    connect_ms = camera.evaluate("VIEWER_CONNECT_MS")
+    camera.wait_for_function(
+        "g_client_manager.ideal().width == 640", timeout=connect_ms + 20000
+    )
+    wait_for_sender(
+        camera, {"size": [640, 480, 30], "senders": [["maintain-framerate", [921600]]]}
+    )
     close_tab(page, camera)
 
 
@@ -398,34 +812,183 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
     replay_and_camera,
 ):
     """The fake camera gives at most 30 fps, so 1920x1080 at 60 fails its
-    rate. Each setting reconnects, and the camera reopens at it alone
-    (D157), so a later, smaller setting comes at its own size. Which one
-    depends on how fast this machine's software encoder runs: with
-    `maintain-framerate` it gives up size to hold the rate."""
+    rate, and its ring records no more than the camera sends. Each setting
+    reconnects, and the camera reopens at it alone (D157), so a later,
+    smaller setting comes at its own size. Which one depends on how fast
+    this machine's software encoder runs: with `maintain-framerate` it gives
+    up size to hold the rate. A setting that missed its size in the wait
+    fails, and the camera says what limited it."""
     page, camera = replay_and_camera
     choose_remote(page, "640x480", "30")
+    # one read: the longest ladder, each setting waiting its longest for a
+    # first frame, its size and the camera's figures, then measuring
+    longest_ms = page.evaluate(
+        "CAMERA_LADDER.length * (CAMERA_FIRST_FRAME_MS + CAMERA_SETTLE_MS"
+        " + CAMERA_TEST_MS + CAMERA_STATS_MS)"
+    )
     find_button(page).click()
-    expect(status(page)).to_have_text(re.compile(r"^(Kept|No setting)"), timeout=120000)
+    expect(status(page)).to_have_text(
+        re.compile(r"^(Kept|No setting)"), timeout=longest_ms + 10000
+    )
     expect(page.locator("#camera-test-remote-note")).to_be_visible()
-    tried = results(page).locator("tbody tr")
-    assert tried.count() >= 2
-    for i in range(tried.count()):
-        expect(tried.nth(i).locator('[data-field="bitrate"]')).to_have_text(
-            re.compile(r"^(?!0\.0)\d+\.\d Mbps$")
-        )
-        expect(tried.nth(i).locator('[data-field="round_trip_ms"]')).to_have_text(
-            re.compile(r"^\d+ ms$")
-        )
-    expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "fail")
     # one read: the test is done, so its table no longer changes
+    rows = (
+        results(page)
+        .locator("tbody tr")
+        .evaluate_all(
+            "(rows) => rows.map((r) => Object.fromEntries(["
+            " ...[...r.querySelectorAll('td')].map((td) =>"
+            " [td.dataset.field, td.textContent]),"
+            " ['setting', r.dataset.setting], ['outcome', r.dataset.result]]))"
+        )
+    )
+    assert len(rows) >= 2, rows
+    limits = {
+        "none": "",
+        "bandwidth": "The link was short of bandwidth.",
+        "CPU": "The camera's encoder was short of CPU.",
+        "other": "Something other than CPU or bandwidth held back the camera's"
+        " encoder.",
+        "–": "",
+    }
+    for r in rows:
+        assert re.fullmatch(r"(?!0\.0)\d+\.\d Mbps", r["bitrate"]), r
+        assert re.fullmatch(r"\d+ ms", r["round_trip_ms"]), r
+        assert r["limited_by"] in limits, r
+        assert re.fullmatch(r"\d+\.\d Mbps|–", r["camera_available"]), r
+        if r["outcome"] == "fail":
+            assert limits[r["limited_by"]] in r["result"], r
+        if r["settle_ms"].startswith("Not in"):
+            assert r["outcome"] == "fail", r
+            assert "The camera did not reach this size within 15 s." in r["result"], r
+    # The camera answered within CAMERA_STATS_MS at least once.
+    assert any(r["limited_by"] != "–" for r in rows), rows
+    first = rows[0]
+    assert first["setting"] == "1920x1080@60" and first["outcome"] == "fail", first
+    # At the setting's size, whatever size came: a 6 s clip at 60 fps is
+    # 402 frames (ceil(6000 / 15) + 2) of 1920x1080 at 4 bytes a pixel.
+    assert first["ring_bytes"] == "3.33 GB for a 6 s clip", first
+    # The ring keeps the camera's frames, 30 a second at most.
+    assert int(first["ring_rate"].split()[0]) <= 33, first
     at_own_size = [
-        setting
-        for setting, delivered in tried.evaluate_all(
-            "(rows) => rows.map((r) => [r.dataset.setting,"
-            " r.querySelector('[data-field=delivered]').textContent])"
-        )[1:]
-        if delivered.startswith(setting.split("@")[0].replace("x", " × ") + ",")
+        r["setting"]
+        for r in rows[1:]
+        if r["delivered"].startswith(
+            r["setting"].split("@")[0].replace("x", " × ") + ","
+        )
     ]
-    assert at_own_size, tried.all_inner_texts()
+    assert at_own_size, rows
     shoot(page, "replay-camera-test-remote")
     close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_replay_between_remote_settings_plays(login, event):
+    """Between two settings the Remote Camera reconnects, and a REPLAY
+    then plays the frames the last setting's ring holds."""
+    RaceSettings.objects.filter(event=event).update(
+        replay_num_showings=1,
+        replay_rate=100,
+        replay_skipback_ms=1000,
+        replay_post_roll_ms=500,
+    )
+    page = login("RaceCoordinator")
+    page.event = event
+    camera = remote_camera(page)
+    open_replay(page, "/replay/?debug")
+    choose_remote(page, "640x480", "30")
+    page.wait_for_function("g_recorder && g_recorder.frames_captured() > 30")
+    find_button(page).click()
+    page.wait_for_function(
+        """() => {
+          if (document.getElementById('waiting-for-remote').hidden ||
+              !/\\(2 of/.test(
+                document.getElementById('camera-test-status').textContent)) {
+            return false;
+          }
+          handle_replay_message('REPLAY 1000 1 100');
+          return true;
+        }""",
+        polling="raf",
+        timeout=60000,
+    )
+    expect(page.locator("#replay")).to_have_attribute("data-replay-state", "playing")
+    expect(page.locator("#replay")).to_have_attribute(
+        "data-replay-state", "setup", timeout=10000
+    )
+    # one read: the replay is over, so its clip is fixed
+    assert page.evaluate("g_last_clip.frames") > 0
+    expect(status(page)).to_have_text("The test stopped.")
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_failure_after_it_opens_shows_in_the_console(login, event):
+    page = login("RaceCoordinator")
+    page.event = event
+    camera = remote_camera(page)
+    errors = []
+    camera.on("console", lambda msg: msg.type == "error" and errors.append(msg.text))
+    camera.evaluate(
+        "g_client_manager.setstream = () => { throw new Error('the probe failed'); };"
+        " on_device_selection();"
+    )
+    camera.wait_for_function(
+        "() => document.getElementById('preview').srcObject !== null"
+    )
+    for _ in range(100):
+        if any("the probe failed" in e for e in errors):
+            break
+        camera.wait_for_timeout(50)
+    assert any("the probe failed" in e for e in errors), errors
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_closed_remote_camera_ignores_an_offer_that_comes_late(login, event):
+    """An offer in a poll's reply that lands after close() builds no
+    connection and hands over no stream."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    # one read: the probe settles once
+    found = page.evaluate(
+        """async () => {
+          const RealPC = window.RTCPeerConnection;
+          let made = 0;
+          window.RTCPeerConnection = function (config) {
+            ++made;
+            return new RealPC(config);
+          };
+          const real_post = window.post_action;
+          let release = null;
+          window.post_action = (fields) => {
+            if (fields.action != 'message.retrieve') {
+              return Promise.resolve({outcome: 'success'});
+            }
+            return new Promise((r) => { if (!release) release = r; });
+          };
+          const offerer = new RealPC();
+          const canvas = document.createElement('canvas');
+          canvas.getContext('2d').fillRect(0, 0, 1, 1);
+          offerer.addTrack(canvas.captureStream().getVideoTracks()[0]);
+          await offerer.setLocalDescription(await offerer.createOffer());
+          let streams = 0;
+          const ideal = {width: 640, height: 480, frameRate: 30};
+          const viewer = new RemoteCamera('viewer-late', ideal, () => ++streams);
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          for (let i = 0; i < 50 && !release; ++i) await wait(100);
+          const asked = !!release;
+          const before = made;
+          viewer.close();
+          if (release) {
+            release({messages: [{type: 'offer', from: 'camera-replay',
+                                 sdp: offerer.localDescription.toJSON()}]});
+          }
+          await wait(1500);
+          window.post_action = real_post;
+          window.RTCPeerConnection = RealPC;
+          offerer.close();
+          return {asked, streams, made: made - before, connection: viewer.connection()};
+        }"""
+    )
+    assert found == {"asked": True, "streams": 0, "made": 0, "connection": None}

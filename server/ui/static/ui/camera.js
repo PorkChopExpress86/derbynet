@@ -57,7 +57,8 @@ function on_device_selection() {
     camera_el('camera-error').hidden = false;
     camera_el('camera-error').textContent = 'The camera did not start (' + error.name + ').';
   });
-  g_camera_request = handled.catch(function () {});
+  // The chain goes on after a failure, and the failure still shows.
+  g_camera_request = handled.catch(function (e) { console.error(e); });
 }
 
 // Lists the cameras, keeping the current or remembered one chosen. With

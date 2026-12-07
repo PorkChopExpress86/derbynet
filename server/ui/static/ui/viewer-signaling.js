@@ -17,6 +17,11 @@ function replay_rtc_configuration() {
 // width, height and, from the setup screen, frameRate.
 function RemoteCamera(viewer_id, ideal, stream_cb) {
   var pc = new RTCPeerConnection(replay_rtc_configuration());
+  // Once closed, a message that comes late builds no connection and hands
+  // over no stream.
+  var closed = false;
+  // Resolves the camera test's request for the camera's figures (#664).
+  var on_stats = null;
 
   // Messages are handled one at a time: an offer's answer is set before the
   // next offer is read. PHP handled them at once (viewer-signaling.js:17-55),
@@ -24,7 +29,8 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   // (#64 C54).
   var handled = Promise.resolve();
   var poller = new MessagePoller(viewer_id, function (msg) {
-    handled = handled.then(function () { return on_message(msg); })
+    if (closed) return;
+    handled = handled.then(function () { return closed ? null : on_message(msg); })
       .catch(function (e) { logstream('Signaling failed: ' + e); });
   });
 
@@ -38,7 +44,7 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
           logstream('NEGOTIATION NEEDED');
         };
         pc.onicecandidate = function (event) {
-          if (event.candidate) {
+          if (event.candidate && !closed) {
             logsent('ice-candidate');
             poller.send_message({recipient: 'camera-replay',
                                  type: 'ice-candidate',
@@ -47,6 +53,7 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
           }
         };
         pc.ontrack = function (event) {
+          if (closed) return;
           var wh = event.track.getSettings();
           logstream('ontrack with ' + wh.width + 'x' + wh.height +
                     ' (' + event.streams.length + ' streams)');
@@ -76,6 +83,9 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
         }
         logrcvd('ice-candidate');
         return pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      } else if (msg.type == 'stats') {
+        logrcvd('stats');
+        if (on_stats) on_stats(msg.stats || {});
       } else if (msg.type == 'solicitation') {
         // A broadcast solicitation, meant for the camera.
       } else {
@@ -112,9 +122,27 @@ function RemoteCamera(viewer_id, ideal, stream_cb) {
   // link figures (#664).
   this.connection = function () { return pc; };
 
+  // Asks the camera for its sender's figures, which only it knows: what
+  // limits its encoder and the bitrate it estimates it can send (#664).
+  // Resolves to its answer, or null after `ms`.
+  this.camera_stats = function (ms) {
+    if (!poller) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { on_stats = null; resolve(null); }, ms);
+      on_stats = function (stats) {
+        clearTimeout(timer);
+        on_stats = null;
+        resolve(stats);
+      };
+      logsent('stats');
+      poller.send_message({recipient: 'camera-replay', type: 'stats', from: viewer_id});
+    });
+  };
+
   // Says bye first, so the camera no longer counts this viewer's size
   // (D157).
   this.close = function () {
+    closed = true;
     logstream('------------ closed -----------------');
     if (poller) {
       logsent('bye');

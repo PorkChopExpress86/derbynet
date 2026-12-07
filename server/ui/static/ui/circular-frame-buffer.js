@@ -4,7 +4,11 @@
 // Each animation frame draws the stream into an offscreen canvas and keeps
 // its pixels, at most `fps` frames a second, in a ring that holds
 // `length_ms` of video. Frame times are animation-frame timestamps, the
-// clock of performance.now().
+// clock of performance.now(). Where the browser has
+// requestVideoFrameCallback, an animation frame keeps a frame only when
+// the camera has sent a new one since the last, so a 30 fps camera in a
+// 60 fps ring fills it at 30, with no copies (#664); elsewhere it keeps one
+// each animation frame, as PHP's does (website/js/circular-frame-buffer.js:63-85).
 //
 // PHP played the last `length_ms` before recording stopped. A clip is now
 // a time window (D18): playback(canvas, {start, end, ...}) shows the frames
@@ -17,12 +21,20 @@
 // The highest capture rate, as PHP expected of a 60 Hz display.
 var REPLAY_MAX_FPS = 60;
 
+// A frame comes at most this often. Animation frames land on the
+// display's 16.7 ms ticks, so a little slack keeps 30 fps from dropping to
+// 20.
+function replay_interval_ms(fps) {
+  return 1000 / Math.min(fps || 30, REPLAY_MAX_FPS) * 0.9;
+}
+
+// The frames a ring of `length_ms` at `fps` holds.
+function replay_slots(length_ms, fps) {
+  return Math.ceil(length_ms / replay_interval_ms(fps)) + 2;
+}
+
 function CircularFrameBuffer(stream, length_ms, fps) {
-  fps = Math.min(fps || 30, REPLAY_MAX_FPS);
-  // A frame comes at most this often. Animation frames land on the
-  // display's 16.7 ms ticks, so a little slack keeps 30 fps from dropping to
-  // 20.
-  var interval_ms = 1000 / fps * 0.9;
+  var interval_ms = replay_interval_ms(fps);
   var this_cfb = this;
   var now_msg = (new Date()).toTimeString().split(' ', 1)[0];
 
@@ -65,6 +77,21 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var recording = false;
   // Every frame captured since the ring was made, for the camera test (#664).
   var captured = 0;
+  // Whether the camera has sent a frame since the last one kept. Each
+  // stream the video gets starts its own callback loop, and an older
+  // loop stops.
+  var counts_camera_frames = typeof offscreen_video.requestVideoFrameCallback == 'function';
+  var camera_frame_new = false;
+  var frame_loop = 0;
+  function watch_camera_frames() {
+    if (!counts_camera_frames) return;
+    var loop = ++frame_loop;
+    offscreen_video.requestVideoFrameCallback(function on_frame() {
+      if (loop != frame_loop) return;
+      camera_frame_new = true;
+      offscreen_video.requestVideoFrameCallback(on_frame);
+    });
+  }
   // WebKit now and then leaves this video with no frame for good, its
   // readyState 0 while the preview plays the same stream, so the ring
   // records nothing and every replay is empty (#653). A video with no frame
@@ -76,6 +103,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var framed_at = performance.now();
 
   offscreen_video.srcObject = stream;
+  watch_camera_frames();
   offscreen_video.play().then(
     function () { console.log('Video play() started'); },
     function (reason) { console.log('Video element play() rejected:', reason); });
@@ -124,12 +152,15 @@ function CircularFrameBuffer(stream, length_ms, fps) {
         framed_at = ts;
         offscreen_video.srcObject = null;
         offscreen_video.srcObject = stream;
+        watch_camera_frames();
         offscreen_video.play().catch(function () {});
       }
       try {
         fit_to_stream();
         if (offscreen_canvas.width > 0 && offscreen_canvas.height > 0 &&
-            offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA) {
+            offscreen_video.readyState >= offscreen_video.HAVE_CURRENT_DATA &&
+            (camera_frame_new || !counts_camera_frames)) {
+          camera_frame_new = false;
           offscreen_context.drawImage(offscreen_video, 0, 0);
           frames[frame_index] = offscreen_context.getImageData(
             0, 0, offscreen_canvas.width, offscreen_canvas.height);
@@ -154,15 +185,18 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     }
   }
 
-  // The bytes the ring holds once full at its length and size, and the
-  // frames it has captured since it was made, for the camera test (#664).
-  this.full_bytes = function () {
-    return (frames ? frames.length : 0) * offscreen_canvas.width * offscreen_canvas.height * 4;
+  // For the camera test (#664): the bytes the ring holds once full at its
+  // length, for frames of `width` by `height` kept at `fps`; the frames it
+  // has captured since it was made; and whether those count camera frames,
+  // not animation frames.
+  this.bytes_for = function (width, height, fps) {
+    return replay_slots(length_ms, fps) * width * height * 4;
   };
   this.frames_captured = function () { return captured; };
+  this.counts_camera_frames = function () { return counts_camera_frames; };
 
   this.start_recording = function () {
-    var slots = Math.ceil(length_ms / interval_ms) + 2;
+    var slots = replay_slots(length_ms, fps);
     frames = new Array(slots);
     frame_times = new Array(slots);
     frame_index = 0;

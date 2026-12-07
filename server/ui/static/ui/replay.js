@@ -144,11 +144,14 @@ function on_replay(root) {
   var finish = performance.now();
   var post_roll = g_replay_config.post_roll_ms;
   var delay = Math.max(0, (replay_el('delay').valueAsNumber || 0) * 1000);
+  // The clip plays the ring recording now, though a camera test's next
+  // setting may open another before it plays.
   var clip = {
     root: root,
     finish: finish,
     end: finish + post_roll,
     start: finish + post_roll - clip_length_ms(),
+    ring: g_recorder,
   };
   g_last_clip = clip;
   set_replay_state('post-roll');
@@ -156,7 +159,7 @@ function on_replay(root) {
   // is done, not over the ring it plays.
   stop_camera_test(true);
   setTimeout(function () {
-    g_recorder.stop_recording();
+    clip.ring.stop_recording();
     set_replay_state('waiting');
     setTimeout(function () { start_playback(clip, upload); }, delay);
   }, post_roll);
@@ -188,7 +191,7 @@ function start_playback(clip, upload) {
   replay_el('playback-background').hidden = false;
 
   var vc = null;
-  var played = g_recorder.playback(playback, {
+  var played = clip.ring.playback(playback, {
     start: clip.start,
     end: clip.end,
     repeat: g_replay_options.count,
@@ -212,9 +215,10 @@ function start_playback(clip, upload) {
     on_done: function () {
       replay_el('playback-background').hidden = true;
       announce_to_interior('replay-ended');
-      g_recorder.start_recording();
+      if (g_recorder) g_recorder.start_recording();
       set_replay_state(replay_el('replay-setup').hidden ? 'watching' : 'setup');
-      if (g_camera_test.restore_after_replay) restore_camera_choice();
+      // A later clip still to play keeps its ring until it is done.
+      if (g_camera_test.restore_after_replay && g_last_clip === clip) restore_camera_choice();
     },
   });
   clip.first = played.first;
@@ -273,7 +277,10 @@ function fill_constraint_pickers(capabilities, settings) {
 var g_open_count = 0;
 var g_camera_request = Promise.resolve();
 
-function close_camera() {
+// With `keep_ring`, the ring and the frames it holds stay until the next
+// stream replaces it, so a REPLAY between a camera test's settings still
+// plays.
+function close_camera(keep_ring) {
   ++g_open_count;
   show_stream_info('');
   stop_stream(replay_el('preview'));
@@ -281,6 +288,7 @@ function close_camera() {
     g_remote_poller.close();
     g_remote_poller = null;
   }
+  if (keep_ring) return;
   if (g_recorder) g_recorder.release();
   g_recorder = null;
 }
@@ -364,9 +372,11 @@ function open_local_camera(device_id, exact, remember) {
   return handled;
 }
 
-// `remember` is true when the operator chose (D9).
-function on_device_selection(remember) {
-  close_camera();
+// `remember` is true when the operator chose (D9), and that choice stands
+// over one a stopped camera test would open after a replay.
+function on_device_selection(remember, keep_ring) {
+  if (remember) g_camera_test.restore_after_replay = false;
+  close_camera(keep_ring);
   camera_error('');
   var device_id = replay_el('device-picker').value;
   if (device_id == REMOTE) {
@@ -462,7 +472,8 @@ function stop_camera_test(restore) {
 function draw_camera_results(rows, remote) {
   var table = replay_el('camera-test-results');
   var columns = CAMERA_COLUMNS.filter(function (c) { return remote || !c.remote; });
-  table.hidden = !rows.length;
+  // The scrolling region, a tab stop, shows only with rows.
+  replay_el('camera-test-region').hidden = !rows.length;
   var head = document.createElement('tr');
   ['Setting'].concat(columns.map(function (c) { return c.label; }), ['Result']).forEach(function (label) {
     var th = document.createElement('th');
@@ -484,8 +495,7 @@ function draw_camera_results(rows, remote) {
     }
     cell('setting', setting_text(row.setting));
     columns.forEach(function (c) { cell(c.field, m && (!c.remote || m.link) ? c.text(m) : '–'); });
-    cell('result', !m ? 'Skipped: the camera cannot give this setting.'
-      : (row.failures.length ? row.failures.map(failure_text).join(' ') : 'Passed every check.'));
+    cell('result', result_text(row));
     return tr;
   }));
 }
@@ -501,6 +511,7 @@ function test_setting(run, setting, reopen) {
       var connection = g_remote_poller ? g_remote_poller.connection() : null;
       measure_camera(stream, connection, CAMERA_TEST_MS,
                      {ring: g_recorder, clip_ms: clip_length_ms(), setting: setting,
+                      camera_stats: g_remote_poller ? g_remote_poller.camera_stats : null,
                       on_settling: function () {
                         if (run != g_camera_test.run) return;
                         camera_test_status('Waiting for the camera to reach ' + setting.width + ' × ' +
@@ -513,7 +524,7 @@ function test_setting(run, setting, reopen) {
     if (reopen) {
       g_choice = {deviceId: replay_el('device-picker').value, label: g_choice.label,
                   width: setting.width, height: setting.height, frameRate: setting.frameRate};
-      on_device_selection(false);
+      on_device_selection(false, true);
     } else if (replay_el('preview').srcObject && g_recorder) {
       measure(replay_el('preview').srcObject);
     }
@@ -674,6 +685,8 @@ document.addEventListener('DOMContentLoaded', function () {
       refresh_device_picker().then(function () {
         if (replay_el('device-picker').value != before) {
           stop_camera_test(false);
+          // The camera that is left stands over a stopped test's choice.
+          g_camera_test.restore_after_replay = false;
           on_setup();
           on_device_selection(false);
         }
