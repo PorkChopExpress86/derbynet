@@ -3,7 +3,7 @@
 //
 // A MessagePoller polls `message.retrieve` every second for the messages
 // addressed to its recipient, and sends with `message.send`, as PHP's does
-// (message-poller.js:115-137). A message object goes as a PHP form array,
+// (message-poller.js:115-137), one message at a time (#670). A message object goes as a PHP form array,
 // `message[recipient]=...&message[sdp][type]=...`, the encoding
 // jQuery.ajax gave it, so the server stores what PHP's stored.
 //
@@ -140,9 +140,19 @@ function MessagePoller(recipient, on_message, topics) {
       }
     };
   } else {
+    // Each message is sent once the server has stored the one before it,
+    // so its recipient reads them in the order they were sent. PHP sends
+    // each at once (message-poller.js:115-120), and a loaded server stored
+    // an ICE candidate before the offer or answer sent just before it; the
+    // other side's addIceCandidate then failed, the candidate was lost, and
+    // a camera that opened late never connected (#670,
+    // test_replay.py::test_a_candidate_sent_after_its_offer_comes_after_it).
+    // D12 and #64 put such a fix in the port only.
+    var sending = Promise.resolve();
     this.send_message = function (message_json) {
-      post_action({action: 'message.send', message: message_json})
-        .catch(function (e) { console.log('message.send failed', e); });
+      sending = sending.then(function () {
+        return post_action({action: 'message.send', message: message_json});
+      }).catch(function (e) { console.log('message.send failed', e); });
     };
 
     var in_flight = false;
