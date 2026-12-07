@@ -6,11 +6,12 @@ Chromium's two fake cameras, or WebKit's two mock ones (`CAMERAS`).
   STARTED and FINISHED, replays: the page records the post-roll, plays a
   clip from the pre-roll before RACE_STARTS (D159), posts
   `replay-started` and `replay-ended` to the kiosk frame, and uploads the
-  first showing. A 9.999 s heat with a 3 s post-roll plays its last 12 s,
-  the longest clip; a REPLAY with no RACE_STARTS plays from `skipback`
-  before the finish (D18), as does one after START, CANCEL or the replay
-  that took the heat's RACE_STARTS, and a right-click. RACE_STARTS with no
-  finish replays the longest clip less the pre-roll after it (D159).
+  first showing. With the longest clip at 5 s, a 9.999 s heat plays its
+  last 5 s, ending at the post-roll; a REPLAY with no RACE_STARTS plays
+  from `skipback` before the finish (D18), as does one after START, CANCEL
+  or the replay that took the heat's RACE_STARTS, and a right-click.
+  RACE_STARTS with no finish replays 10 s plus the post-roll after it
+  (D159).
 - An upload records at the ring's bitrate or less, to keep its clip, shown
   at the replay rate, under the upload limit (D159).
 - The ring follows its stream's size with one encoder, drops a late codec
@@ -392,7 +393,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     assert frame.evaluate("window.Kiosk.paused") is False
     if not upload:
         # one read: with uploads off `start_playback` records nothing
-        # (replay.js:210), so no upload can come later.
+        # (its `on_precanvas`), so no upload can come later.
         assert list(videos.iterdir()) == []
         return
     for _ in range(100):
@@ -496,20 +497,25 @@ def race_a_heat(page, event, ms):
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event):
-    """Acceptance (D159): with a 3 s post-roll and the longest clip at its
-    default 12 s, a 9.999 s heat plays its last 12 s, ending at the post-roll
-    after the finish, its start cut from 1 s before RACE_STARTS. The
-    RACE_STARTS timeout waits 11 s, so the finish comes first. A loaded
-    machine skips some fake camera frames: 250 ms of slack at each end."""
-    fast_replays(event, replay_pre_roll_ms=1000, replay_post_roll_ms=3000)
+    """Acceptance (D159): with `replay-max-clip-ms` 5000, a 9.999 s heat
+    plays the last 5 s, ending at the post-roll. The RACE_STARTS timeout
+    waits 10 s plus the 1 s post-roll, so the finish replays, not the
+    timeout: the page hears each command at its next 250 ms poll, so the
+    finish comes 9.999 s after RACE_STARTS, 500 ms either way, as in
+    test_replay_ring.py. A loaded machine skips some fake camera frames:
+    250 ms of slack at each end."""
+    fast_replays(
+        event,
+        replay_pre_roll_ms=1000,
+        replay_post_roll_ms=1000,
+        replay_max_clip_ms=5000,
+    )
     page = login("RaceCoordinator")
     open_replay(page)
-    # The ring records before the clip starts, 1 s after RACE_STARTS.
-    page.wait_for_timeout(2000)
     clip = race_a_heat(page, event, HEAT_MS)
-    assert clip["end"] - clip["finish"] == 3000, clip
-    assert clip["start"] == clip["end"] - 12000, clip
-    assert clip["start"] > clip["race_start"] - 1000, clip
+    assert abs(clip["finish"] - clip["race_start"] - HEAT_MS) <= 500, clip
+    assert clip["end"] - clip["finish"] == 1000, clip
+    assert clip["start"] == clip["end"] - 5000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
 
@@ -1259,19 +1265,22 @@ def test_now_racing_stays_paused_through_another_message(login, event):
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize("hold_ms", [0, 900], ids=["no_hold", "held_900ms"])
 def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold_ms):
-    """RACE_STARTS replays the longest clip less the pre-roll after the gate
-    opens, here 1000 ms, not its 3000 ms skipback nor the 3000 ms longest
-    clip (D159), and a REPLAY after that is ignored until the next START
+    """RACE_STARTS replays 10 s, the timer's longest heat, plus the
+    post-roll after the gate opens, here 10500 ms, not its 3000 ms skipback
+    nor the 1000 ms of the longest clip less the pre-roll (D159), and a
+    REPLAY after that is ignored until the next START
     (replay.php:111-158).
 
     The page starts its timer inside the RACE_STARTS call (replay.js
-    `handle_replay_message`), so the 1000 ms bound counts from a time taken
-    just before the call. A time taken after it returns is late by however
-    long the page was busy in between: CI once read 999.4 ms (#236). With
-    `hold_ms` the page stays busy that long after the call, and the clip
-    comes less than 1000 ms after the call returns. The hold is 900 ms
-    because that bound gives a late timer as much slack as the hold, and a
-    hold under 1000 ms still ends before the timer is due."""
+    `handle_replay_message`), so the 10500 ms bound counts from a time
+    taken just before the call. A time taken after it returns is late by
+    however long the page was busy in between: CI once read 999.4 ms for a
+    1000 ms timer (#236). With `hold_ms` the page stays busy that long
+    after the call, and the clip comes less than 10500 ms after the call
+    returns. The hold is 900 ms because that bound gives a late timer as
+    much slack as the hold, and a hold under 10500 ms still ends before the
+    timer is due. The upper bound, 1000 ms past the timer, is the slack
+    #236's version gave."""
     fast_replays(
         event,
         replay_skipback_ms=3000,
@@ -1293,10 +1302,14 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
     page.wait_for_function("g_last_clip !== null")
     timed_out = page.evaluate("g_last_clip")
     assert timed_out["root"] == "Wolves_Round1_Heat02"
-    assert 1000 <= timed_out["finish"] - before < 2000, (before, returned, timed_out)
+    # The clip is cut to the 3000 ms longest clip from its end, the post-roll
+    # after the timeout, so the 2000 ms pre-roll is lost.
+    assert timed_out["start"] == timed_out["end"] - 3000, timed_out
+    assert timed_out["start"] > timed_out["race_start"] - 2000, timed_out
+    assert 10500 <= timed_out["finish"] - before < 11500, (before, returned, timed_out)
     if hold_ms:
         # Only a timer that started before the hold can end this soon after it.
-        assert timed_out["finish"] - returned < 1000, (before, returned, timed_out)
+        assert timed_out["finish"] - returned < 10500, (before, returned, timed_out)
     expect(replay_state(page)).to_have_attribute(
         "data-replay-state", "setup", timeout=5000
     )
@@ -1320,12 +1333,15 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_cancel_stops_the_race_starts_timeout(login, event):
-    fast_replays(event, replay_skipback_ms=500, replay_post_roll_ms=500)
+    """The RACE_STARTS timeout waits 10 s plus the post-roll, here 10000 ms
+    (D159), so 1000 ms past it no replay has come."""
+    fast_replays(event, replay_skipback_ms=500, replay_post_roll_ms=0)
     page = login("RaceCoordinator")
     open_replay(page)
     page.evaluate("handle_replay_message('RACE_STARTS 500 1 100')")
     page.evaluate("handle_replay_message('CANCEL')")
-    page.wait_for_timeout(1000)
+    # The point is that nothing comes, so no state can be waited for.
+    page.wait_for_timeout(10000 + 1000)
     expect(replay_state(page)).to_have_attribute("data-replay-state", "setup")
     assert page.evaluate("g_last_clip") is None
 
@@ -1720,7 +1736,9 @@ def test_race_starts_names_the_clip_when_it_arrives(login, event):
     """replay.php:127 and :152-158: the RACE_STARTS timeout replays under the
     START name it heard with, and an earlier timeout still fires and clears
     the later one, as on_replay clears g_replay_timeout (replay.php:282-295).
-    Each waits the longest clip less the pre-roll, here 500 ms (D159)."""
+    Each waits 10 s plus the post-roll, here 10200 ms (D159), so the first
+    comes under 1500 ms past that, and the second's would have come by
+    2500 ms after the first."""
     fast_replays(
         event, replay_pre_roll_ms=500, replay_post_roll_ms=200, replay_max_clip_ms=1000
     )
@@ -1736,7 +1754,7 @@ def test_race_starts_names_the_clip_when_it_arrives(login, event):
     page.wait_for_function("g_last_clip !== null")
     clip = page.evaluate("g_last_clip")
     assert clip["root"] == "Wolves_Round1_Heat04"
-    assert clip["finish"] - sent < 1500, clip
+    assert clip["finish"] - sent < 10200 + 1500, clip
     page.wait_for_timeout(2500)
     assert page.evaluate("g_last_clip.finish") == clip["finish"]
 

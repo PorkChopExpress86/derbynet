@@ -6,7 +6,7 @@
 // handles the six commands of racing/services/replay.py:
 //   HELLO; TEST, REPLAY and RACE_STARTS `<skipback> <showings> <rate>`;
 //   START `<class>_Round<n>_Heat<NN>`, which names the next clip; CANCEL.
-// RACE_STARTS replays the longest clip less the pre-roll after the gate
+// RACE_STARTS replays LONGEST_HEAT_MS plus the post-roll after the gate
 // opens unless a REPLAY comes first, where PHP waits `skipback` (D159), and
 // a REPLAY after such a timeout replay is ignored until the next START
 // (replay.php:125-162).
@@ -40,6 +40,9 @@ var g_preempted = false;
 // When RACE_STARTS arrived for the heat (performance.now()), or null. The
 // next replay it sets or REPLAY takes it; START and CANCEL clear it (D159).
 var g_race_started_at = null;
+// The timer stops a heat at 9.999 s, so the replay RACE_STARTS sets waits
+// this plus the post-roll for the finish (D159).
+var LONGEST_HEAT_MS = 10000;
 var g_remote_poller = null;
 var g_recorder = null;
 var g_replay_timeout = 0;
@@ -130,7 +133,7 @@ function handle_replay_message(cmdline) {
       g_preempted = true;
       logstream('Replay after the RACE_STARTS timeout');
       on_replay(root, take_race_start());
-    }, g_replay_config.max_clip_ms - g_replay_config.pre_roll_ms);
+    }, LONGEST_HEAT_MS + g_replay_config.post_roll_ms);
   } else {
     console.log('Unrecognized replay message: ' + cmdline);
   }

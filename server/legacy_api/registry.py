@@ -577,8 +577,8 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " longest-clip setting, and the setup shows these settings with a"
         " link to the settings page; PHP stops recording at the finish and"
         " plays the last replay-skipback ms. The replay RACE_STARTS sets waits"
-        " replay-max-clip-ms less replay-pre-roll-ms, where PHP's waits"
-        " replay-skipback (replay.php:148-158). The operator's delay counts from"
+        " 10 s, the timer's longest heat, plus replay-post-roll-ms, where PHP's"
+        " waits replay-skipback (replay.php:148-158). The operator's delay counts from"
         " the end of the post-roll, where recording now stops; PHP's counts"
         " from the finish, where its recording stopped.",
         "D12: the ring keeps the camera encoded with WebCodecs, H.264 or VP8"
