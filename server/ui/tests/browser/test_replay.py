@@ -77,7 +77,14 @@ def stream_info(page):
 
 
 def open_replay(page, url="/replay/"):
-    page.goto(url)
+    """Opens the replay page and waits for the reply to its first poll and
+    for its camera. The server queues a command only for a page that has
+    polled (`replay.send`), so a test may drive a heat from here on: one
+    whose STARTED came before the first poll lost its RACE_STARTS (#665)."""
+    with page.expect_response(
+        lambda r: "replay.message" in (r.request.post_data or "")
+    ):
+        page.goto(url)
     expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
 
 
