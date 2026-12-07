@@ -120,7 +120,12 @@ def test_the_page_shows_every_field_and_writes_nothing(coordinator, event):
     assert response.status_code == 200
     for case in PHP["cases"]:
         assert f'data-field="{case[0]}"' in body
-    for key in ("car-numbering-from", "replay-post-roll", "replay-max-clip"):
+    for key in (
+        "car-numbering-from",
+        "replay-pre-roll",
+        "replay-post-roll",
+        "replay-max-clip",
+    ):
         assert f'data-field="{key}"' in body
     for section in (
         "track",
@@ -193,11 +198,12 @@ def test_locked_settings_hide_folder_editing(coordinator, event):
     assert "Directory settings are locked" in html(response)
 
 
-def test_replay_saves_all_five_and_the_replay_service_reads_them(coordinator, event):
+def test_replay_saves_all_six_and_the_replay_service_reads_them(coordinator, event):
     for key, value in (
         ("replay-rate", "25"),
         ("replay-num-showings", "3"),
         ("replay-skipback", "3500"),
+        ("replay-pre-roll", "0.5"),
         ("replay-post-roll", "1.5"),
         ("replay-max-clip", "8"),
     ):
@@ -206,9 +212,9 @@ def test_replay_saves_all_five_and_the_replay_service_reads_them(coordinator, ev
     assert read["rate"] == 25
     assert read["showings"] == 3
     assert read["skipback_ms"] == 3500
+    assert read["pre_roll_ms"] == 500
     assert read["post_roll_ms"] == 1500
     assert read["max_clip_ms"] == 8000
-    assert replay.clip_length_ms(RaceSettings.for_event(event)) == 5000
 
 
 ICE = "replay-ice-servers"

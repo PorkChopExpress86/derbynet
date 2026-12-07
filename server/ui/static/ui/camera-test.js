@@ -21,14 +21,9 @@ var CAMERA_FIRST_FRAME_MS = 20000;
 var CAMERA_SETTLE_MS = 40000;
 var CAMERA_STATS_MS = 3000;
 
-function camera_budget_bytes(device_memory_gb) {
-  var gb = device_memory_gb ? Math.min(device_memory_gb / 4, 2) : 1;
-  return gb * 1e9;
-}
-
 function empty_measurement() {
   return {width: 0, height: 0, frame_rate: 0, frame_rate_measured: true, settle_waited: false,
-          settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0, clip_ms: 0,
+          settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0,
           exposure_control: false, link: null, camera: null};
 }
 
@@ -83,9 +78,6 @@ var CAMERA_CHECKS = [
   {name: 'ring rate',
    test: function (m, c) { return m.ring_rate >= 0.9 * c.setting.frameRate; },
    failure: 'This station recorded under 90 percent of the frame rate.'},
-  {name: 'memory',
-   test: function (m, c) { return m.ring_bytes <= c.budget_bytes; },
-   failure: 'The replay clip needs more memory than this station can spare.'},
   {name: 'loss',
    test: function (m) { return !m.link || m.link.packets_lost < 0.01 * m.link.packets_received; },
    failure: 'The link lost 1 percent of its packets or more.'},
@@ -94,11 +86,11 @@ var CAMERA_CHECKS = [
    failure: 'This station dropped 2 percent of the frames or more.'},
 ];
 
-function recommend(results, budget_bytes) {
+function recommend(results) {
   var chosen = null;
   var rows = results.map(function (result) {
     if (!result.measurement) return {setting: result.setting, measurement: null, failures: []};
-    var context = {setting: result.setting, budget_bytes: budget_bytes};
+    var context = {setting: result.setting};
     var failures = CAMERA_CHECKS
       .filter(function (check) { return !check.test(result.measurement, context); })
       .map(function (check) { return check.name; });
@@ -142,7 +134,7 @@ var CAMERA_COLUMNS = [
    text: function (m) { return Math.round(m.ring_rate) + ' fps' + (m.ring_rate_measured ? '' : ' (not measured)'); }},
   {field: 'ring_bytes', label: 'Memory',
    text: function (m) {
-     return (m.ring_bytes / 1e9).toFixed(2) + ' GB for a ' + m.clip_ms / 1000 + ' s clip';
+     return (m.ring_bytes / 1e6).toFixed(1) + ' MB held';
    }},
   {field: 'settle_ms', label: 'Reached size', remote: true,
    text: function (m) {
@@ -303,8 +295,7 @@ function measure_camera(stream, connection, ms, options) {
             settle_ms: start.settle_ms,
             ring_rate: ring_frames / ring_seconds,
             ring_rate_measured: ring.counts_camera_frames(),
-            ring_bytes: ring.bytes_for(setting.width, setting.height, setting.frameRate),
-            clip_ms: options.clip_ms,
+            ring_bytes: ring.bytes_held(),
             exposure_control: 'exposureTime' in capabilities,
             link: stats_end ? link_figures(stats_start, stats_end, ring_seconds) : null,
             camera: connection ? camera_figures(ends[1]) : null,

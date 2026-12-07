@@ -283,7 +283,10 @@ def _env_millions(name, default, unit="MB"):
 # Uploads (#35). Django streams a file larger than FILE_UPLOAD_MAX_MEMORY_SIZE
 # to a temporary file, so these caps bound an upload, not memory. nginx is the
 # outer limit. The photo stand posts MAX_FILE_SIZE=30000000, and phone photos
-# run 4 to 12 MB. A replay clip is at most 10 s (D18).
+# run 4 to 12 MB. A replay clip is at most 12 s by default (D159), and its
+# upload records the first showing at up to the ring's bitrate, 12.4 Mbps at
+# 1920x1080 and 60 fps (#665): 24 s at half speed is up to 37 MB. A slower
+# showing records at a lower bitrate, to fit this limit (D159).
 PHOTO_UPLOAD_MAX_BYTES = _env_millions("DERBYNET_PHOTO_UPLOAD_MAX_MB", 30)
 VIDEO_UPLOAD_MAX_BYTES = _env_millions("DERBYNET_VIDEO_UPLOAD_MAX_MB", 100)
 # The largest photo that is decoded, by its header, so a small file of huge

@@ -25,7 +25,7 @@
       <div id="track-lane-colors">{% include "ui/settings_page/lane_colors.html" with lane_colors=page.lane_colors %}</div>
       {% endif %}
       {% if fv.key == "replay-max-clip" %}
-      <p data-clip-note class="border-b border-line py-3 text-sm text-ink-muted">Each clip runs from the time recorded before the last car finishes to the time after it, and never longer than the longest clip (D18).</p>
+      <p data-clip-note class="border-b border-line py-3 text-sm text-ink-muted">Each clip runs from the time recorded before the gate opens to the time after the last car finishes. When the timer reports no start, it runs from the time recorded before the last car finishes instead. A clip never runs longer than the longest clip, which cuts its start (D159).</p>
       {% endif %}
       {% endfor %}
       {% if section.key == "rules" %}

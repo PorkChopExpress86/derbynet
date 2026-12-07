@@ -4,8 +4,20 @@ Chromium's two fake cameras, or WebKit's two mock ones (`CAMERAS`).
 - The setup's camera, resolution and frame rate survive a reload (D9).
 - A heat driven through the legacy API, `heat.select` and the timer's
   STARTED and FINISHED, replays: the page records the post-roll, plays a
-  clip cut to the longest-clip setting (D18), posts `replay-started` and
-  `replay-ended` to the kiosk frame, and uploads the first showing.
+  clip from the pre-roll before RACE_STARTS (D159), posts
+  `replay-started` and `replay-ended` to the kiosk frame, and uploads the
+  first showing. With the longest clip at 5 s, a 9.999 s heat plays its
+  last 5 s, ending at the post-roll; a REPLAY with no RACE_STARTS plays
+  from `skipback` before the finish (D18), as does one after START, CANCEL
+  or the replay that took the heat's RACE_STARTS, and a right-click.
+  RACE_STARTS with no finish replays 10 s plus the post-roll after it
+  (D159).
+- An upload records at the ring's bitrate or less, to keep its clip, shown
+  at the replay rate, under the upload limit (D159).
+- The ring follows its stream's size with one encoder, drops a late codec
+  answer, says when no codec takes the size, drops frames while its encode
+  queue is full, and closes its encoder; a clip that fails to decode, or
+  has no frame, ends its replay (#665).
 - The parity boxes of `replay.php` and `camera.php`, the remote camera over
   WebRTC with no ICE server, and with only ICE URLs Chromium refuses
   stored, which the server drops (#259), and C32's websocket flush.
@@ -17,12 +29,12 @@ Chromium's two fake cameras, or WebKit's two mock ones (`CAMERAS`).
 """
 
 import re
+import time
 
 import pytest
 from playwright.sync_api import expect
 
 from core.models import RaceSettings
-from racing.services import replay
 from ui.tests.browser.conftest import (
     PLAIN_HTTP_HOST,
     assert_accessible,
@@ -37,6 +49,17 @@ from ui.tests.race import race_setup, run_heat, scheduled
 # replay page told the kiosk frame.
 RECORD_MESSAGES = """window.__messages = [];
 window.addEventListener('message', (e) => window.__messages.push(e.data));"""
+
+# Keeps the options of each MediaRecorder the page makes.
+RECORD_RECORDER_OPTIONS = """window.__recorder_options = [];
+if (window.MediaRecorder) {
+  window.MediaRecorder = class extends window.MediaRecorder {
+    constructor(stream, options) {
+      super(stream, options);
+      window.__recorder_options.push(options);
+    }
+  };
+}"""
 
 
 @pytest.fixture
@@ -214,13 +237,19 @@ def test_an_unplugged_camera_stays_remembered(login, event):
 
 def test_the_setup_shows_the_replay_settings(login, event):
     RaceSettings.objects.filter(event=event).update(
-        replay_skipback_ms=4000, replay_post_roll_ms=2000, replay_max_clip_ms=5000
+        replay_skipback_ms=4000,
+        replay_pre_roll_ms=1500,
+        replay_post_roll_ms=2000,
+        replay_max_clip_ms=5000,
     )
     page = login("RaceCoordinator")
     page.goto("/replay.php?address=Lane%20cam")
     page.wait_for_url(re.compile(r"/replay/\?address=Lane%20cam$"))
     settings = page.locator("[data-replay-settings]")
-    expect(settings.locator('[data-setting="clip"]')).to_have_text("5 s")
+    # D159: the pre-roll beside the post-roll and the longest clip.
+    expect(settings.locator("dd")).to_have_text(
+        ["50%", "2", "1.5 s", "4 s", "2 s", "5 s"]
+    )
     expect(settings.get_by_role("link", name="Change in Settings")).to_have_attribute(
         "href", "/settings/#replay"
     )
@@ -308,14 +337,16 @@ def timer(page, message, **fields):
 )
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, upload):
-    """Acceptance (D18): with a post-roll of 2 s, a skipback of 4 s and a
-    longest clip of 5 s, the clip runs 5 s and ends 2 s after the finish.
+    """Acceptance (D18, changed by D159): with a pre-roll of 1 s, a
+    post-roll of 2 s and a longest clip of 5 s, the clip starts 1 s before
+    RACE_STARTS arrived, which STARTED sent, and ends 2 s after the finish.
     The kiosk frame hears `replay-started` and `replay-ended`, and its page,
     no now-racing page, does not pause (D140). With uploads on, the first
     showing is uploaded under the START name; with them off, nothing is."""
     fast_replays(
         event,
         replay_skipback_ms=4000,
+        replay_pre_roll_ms=1000,
         replay_post_roll_ms=2000,
         replay_max_clip_ms=5000,
         upload_videos=upload,
@@ -323,6 +354,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     wolves = scheduled(race_setup(event, groups=(("Wolves", 4),))["Wolves"], race=False)
     page = login("RaceCoordinator")
     page.context.add_init_script(RECORD_MESSAGES)
+    page.add_init_script(RECORD_RECORDER_OPTIONS)
     open_replay(page)
     proceed(page)
     frame = kiosk_frame(page)
@@ -346,10 +378,12 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     clip = page.evaluate("g_last_clip")
     assert clip["root"] == "Wolves_Round1_Heat01"
     assert clip["end"] - clip["finish"] == 2000
-    # A fake camera frame comes every 50 ms, and a loaded machine skips some.
+    # D159: the 1 s pre-roll before RACE_STARTS, about 1 s before the
+    # finish, so the clip runs about 4 s, under the longest.
+    assert clip["start"] == clip["race_start"] - 1000, clip
+    # A loaded machine skips some fake camera frames.
     assert 0 <= clip["end"] - clip["last"] < 250, clip
-    assert 4750 <= clip["last"] - clip["first"] <= 5000, clip
-    assert clip["first"] >= clip["start"]
+    assert 0 <= clip["first"] - clip["start"] < 250, clip
 
     expect(replay_state(page)).to_have_attribute(
         "data-replay-state", "watching", timeout=10000
@@ -359,7 +393,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     assert frame.evaluate("window.Kiosk.paused") is False
     if not upload:
         # one read: with uploads off `start_playback` records nothing
-        # (replay.js:193), so no upload can come later.
+        # (its `on_precanvas`), so no upload can come later.
         assert list(videos.iterdir()) == []
         return
     for _ in range(100):
@@ -369,6 +403,480 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     [video] = list(videos.iterdir())
     assert video.name == "Wolves_Round1_Heat01.mkv"
     assert video.stat().st_size > 0
+    # #665: the upload records at the ring's bitrate, 0.1 bits per pixel per
+    # frame of the stream (send_bitrate(), D158).
+    size = track_settings(page)
+    # one read: the ring is set for this stream; its bitrate changes only
+    # with the stream's size
+    bitrate = page.evaluate("g_recorder.bitrate()")
+    assert bitrate == round(0.1 * size["width"] * size["height"] * size["frameRate"])
+    # one read: the upload has finished, so no recorder comes later
+    assert page.evaluate("window.__recorder_options") == [
+        {"videoBitsPerSecond": bitrate}
+    ]
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    ("rate", "bitrate"), [(100, 12441600), (50, 12441600), (10, 6000000)]
+)
+def test_an_upload_keeps_its_clip_under_the_upload_limit(login, event, rate, bitrate):
+    """D159: an upload records at the ring's bitrate, 12441600 at 1920x1080
+    and 60 fps, lowered only as far as keeps a 12 s clip, shown at the
+    replay rate, under the 100 MB upload limit less a tenth for the
+    container. At 50% and up it is the ring's; at 10% the clip shows for
+    120 s, so 6000000 bits a second, 90 MB."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    # one read: the page's config is fixed once it loads
+    assert page.evaluate("g_replay_config.upload_max_bytes") == 100_000_000
+    # one read: upload_bitrate() reads only its arguments and that config
+    got = page.evaluate(f"upload_bitrate(12441600, 12000, {rate})")
+    assert got == bitrate
+    assert got * 12 * 100 / rate / 8 <= 0.9 * 100_000_000
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.chromium_only(
+    reason="MediaRecorder, which uploads the clip: Playwright's WebKit build has none"
+)
+def test_a_slow_upload_fits_the_upload_limit(settings, login, event, videos):
+    """D159: with a 1 MB upload limit, a 2 s clip shown at 10% records for
+    20 s, under 360000 bits a second, where the ring's bitrate is higher,
+    and its file arrives under the limit."""
+    settings.VIDEO_UPLOAD_MAX_BYTES = 1_000_000
+    fast_replays(
+        event,
+        upload_videos=True,
+        replay_pre_roll_ms=0,
+        replay_post_roll_ms=0,
+        replay_max_clip_ms=2000,
+    )
+    page = login("RaceCoordinator")
+    page.add_init_script(RECORD_RECORDER_OPTIONS)
+    open_replay(page)
+    page.wait_for_timeout(2500)
+    page.evaluate(
+        "handle_replay_message('START Wolves_Round1_Heat01');"
+        " handle_replay_message('REPLAY 2000 1 10')"
+    )
+    for _ in range(400):
+        if list(videos.iterdir()):
+            break
+        page.wait_for_timeout(100)
+    [video] = list(videos.iterdir())
+    # one read: the upload has finished, so no recorder comes later
+    [options] = page.evaluate("window.__recorder_options")
+    # one read: the ring is set for this stream
+    assert page.evaluate("g_recorder.bitrate()") > 360000
+    assert options["videoBitsPerSecond"] <= 360000, options
+    assert 0 < video.stat().st_size < 1_000_000
+
+
+# A heat the timer stops at 9.999 s (D159).
+HEAT_MS = 9999
+
+
+def race_a_heat(page, event, ms):
+    """Selects a heat, then sends the timer's STARTED and, `ms` after it,
+    FINISHED through the legacy API, and returns the clip the page plays
+    once its playback has started."""
+    wolves = scheduled(race_setup(event, groups=(("Wolves", 4),))["Wolves"], race=False)
+    post(page, action="heat.select", roundid=str(wolves.pk), heat="1", now_racing="1")
+    timer(page, "HELLO")
+    timer(page, "IDENTIFIED", lane_count="4", timer="Test", human="Test Timer")
+    started = time.monotonic()
+    timer(page, "STARTED")
+    page.wait_for_timeout(max(0, ms - (time.monotonic() - started) * 1000))
+    timer(page, "FINISHED", lane1="2.1", lane2="2.2", lane3="2.3", lane4="2.4")
+    page.wait_for_function(
+        "g_last_clip !== null && g_last_clip.frames !== undefined", timeout=10000
+    )
+    return page.evaluate("g_last_clip")
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event):
+    """Acceptance (D159): with `replay-max-clip-ms` 5000, a 9.999 s heat
+    plays the last 5 s, ending at the post-roll. The RACE_STARTS timeout
+    waits 10 s plus the 1 s post-roll, so the finish replays, not the
+    timeout: the page hears each command at its next 250 ms poll, so the
+    finish comes 9.999 s after RACE_STARTS, 500 ms either way, as in
+    test_replay_ring.py. A loaded machine skips some fake camera frames:
+    250 ms of slack at each end."""
+    fast_replays(
+        event,
+        replay_pre_roll_ms=1000,
+        replay_post_roll_ms=1000,
+        replay_max_clip_ms=5000,
+    )
+    page = login("RaceCoordinator")
+    open_replay(page)
+    clip = race_a_heat(page, event, HEAT_MS)
+    assert abs(clip["finish"] - clip["race_start"] - HEAT_MS) <= 500, clip
+    assert clip["end"] - clip["finish"] == 1000, clip
+    assert clip["start"] == clip["end"] - 5000, clip
+    assert 0 <= clip["first"] - clip["start"] < 250, clip
+    assert 0 <= clip["end"] - clip["last"] < 250, clip
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
+    login, event
+):
+    """Acceptance (D18, kept by D159): `replay.trigger` sends a REPLAY with
+    no RACE_STARTS, so the clip runs from `skipback` before the finish to
+    the post-roll after it. The ring records 4.5 s first, 0.5 s more than
+    the clip, and the frames get the slack of
+    `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`."""
+    fast_replays(
+        event,
+        replay_skipback_ms=3000,
+        replay_pre_roll_ms=1000,
+        replay_post_roll_ms=1000,
+        replay_max_clip_ms=12000,
+    )
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.wait_for_timeout(4500)
+    post(page, action="replay.trigger")
+    page.wait_for_function(
+        "g_last_clip !== null && g_last_clip.frames !== undefined", timeout=10000
+    )
+    # one read: the clip's window and frames are set once, as it starts
+    clip = page.evaluate("g_last_clip")
+    assert clip["race_start"] is None, clip
+    assert clip["start"] == clip["finish"] - 3000, clip
+    assert clip["end"] == clip["finish"] + 1000, clip
+    assert 0 <= clip["first"] - clip["start"] < 250, clip
+    assert 0 <= clip["end"] - clip["last"] < 250, clip
+
+
+# Sends each command, or right-clicks the shield, in one call, and returns
+# the window of the last clip.
+CLIP_WINDOW = """(commands) => {
+  for (const c of commands) {
+    if (c == 'right-click') on_replay(); else handle_replay_message(c);
+  }
+  return {start: g_last_clip.start, finish: g_last_clip.finish,
+          race_start: g_last_clip.race_start};
+}"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    ("commands", "from_race_start"),
+    [
+        (["RACE_STARTS 3000 1 100", "REPLAY 3000 1 100"], True),
+        (
+            [
+                "RACE_STARTS 3000 1 100",
+                "START Wolves_Round1_Heat02",
+                "REPLAY 3000 1 100",
+            ],
+            False,
+        ),
+        (["RACE_STARTS 3000 1 100", "CANCEL", "REPLAY 3000 1 100"], False),
+        (["RACE_STARTS 3000 1 100", "right-click"], False),
+        (["RACE_STARTS 3000 1 100", "REPLAY 3000 1 100", "REPLAY 3000 1 100"], False),
+    ],
+    ids=["race-starts", "after-start", "after-cancel", "right-click", "taken"],
+)
+def test_a_clip_starts_from_race_starts_only_for_its_heat(
+    login, event, commands, from_race_start
+):
+    """D159: a REPLAY starts its clip the pre-roll before the heat's
+    RACE_STARTS. START names the next heat and CANCEL drops the heat, so a
+    REPLAY after either has no RACE_STARTS, and starts the command's
+    `skipback`, not the stored one, before the finish (D18); so do a manual
+    replay, the right-click, and a second REPLAY after the one that took it."""
+    fast_replays(
+        event,
+        replay_skipback_ms=2500,
+        replay_pre_roll_ms=1000,
+        replay_post_roll_ms=1000,
+        replay_max_clip_ms=12000,
+    )
+    page = login("RaceCoordinator")
+    open_replay(page)
+    # one read: the commands run in one call, before any timer can fire
+    clip = page.evaluate(CLIP_WINDOW, commands)
+    if from_race_start:
+        assert clip["start"] == clip["race_start"] - 1000, clip
+    else:
+        assert clip["race_start"] is None, clip
+        assert clip["start"] == clip["finish"] - 3000, clip
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_browser_without_video_encoder_is_told_and_does_not_replay(login, event):
+    """#665: the ring encodes with WebCodecs, so a browser with no
+    VideoEncoder sees a warning beside the MediaRecorder one, and a REPLAY
+    says in the log that replay cannot record."""
+    page = login("RaceCoordinator")
+    page.add_init_script("delete window.VideoEncoder")
+    page.add_init_script(
+        "window.__rejections = [];"
+        " addEventListener('unhandledrejection',"
+        " (e) => window.__rejections.push(String(e.reason)));"
+    )
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    open_replay(page, "/replay/?debug")
+    warning = page.locator("#encoder-warning")
+    expect(warning).to_be_visible()
+    expect(warning).to_contain_text("This browser does not support VideoEncoder.")
+    expect(warning).to_contain_text("Replay cannot record in this browser.")
+    page.evaluate("handle_replay_message('REPLAY 1000 1 100')")
+    expect(page.locator("#log")).to_contain_text(
+        "This browser cannot record, so no replay"
+    )
+    # one read: the REPLAY was handled at once, and set no clip
+    assert page.evaluate("g_last_clip") is None
+    # The ring, which cannot record, tries no frame of a second of them.
+    page.wait_for_timeout(1000)
+    assert errors == []
+    # one read: the second has passed
+    assert page.evaluate("window.__rejections") == []
+
+
+# Keeps each VideoEncoder the page makes, in `window.__encoders`.
+RECORD_ENCODERS = """(() => {
+  const Real = window.VideoEncoder;
+  window.__encoders = [];
+  window.VideoEncoder = class extends Real {
+    constructor(init) { super(init); window.__encoders.push(this); }
+  };
+  window.VideoEncoder.isConfigSupported = (c) => Real.isConfigSupported(c);
+})()"""
+
+
+# The camera is a 640x480 canvas, `window.__camera`, that changes colour as
+# it streams at 30 fps: a test resizes it, and its stream's frames take the
+# new size at once.
+CANVAS_CAMERA = """(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 480;
+  window.__camera = canvas;
+  const context = canvas.getContext('2d');
+  let n = 0;
+  setInterval(() => {
+    context.fillStyle = `hsl(${n++ % 360} 80% 50%)`;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }, 33);
+  navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(30);
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.chromium_only(reason="a canvas camera, which WebKit was not run with")
+@pytest.mark.parametrize(
+    ("width", "height"), [(480, 480), (640, 360)], ids=["narrower", "shorter"]
+)
+def test_a_stream_that_narrows_or_shortens_takes_its_new_size(
+    login, event, width, height
+):
+    """#665: the ring follows its stream's size (`fit_to_stream()`) and logs
+    each change once, and sets its one encoder up again at the new size, so
+    it encodes at 0.1 bits per pixel per frame of it (D158). The 640x480
+    camera narrows, or shortens, alone."""
+    page = login("RaceCoordinator")
+    page.add_init_script(CANVAS_CAMERA)
+    page.add_init_script(RECORD_ENCODERS)
+    open_replay(page, "/replay/?debug")
+    page.wait_for_function(f"g_recorder.bitrate() == {round(0.1 * 640 * 480 * 30)}")
+    page.evaluate(
+        "([w, h]) => { window.__camera.width = w; window.__camera.height = h; }",
+        [width, height],
+    )
+    log = page.locator("#log")
+    expect(log).to_contain_text(f"Stream resized to {width}x{height}")
+    page.wait_for_function(
+        f"g_recorder.bitrate() == {round(0.1 * width * height * 30)}"
+    )
+    # A second of frames at the new size, each of which would log a resize
+    # the ring took again.
+    page.wait_for_timeout(1000)
+    # one read: the second has passed
+    assert log.inner_text().count("Stream resized to") == 1
+    # one read: the ring set its encoder up again a second ago
+    assert page.evaluate("window.__encoders.length") == 1
+
+
+# The encoder's answer for a 480-wide config comes 3 s late.
+DELAY_THE_480_WIDE_ANSWER = """(() => {
+  const real = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+  VideoEncoder.isConfigSupported = (c) => c.width == 480
+    ? new Promise((r) => setTimeout(r, 3000)).then(() => real(c)) : real(c);
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.chromium_only(reason="a canvas camera, which WebKit was not run with")
+def test_a_codec_answer_for_a_size_the_stream_left_is_dropped(login, event):
+    """#665: the ring asks the encoder for a config at each new size, and
+    keeps no frame while it waits. A stream that narrows to 480 wide and
+    widens back before that size's answer comes keeps recording at the size
+    it went back to: the late answer is dropped."""
+    page = login("RaceCoordinator")
+    page.add_init_script(CANVAS_CAMERA)
+    page.add_init_script(DELAY_THE_480_WIDE_ANSWER)
+    open_replay(page, "/replay/?debug")
+    page.wait_for_function("g_recorder.frames_captured() > 0")
+    log = page.locator("#log")
+    page.evaluate("window.__camera.width = 480")
+    expect(log).to_contain_text("Stream resized to 480x480")
+    # one read: the 480-wide answer is 3 s off
+    waiting = page.evaluate("g_recorder.frames_captured()")
+    page.wait_for_timeout(1000)
+    # one read: a second later, the answer still 2 s off
+    assert page.evaluate("g_recorder.frames_captured()") == waiting
+    page.evaluate("window.__camera.width = 640")
+    expect(log).to_contain_text("Stream resized to 640x480")
+    # Past the late answer.
+    page.wait_for_timeout(3500)
+    # one read: a count the next wait must pass
+    captured = page.evaluate("g_recorder.frames_captured()")
+    page.wait_for_function(f"g_recorder.frames_captured() > {captured}", timeout=3000)
+    # No frame went to an encoder set up for another size, which would stop it.
+    expect(page.locator("#camera-error")).to_be_hidden()
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_size_no_codec_takes_says_so_in_the_camera_error_line(login, event):
+    """#665: when the encoder takes neither H.264 nor VP8 at the stream's
+    size, the camera error line says so, and the ring keeps no frame."""
+    page = login("RaceCoordinator")
+    page.add_init_script(
+        "VideoEncoder.isConfigSupported = () => Promise.resolve({supported: false});"
+    )
+    open_replay(page)
+    expect(page.locator("#camera-error")).to_have_text(
+        re.compile(r"^This browser cannot encode \d+ × \d+ for replay\.$")
+    )
+    # one read: no config came, so the ring has no encoder to add a chunk
+    assert page.evaluate("g_recorder.frames_captured()") == 0
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_an_encoder_with_a_full_queue_is_given_no_frame(login, event):
+    """#665: a frame that comes while ENCODE_QUEUE_MAX frames wait for the
+    encoder is dropped, so a slow encoder lowers the rate the ring records
+    rather than holding frames without end."""
+    page = login("RaceCoordinator")
+    page.add_init_script(
+        "Object.defineProperty(VideoEncoder.prototype, 'encodeQueueSize',"
+        " {get() { return ENCODE_QUEUE_MAX; }});"
+    )
+    open_replay(page)
+    page.wait_for_timeout(1000)
+    # one read: a second of frames has come, each with the queue full
+    assert page.evaluate("g_recorder.frames_captured()") == 0
+
+
+# A VideoDecoder's eleventh chunk reaches it late, as bytes it fails to
+# decode; the frames of the others are shown meanwhile.
+CORRUPT_THE_CHUNKS = """(() => {
+  const decode = VideoDecoder.prototype.decode;
+  VideoDecoder.prototype.decode = function (chunk) {
+    this.chunks = (this.chunks || 0) + 1;
+    if (this.chunks != 11) return decode.call(this, chunk);
+    const bad = new EncodedVideoChunk(
+      {type: 'key', timestamp: chunk.timestamp, data: new Uint8Array(4)});
+    setTimeout(() => decode.call(this, bad), 300);
+  };
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_clip_that_fails_to_decode_ends_its_replay(login, event):
+    """#665: a decoder that fails partway through a clip ends the showing,
+    so the replay ends and the setup comes back."""
+    fast_replays(event, replay_post_roll_ms=0)
+    page = login("RaceCoordinator")
+    page.add_init_script(CORRUPT_THE_CHUNKS)
+    failures = []
+    page.on(
+        "console",
+        lambda message: (
+            failures.append(message.text)
+            if message.text.startswith("Playback decode failed")
+            else None
+        ),
+    )
+    open_replay(page)
+    page.wait_for_timeout(2000)
+    page.evaluate("handle_replay_message('TEST 1000 1 100')")
+    page.wait_for_function("g_last_clip !== null && g_last_clip.frames > 0")
+    expect(replay_state(page)).to_have_attribute(
+        "data-replay-state", "setup", timeout=5000
+    )
+    assert len(failures) == 1, failures
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(("fps", "encoded_fps"), [(120, 60), (None, 30), (15, 15)])
+def test_the_ring_encodes_at_its_rate_capped_at_60_fps(login, event, fps, encoded_fps):
+    """#665: the ring encodes at 0.1 bits per pixel per frame of its rate
+    (send_bitrate(), D158), which it caps at REPLAY_MAX_FPS, 60, as it caps
+    the frames it keeps, and takes as 30 when the page gives none."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.evaluate(
+        "(fps) => { const stream = document.getElementById('preview').srcObject;"
+        " g_recorder.release();"
+        " g_recorder = new CircularFrameBuffer(stream, 6000,"
+        " fps === null ? undefined : fps);"
+        " g_recorder.start_recording(); }",
+        fps,
+    )
+    page.wait_for_function("g_recorder.frames_captured() > 0")
+    size = track_settings(page)
+    # one read: the encoder is set once the ring kept a chunk
+    assert page.evaluate("g_recorder.bitrate()") == round(
+        0.1 * size["width"] * size["height"] * encoded_fps
+    )
+
+
+# The ring's encoder fails at its first frame, as a hardware encoder may
+# refuse a size isConfigSupported took (#665).
+FAIL_THE_ENCODER = """(() => {
+  const Real = window.VideoEncoder;
+  window.VideoEncoder = class extends Real {
+    constructor(init) { super(init); this.init = init; }
+    encode(frame) { this.init.error(new DOMException('refused', 'EncodingError')); }
+  };
+  window.VideoEncoder.isConfigSupported = (c) => Real.isConfigSupported(c);
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_an_encoder_that_fails_says_so_in_the_camera_error_line(login, event):
+    """#665's risk: the ring says so in the camera error line and keeps no
+    frame, so the camera test's ring rate fails, and gives no frame to the
+    encoder it dropped. A replay of no frames ends at once."""
+    fast_replays(event, replay_post_roll_ms=0)
+    page = login("RaceCoordinator")
+    page.add_init_script(FAIL_THE_ENCODER)
+    caught = []
+    page.on(
+        "console",
+        lambda message: (
+            caught.append(message.text) if "caught error" in message.text else None
+        ),
+    )
+    open_replay(page)
+    expect(page.locator("#camera-error")).to_have_text(
+        re.compile(r"^The replay encoder stopped at \d+ × \d+ \(refused\)\.$")
+    )
+    page.wait_for_timeout(1000)
+    # one read: the ring dropped its encoder, so nothing can add a chunk
+    assert page.evaluate("g_recorder.frames_captured()") == 0
+    assert caught == []
+    page.evaluate("handle_replay_message('TEST 1000 1 100')")
+    page.wait_for_function("g_last_clip !== null && g_last_clip.frames === 0")
+    expect(replay_state(page)).to_have_attribute("data-replay-state", "setup")
 
 
 # The now-racing frame logs, on its own clock, each replay message, a
@@ -538,15 +1046,21 @@ def assert_no_animation_paused_or_restarted(seen, entry, again):
 def test_a_stopped_ring_replaced_leaves_one_video(login, event):
     """A ring stopped, as a replay stops it, and then replaced by a camera
     change leaves one ring video in the page, not one per camera opened
-    (#553 review)."""
+    (#553 review), and closes its encoder (#665)."""
     page = login("RaceCoordinator")
+    page.add_init_script(RECORD_ENCODERS)
     open_replay(page)
     for size in ("640x480", "1280x720", "640x480"):
+        # The ring has set its encoder up once it keeps a frame.
+        page.wait_for_function("g_recorder.frames_captured() > 0")
         page.evaluate("g_recorder.stop_recording()")
         page.get_by_label("Resolution").select_option(size)
         expect(stream_info(page)).to_have_text(re.compile(f"^{size}, "))
     # one read: each change has opened its camera, whose ring is the last.
     assert page.evaluate("document.querySelectorAll('video[aria-hidden]').length") == 1
+    # one read: as above
+    states = page.evaluate("window.__encoders.map((e) => e.state)")
+    assert states[:3] == ["closed"] * 3, states
 
 
 # Counts the streams the ring's video is given, in `window.ring_streams`,
@@ -751,24 +1265,35 @@ def test_now_racing_stays_paused_through_another_message(login, event):
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize("hold_ms", [0, 900], ids=["no_hold", "held_900ms"])
 def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold_ms):
-    """RACE_STARTS replays `skipback` ms after the gate opens, and a REPLAY
-    after that is ignored until the next START (replay.php:111-158).
+    """RACE_STARTS replays 10 s, the timer's longest heat, plus the
+    post-roll after the gate opens, here 10500 ms, not its 3000 ms skipback
+    nor the 1000 ms of the longest clip less the pre-roll (D159), and a
+    REPLAY after that is ignored until the next START
+    (replay.php:111-158).
 
     The page starts its timer inside the RACE_STARTS call (replay.js
-    `handle_replay_message`), so the 1000 ms bound counts from a time taken
-    just before the call. A time taken after it returns is late by however
-    long the page was busy in between: CI once read 999.4 ms (#236). With
-    `hold_ms` the page stays busy that long after the call, and the clip
-    comes less than 1000 ms after the call returns. The hold is 900 ms
-    because that bound gives a late timer as much slack as the hold, and a
-    hold under 1000 ms still ends before the timer is due."""
-    fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
+    `handle_replay_message`), so the 10500 ms bound counts from a time
+    taken just before the call. A time taken after it returns is late by
+    however long the page was busy in between: CI once read 999.4 ms for a
+    1000 ms timer (#236). With `hold_ms` the page stays busy that long
+    after the call, and the clip comes less than 10500 ms after the call
+    returns. The hold is 900 ms because that bound gives a late timer as
+    much slack as the hold, and a hold under 10500 ms still ends before the
+    timer is due. The upper bound, 1000 ms past the timer, is the slack
+    #236's version gave."""
+    fast_replays(
+        event,
+        replay_skipback_ms=3000,
+        replay_pre_roll_ms=2000,
+        replay_post_roll_ms=500,
+        replay_max_clip_ms=3000,
+    )
     page = login("RaceCoordinator")
     open_replay(page)
     before, returned = page.evaluate(
         "(hold) => { handle_replay_message('START Wolves_Round1_Heat02');"
         " const before = performance.now();"
-        " handle_replay_message('RACE_STARTS 1000 1 100');"
+        " handle_replay_message('RACE_STARTS 3000 1 100');"
         " const until = performance.now() + hold;"
         " while (performance.now() < until) {}"
         " return [before, performance.now()]; }",
@@ -777,10 +1302,14 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
     page.wait_for_function("g_last_clip !== null")
     timed_out = page.evaluate("g_last_clip")
     assert timed_out["root"] == "Wolves_Round1_Heat02"
-    assert timed_out["finish"] - before >= 1000, (before, returned, timed_out)
+    # The clip is cut to the 3000 ms longest clip from its end, the post-roll
+    # after the timeout, so the 2000 ms pre-roll is lost.
+    assert timed_out["start"] == timed_out["end"] - 3000, timed_out
+    assert timed_out["start"] > timed_out["race_start"] - 2000, timed_out
+    assert 10500 <= timed_out["finish"] - before < 11500, (before, returned, timed_out)
     if hold_ms:
         # Only a timer that started before the hold can end this soon after it.
-        assert timed_out["finish"] - returned < 1000, (before, returned, timed_out)
+        assert timed_out["finish"] - returned < 10500, (before, returned, timed_out)
     expect(replay_state(page)).to_have_attribute(
         "data-replay-state", "setup", timeout=5000
     )
@@ -804,12 +1333,15 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_cancel_stops_the_race_starts_timeout(login, event):
-    fast_replays(event, replay_skipback_ms=500, replay_post_roll_ms=500)
+    """The RACE_STARTS timeout waits 10 s plus the post-roll, here 10000 ms
+    (D159), so 1000 ms past it no replay has come."""
+    fast_replays(event, replay_skipback_ms=500, replay_post_roll_ms=0)
     page = login("RaceCoordinator")
     open_replay(page)
     page.evaluate("handle_replay_message('RACE_STARTS 500 1 100')")
     page.evaluate("handle_replay_message('CANCEL')")
-    page.wait_for_timeout(1000)
+    # The point is that nothing comes, so no state can be waited for.
+    page.wait_for_timeout(10000 + 1000)
     expect(replay_state(page)).to_have_attribute("data-replay-state", "setup")
     assert page.evaluate("g_last_clip") is None
 
@@ -1185,31 +1717,6 @@ def test_a_message_sent_before_the_websocket_opens_is_sent_once_it_does(login, e
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-@pytest.mark.parametrize(
-    ("skipback", "post_roll", "longest"),
-    [(4000, 2000, 10000), (4000, 2000, 5000), (9000, 3000, 10000), (500, 0, 300)],
-)
-def test_the_page_cuts_a_clip_as_the_service_does(
-    login, event, skipback, post_roll, longest
-):
-    """D18's clip length is computed in racing.services.replay and in
-    replay.js; the two agree."""
-    RaceSettings.objects.filter(event=event).update(
-        replay_skipback_ms=skipback,
-        replay_post_roll_ms=post_roll,
-        replay_max_clip_ms=longest,
-    )
-    page = login("RaceCoordinator")
-    page.goto("/replay/")
-    settings = RaceSettings.objects.get(event=event)
-    assert page.evaluate("clip_length_ms()") == replay.clip_length_ms(settings)
-    # A command's skipback replaces the setting's, in both.
-    settings.replay_skipback_ms = 1500
-    page.evaluate("parse_replay_options('REPLAY 1500 1 100')")
-    assert page.evaluate("clip_length_ms()") == replay.clip_length_ms(settings)
-
-
-@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_delay_counts_after_the_post_roll(login, event):
     """replay.php:300-307 waits the operator's delay after it stops
     recording; recording now stops at the end of the post-roll (D18), so a
@@ -1228,8 +1735,13 @@ def test_the_delay_counts_after_the_post_roll(login, event):
 def test_race_starts_names_the_clip_when_it_arrives(login, event):
     """replay.php:127 and :152-158: the RACE_STARTS timeout replays under the
     START name it heard with, and an earlier timeout still fires and clears
-    the later one, as on_replay clears g_replay_timeout (replay.php:282-295)."""
-    fast_replays(event, replay_skipback_ms=500, replay_post_roll_ms=200)
+    the later one, as on_replay clears g_replay_timeout (replay.php:282-295).
+    Each waits 10 s plus the post-roll, here 10200 ms (D159), so the first
+    comes under 1500 ms past that, and the second's would have come by
+    2500 ms after the first."""
+    fast_replays(
+        event, replay_pre_roll_ms=500, replay_post_roll_ms=200, replay_max_clip_ms=1000
+    )
     page = login("RaceCoordinator")
     open_replay(page)
     sent = page.evaluate(
@@ -1242,7 +1754,7 @@ def test_race_starts_names_the_clip_when_it_arrives(login, event):
     page.wait_for_function("g_last_clip !== null")
     clip = page.evaluate("g_last_clip")
     assert clip["root"] == "Wolves_Round1_Heat04"
-    assert clip["finish"] - sent < 1500, clip
+    assert clip["finish"] - sent < 10200 + 1500, clip
     page.wait_for_timeout(2500)
     assert page.evaluate("g_last_clip.finish") == clip["finish"]
 

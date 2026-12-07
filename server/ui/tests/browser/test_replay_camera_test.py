@@ -49,7 +49,7 @@ pytestmark = pytest.mark.chromium_only(
     " test (its 1 px on-page video, the loadeddata fallback) is #569's"
 )
 
-# The default fake camera gives at most 20 fps, so no setting of the
+# The default fake camera's rate is too low, so no setting of the
 # ladder (30 and 60 fps) opens; at 30 fps it gives 1280x720 and 1920x1080
 # at 30 and refuses 60, as the owner's webcam does (#664).
 FAKE_CAMERA = "--use-fake-device-for-media-stream=device-count=2"
@@ -84,10 +84,9 @@ def status(page):
 
 
 RECOMMEND = """(cases) => {
-  const budget = 2e9;
   function passing(s) {
     return {width: s.width, height: s.height, frame_rate: s.frameRate,
-            frame_rate_measured: true, ring_rate: s.frameRate, ring_bytes: budget,
+            frame_rate_measured: true, ring_rate: s.frameRate, ring_bytes: 0,
             exposure_control: false,
             link: {bitrate: 1e6, frames_dropped: 0,
                    frames_decoded: 1000, packets_lost: 0, packets_received: 1000,
@@ -98,22 +97,22 @@ RECOMMEND = """(cases) => {
   for (const [name, change] of Object.entries(cases)) {
     const results = CAMERA_LADDER.map((s) => ({setting: s, measurement: passing(s)}));
     new Function('m', 's', change)(results[0].measurement, results[0].setting);
-    const found = recommend(results, budget);
+    const found = recommend(results);
     out[name] = {chosen: found.chosen, first: found.rows[0].failures,
                  result: result_text(found.rows[0])};
   }
-  out.budgets = [undefined, 2, 4, 8, 16].map(camera_budget_bytes);
   const unmeasured = CAMERA_LADDER.map((s) => (
     {setting: s, measurement: {...passing(s), frame_rate_measured: false}}));
-  out.unmeasured = recommend(unmeasured, budget).chosen;
+  out.unmeasured = recommend(unmeasured).chosen;
   return out;
 }"""
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_recommend_names_each_check_that_fails_alone(login, event):
-    """The ticket's six cases each fail one check of the first setting, so
-    the second is chosen; each has a near miss that passes."""
+    """#664's cases, but its memory check, which #665 dropped, each fail
+    one check of the first setting, so the second is chosen; each has a
+    near miss that passes."""
     page = login("RaceCoordinator")
     open_replay(page)
     # one read: recommend() is a pure function of the cases sent
@@ -126,7 +125,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             "rate at 90 percent": "m.frame_rate = 0.9 * s.frameRate;",
             "ring under 90 percent": "m.ring_rate = 0.9 * s.frameRate - 0.1;",
             "ring at 90 percent": "m.ring_rate = 0.9 * s.frameRate;",
-            "memory over": "m.ring_bytes = 2e9 + 1;",
             "loss at 1 percent": "m.link.packets_lost = 10;",
             "loss under 1 percent": "m.link.packets_lost = 9;",
             "dropped at 2 percent": "m.link.frames_dropped = 20;",
@@ -150,7 +148,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
         "smaller size": "size",
         "rate under 90 percent": "frame rate",
         "ring under 90 percent": "ring rate",
-        "memory over": "memory",
         "loss at 1 percent": "loss",
         "dropped at 2 percent": "dropped frames",
     }
@@ -199,7 +196,6 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     )
     assert found["held back by nothing"]["result"] == rate
     assert found["unmeasured"] == {"width": 1920, "height": 1080, "frameRate": 30}
-    assert found["budgets"] == [1e9, 5e8, 1e9, 2e9, 2e9]
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -358,22 +354,27 @@ def test_a_ring_keeps_frames_that_come_faster_than_the_display_shows(login, even
 def test_a_ring_closes_each_frame_it_reads(login, event):
     """A VideoFrame holds its camera buffer until it is closed. A 10 fps
     ring of the 30 fps camera closes each frame it reads, the two of three
-    it skips too, and a released ring leaves none open."""
+    it skips too, and a released ring leaves none open. Only the frames
+    read count, not the frame the ring stamps for its encoder (#665)."""
     page = login("RaceCoordinator")
     page.add_init_script(
         """(() => {
           window.frames_read = 0;
           window.frames_closed = 0;
+          const read_frames = new WeakSet();
           const read = ReadableStreamDefaultReader.prototype.read;
           ReadableStreamDefaultReader.prototype.read = function () {
             return read.call(this).then((result) => {
-              if (result.value instanceof VideoFrame) ++frames_read;
+              if (result.value instanceof VideoFrame) {
+                ++frames_read;
+                read_frames.add(result.value);
+              }
               return result;
             });
           };
           const close = VideoFrame.prototype.close;
           VideoFrame.prototype.close = function () {
-            ++frames_closed;
+            if (read_frames.delete(this)) ++frames_closed;
             return close.call(this);
           };
         })();"""
@@ -527,10 +528,10 @@ MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
     return new Promise((r) => setTimeout(() => r(report), delay || 0));
   }};
   const ring = {frames_captured: () => Math.floor(performance.now() * 0.05),
-                bytes_for: () => 0, counts_camera_frames: () => true};
+                bytes_held: () => 0, counts_camera_frames: () => true};
   try {
     const m = await Promise.race([
-      measure_camera(stream, connection, 2000, {ring, clip_ms: 6000, setting}),
+      measure_camera(stream, connection, 2000, {ring, setting}),
       new Promise((r) => setTimeout(() => r(null), 8000)),
     ]);
     const reached = CAMERA_COLUMNS.find((c) => c.field == 'settle_ms');
@@ -578,26 +579,17 @@ KEPT = re.compile(
     r"^Kept (\d+) × (\d+), 30 fps as the setting\. This browser remembers it\.$"
 )
 NONE_PASSED = "No setting passed every check, so your previous choice stays."
-MEMORY_FAILURE = "The replay clip needs more memory than this station can spare."
-MEMORY_10_S = {
-    "1920x1080": "2.79 GB for a 10 s clip",
-    "1280x720": "1.24 GB for a 10 s clip",
-    "640x480": "0.41 GB for a 10 s clip",
-}
+# The encoded bytes the ring holds (#665).
+MEMORY_HELD = re.compile(r"^\d+\.\d MB held$")
 
 
 def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event):
     """The fake camera refuses 60 fps, so its capabilities skip both 60 fps
-    settings. A 10 s clip (8 s skipback, 2 s post-roll) puts 1920x1080 at
-    30 over the 2 GB budget (Chromium reports 32 GB of device memory here),
-    at the setting's size whatever size arrived. Which later setting passes,
-    if any, depends on how fast this machine records under its load, so the
-    test asserts the rule: the first setting that passes is kept and
-    survives a reload, every setting before it failed a check it names,
-    and with none passing the operator's choice stays."""
-    RaceSettings.objects.filter(event=event).update(
-        replay_skipback_ms=8000, replay_post_roll_ms=2000
-    )
+    settings. The Memory column shows the encoded bytes the ring holds
+    (#665). Which setting passes, if any, depends on how fast this machine records
+    under its load, so the test asserts the rule: the first setting that
+    passes is kept and survives a reload, every setting before it failed a
+    check it names, and with none passing the operator's choice stays."""
     page = login("RaceCoordinator")
     open_replay(page)
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
@@ -609,9 +601,6 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
     )
     expect(row(page, "1920x1080@60")).to_have_attribute("data-result", "skipped")
     expect(row(page, "1280x720@60")).to_have_attribute("data-result", "skipped")
-    big = row(page, "1920x1080@30")
-    expect(big).to_have_attribute("data-result", "fail")
-    expect(big.locator('[data-field="result"]')).to_contain_text(MEMORY_FAILURE)
     # one read: the test is done, so its table no longer changes
     tried = (
         results(page)
@@ -624,9 +613,7 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
         )
     )
     for r in tried:
-        assert r["memory"] == MEMORY_10_S[r["setting"].split("@")[0]], r
-        if r["setting"] != "1920x1080@30":
-            assert MEMORY_FAILURE not in r["text"], r
+        assert MEMORY_HELD.match(r["memory"]), r
     kept = KEPT.match(status(page).inner_text())
     if kept is None:
         assert [r["result"] for r in tried] == ["fail"] * len(tried), tried
@@ -696,8 +683,9 @@ def test_test_this_setting_measures_the_open_camera_and_keeps_the_choice(login, 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
     """Without MediaStreamTrackProcessor and requestVideoFrameCallback the
-    ring keeps a frame each animation frame and the camera's rate is the
-    one it reports, so the table says neither rate was measured."""
+    ring keeps a frame each animation frame, at most its 30 fps, and the
+    camera's rate is the one it reports, so the table says neither rate was
+    measured."""
     page = login("RaceCoordinator")
     page.add_init_script(
         "delete window.MediaStreamTrackProcessor;"
@@ -709,9 +697,11 @@ def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, ev
     expect(tried.locator('[data-field="delivered"]')).to_have_text(
         re.compile(r"^640 × 480, \d+ fps \(rate not measured\)$")
     )
-    expect(tried.locator('[data-field="ring_rate"]')).to_have_text(
-        re.compile(r"^\d+ fps \(not measured\)$")
-    )
+    ring_rate = tried.locator('[data-field="ring_rate"]')
+    expect(ring_rate).to_have_text(re.compile(r"^\d+ fps \(not measured\)$"))
+    # one read: the row is finished; the animation frames come at 60 Hz, so
+    # a ring that kept each would read about 60
+    assert int(ring_rate.inner_text().split()[0]) <= 33
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -890,9 +880,8 @@ def test_a_played_clip_lets_go_of_its_ring_once_the_camera_reopens(login, event)
     assert page.evaluate(HOLDS_PLAYED_RING) == []
 
 
-# Chromium's fake camera ignores an ideal size and stays at 640x480 (a
-# probe for #664 asked it for an ideal 1280x720 and got 640x480), where a
-# real camera opens its nearest mode. The camera page asks for the
+# Chromium's fake camera ignores an ideal size and keeps its default one,
+# where a real camera opens its nearest mode. The camera page asks for the
 # viewers' size as ideal values (camera.js), so in these tests the camera
 # page's ideal width and height become exact ones; its frame rate stays
 # ideal, so a 60 fps ask still opens the 30 fps fake camera.
@@ -1207,7 +1196,7 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
     assert any(r["limited_by"] != "–" for r in rows), rows
     first = rows[0]
     assert first["setting"] == "1920x1080@60" and first["outcome"] == "fail", first
-    assert first["ring_bytes"] == "3.33 GB for a 6 s clip", first
+    assert MEMORY_HELD.match(first["ring_bytes"]), first
     assert int(first["ring_rate"].split()[0]) <= 33, first
     at_own_size = [
         r["setting"]

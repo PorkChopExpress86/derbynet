@@ -70,14 +70,17 @@ def test_a_role_without_race_control_cannot_run_replay(login, page, role):
     assert response["Location"].startswith(reverse("login"))
 
 
-def test_the_replay_page_gets_its_settings(login, event, caplog):
+def test_the_replay_page_gets_its_settings(login, event, caplog, settings):
     """The stored settings reach the page. The turn: URL, which Chromium
-    refuses with no credential, is dropped with a warning (#259)."""
+    refuses with no credential, is dropped with a warning (#259). The upload
+    limit comes too, which an upload's bitrate keeps under (D159)."""
+    settings.VIDEO_UPLOAD_MAX_BYTES = 7_000_000
     RaceSettings.objects.filter(event=event).update(
         upload_videos=False,
         replay_skipback_ms=3000,
         replay_num_showings=3,
         replay_rate=25,
+        replay_pre_roll_ms=500,
         replay_post_roll_ms=1500,
         replay_max_clip_ms=4000,
         replay_ice_servers="stun:a.example:3478, turn:b.example",
@@ -91,6 +94,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
         "skipback_ms": 3000,
         "showings": 3,
         "rate": 25,
+        "pre_roll_ms": 500,
         "post_roll_ms": 1500,
         "max_clip_ms": 4000,
         "upload_videos": False,
@@ -99,17 +103,17 @@ def test_the_replay_page_gets_its_settings(login, event, caplog):
         "websocket_url": "",
         "action": "/action.php",
         "debug": False,
+        "upload_max_bytes": 7_000_000,
     }
     html = response.content.decode()
     shown = dict(re.findall(r'data-setting="([\w-]+)">([^<]*)<', html))
     assert shown == {
         "replay-rate": "25%",
         "replay-num-showings": "3",
+        "replay-pre-roll": "0.5 s",
         "replay-skipback": "3 s",
         "replay-post-roll": "1.5 s",
         "replay-max-clip": "4 s",
-        # 3 s + 1.5 s, cut to the 4 s maximum (D18).
-        "clip": "4 s",
     }
     assert 'href="/settings/#replay"' in html
     assert 'id="debug" class="replay-log-panel" hidden' in html
@@ -141,6 +145,8 @@ def test_the_camera_page_gets_the_ice_servers_and_debug(login, event):
     assert found["ice_servers"] == []
     assert found["websocket_url"] == ""
     assert found["debug"] is True
+    # The camera uploads nothing, so it gets no upload limit (D159).
+    assert "upload_max_bytes" not in found
     assert 'id="log" class="camera-log" role="log" aria-label="Camera log">' in (
         client.get("/replay/camera/?debug").content.decode()
     )
@@ -229,19 +235,3 @@ def test_the_default_ice_server_is_phps_stun_server(event):
         {"urls": ["stun:stun.l.google.com:19302"]}
     ]
     assert replay.ice_servers("  \n ,") == []
-
-
-@pytest.mark.parametrize(
-    ("skipback", "post_roll", "longest", "clip"),
-    [(4000, 2000, 10000, 6000), (4000, 2000, 5000, 5000), (9000, 3000, 10000, 10000)],
-)
-def test_a_clip_is_skipback_and_post_roll_cut_to_the_longest(
-    event, skipback, post_roll, longest, clip
-):
-    """D18."""
-    settings = RaceSettings.objects.get(event=event)
-    settings.replay_skipback_ms = skipback
-    settings.replay_post_roll_ms = post_roll
-    settings.replay_max_clip_ms = longest
-
-    assert replay.clip_length_ms(settings) == clip

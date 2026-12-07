@@ -1,0 +1,293 @@
+"""The replay ring kept compressed (#665), with Chromium's fake camera at
+1920x1080 and 60 fps, the best setting of #664's camera test.
+
+- A 9.999 s heat replays from the pre-roll before RACE_STARTS to the
+  post-roll after the finish, 12 s at most (D159), and its playback holds
+  a few decoded frames at a time, closing each.
+- After 15 s the ring holds the longest clip and at most one keyframe
+  group more, in under 50 MB.
+- The codec is the first of H.264 and VP8 the encoder takes, at 0.1 bits
+  per pixel per frame of the stream (D158).
+"""
+
+import pytest
+from playwright.sync_api import expect
+
+from ui.tests.browser.test_replay import (
+    HEAT_MS,
+    fast_replays,
+    open_replay,
+    race_a_heat,
+    stream_info,
+    track_settings,
+)
+
+pytestmark = pytest.mark.chromium_only(
+    reason="Chromium's fake camera at 60 fps (--use-fake-device-for-media-stream"
+    "=fps=60); WebKit's mock cameras take no frame rate"
+)
+
+FAKE_CAMERA = "--use-fake-device-for-media-stream=device-count=2"
+LONGEST_MS = 12000
+KEYFRAME_MS = 1000
+# The slowest a loaded machine decodes 1920x1080, and the slack past it.
+DECODE_FPS_LOADED = 5
+PLAYBACK_SLACK_MS = 5000
+
+
+@pytest.fixture(scope="module")
+def browser(browser_type, browser_type_launch_args):
+    args = [
+        f"{arg},fps=60" if arg == FAKE_CAMERA else arg
+        for arg in browser_type_launch_args.get("args", [])
+    ]
+    assert f"{FAKE_CAMERA},fps=60" in args
+    browser = browser_type.launch(**{**browser_type_launch_args, "args": args})
+    yield browser
+    browser.close()
+
+
+def open_at_1080p60(page):
+    open_replay(page)
+    page.get_by_label("Resolution").select_option("1920x1080")
+    page.get_by_label("Frame rate").select_option("60")
+    expect(stream_info(page)).to_have_text("1920x1080, 60 fps")
+
+
+def ring_holds(page, ms, timeout=30000):
+    """Waits until the page's ring holds chunks from `ms` ago. The page
+    makes its ring for a stream before it shows the stream's size, so after
+    `open_at_1080p60` this is the ring of the stream it opened."""
+    page.wait_for_function(
+        "(ms) => g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= ms",
+        arg=ms,
+        timeout=timeout,
+    )
+
+
+# Counts the decoded frames the page holds open: each frame a VideoDecoder
+# outputs, less each such frame closed, and the most open at once.
+COUNT_DECODED_FRAMES = """(() => {
+  const decoded = new WeakSet();
+  window.__decoded = {open: 0, most: 0, total: 0};
+  const close = VideoFrame.prototype.close;
+  VideoFrame.prototype.close = function () {
+    if (decoded.has(this)) { decoded.delete(this); window.__decoded.open--; }
+    return close.call(this);
+  };
+  const Real = window.VideoDecoder;
+  window.VideoDecoder = class extends Real {
+    constructor(init) {
+      super({...init, output: (frame) => {
+        decoded.add(frame);
+        const d = window.__decoded;
+        d.total++;
+        d.most = Math.max(d.most, ++d.open);
+        init.output(frame);
+      }});
+    }
+  };
+})()"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event):
+    """Acceptance (D159): RACE_STARTS, then a finish 9.999 s later through
+    the legacy API, at 1920x1080 and 60 fps. The clip starts 1 s before
+    RACE_STARTS arrived and ends 1 s after the finish, 12 s at most. The
+    page hears each command at its next 250 ms poll, so the finish arrives
+    9.999 s after RACE_STARTS give or take 250 ms: a clip of 11.75 s to
+    12.25 s, which the longest clip cuts to 12 s from its start. A loaded
+    machine skips some frames: 250 ms of slack at each end, as in
+    test_replay.py.
+
+    Its playback decodes at most DECODE_AHEAD frames ahead of the one it
+    shows, so the page holds DECODE_AHEAD decoded frames at most, and
+    none once the replay is done (#665).
+
+    The ring holds 1250 ms before RACE_STARTS is sent, the pre-roll and
+    the poll's 250 ms. The replay is done once its one showing at 100% has
+    played and its frames are decoded, whichever takes longer: the clip's
+    `end - start` ms, or its frames and the keyframe group before them
+    (`frames + 60`) at `DECODE_FPS_LOADED`: a loaded machine decodes
+    1920x1080 at whatever its load leaves, so it is half the slowest rate
+    measured under load (#665's PR body gives the runs). The bound is the
+    longer plus `PLAYBACK_SLACK_MS`."""
+    fast_replays(event)
+    page = login("RaceCoordinator")
+    page.add_init_script(COUNT_DECODED_FRAMES)
+    open_at_1080p60(page)
+    ring_holds(page, 1250)
+    clip = race_a_heat(page, event, HEAT_MS)
+
+    assert clip["end"] - clip["finish"] == 1000, clip
+    assert abs(clip["finish"] - clip["race_start"] - HEAT_MS) <= 500, clip
+    assert clip["start"] == max(clip["race_start"] - 1000, clip["end"] - LONGEST_MS)
+    assert LONGEST_MS - 250 <= clip["end"] - clip["start"] <= LONGEST_MS, clip
+    assert 0 <= clip["first"] - clip["start"] < 250, clip
+    assert 0 <= clip["end"] - clip["last"] < 250, clip
+
+    playing_ms = clip["end"] - clip["start"]
+    decoding_ms = (clip["frames"] + 60) / DECODE_FPS_LOADED * 1000
+    page.wait_for_function(
+        "g_last_clip.ring === null",
+        timeout=max(playing_ms, decoding_ms) + PLAYBACK_SLACK_MS,
+    )
+    # one read: the replay is done, so no decoder is left to add a frame
+    decoded = page.evaluate("window.__decoded")
+    # one read: the ring's constant
+    ahead = page.evaluate("DECODE_AHEAD")
+    assert decoded["total"] >= clip["frames"], decoded
+    assert decoded["most"] <= ahead, decoded
+    assert decoded["open"] == 0, decoded
+
+
+# Records what playback draws: the timestamp, in ms, of each VideoFrame drawn
+# on a canvas, and the rectangle each canvas is drawn at on another; counts
+# the frames the ring encodes, and those it asks to be keyframes; and keeps
+# each VideoDecoder made, whose frames come late, as from a slow one.
+RECORD_PLAYBACK = """(() => {
+  window.__drawn = {frames: [], rects: []};
+  const draw = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+    if (image instanceof VideoFrame) window.__drawn.frames.push(image.timestamp / 1000);
+    else if (image instanceof HTMLCanvasElement) window.__drawn.rects.push(args);
+    return draw.call(this, image, ...args);
+  };
+  window.__encoded = {frames: 0, keys: 0};
+  const encode = VideoEncoder.prototype.encode;
+  VideoEncoder.prototype.encode = function (frame, options) {
+    window.__encoded.frames++;
+    if (options && options.keyFrame) window.__encoded.keys++;
+    return encode.call(this, frame, options);
+  };
+  window.__decoders = [];
+  const Real = window.VideoDecoder;
+  window.VideoDecoder = class extends Real {
+    constructor(init) {
+      super({...init, output: (frame) => setTimeout(() => init.output(frame), 300)});
+      window.__decoders.push(this);
+    }
+  };
+})()"""
+
+# Plays the clip from 2.5 s to 1.5 s ago on a canvas of the given size, and
+# answers with its window and what playback() returned, once it is done.
+PLAY_A_CLIP_INSIDE_THE_RING = """([w, h]) => new Promise((done) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const now = performance.now();
+  const start = now - 2500, end = now - 1500;
+  let played = null;
+  played = g_recorder.playback(canvas, {start, end, on_done: () => {
+    setTimeout(() => done({start, end, ...played}), 0);
+  }});
+})"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    ("width", "height"), [(400, 100), (100, 400)], ids=["wide", "tall"]
+)
+def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
+    login, event, width, height
+):
+    """#665: a clip from 2.5 s to 1.5 s ago, in a ring 6 s long, decodes
+    from the keyframe at or before its start, not the ring's oldest, so at
+    most a group, as long as the clip, of frames more than it shows. It
+    draws its first frame first, though the decoder is slow, and none
+    outside it, letterboxed in the middle of the canvas at the camera's
+    shape, and closes its decoder once done. The ring asks for a keyframe
+    each second, so about one a second since the page opened, 3 either
+    way."""
+    fast_replays(event)
+    page = login("RaceCoordinator")
+    page.add_init_script(COUNT_DECODED_FRAMES)
+    page.add_init_script(RECORD_PLAYBACK)
+    open_replay(page)
+    size = track_settings(page)
+    ring_holds(page, 6000)
+    # one read: it answers once the clip is done
+    played = page.evaluate(PLAY_A_CLIP_INSIDE_THE_RING, [width, height])
+
+    assert played["frames"] > 0, played
+    assert played["start"] <= played["first"], played
+    assert played["last"] <= played["end"], played
+    # one read: the clip is done, so nothing draws or decodes for it now
+    drawn = page.evaluate("window.__drawn")
+    assert drawn["frames"][0] == played["first"], (drawn["frames"][:3], played)
+    assert played["start"] <= min(drawn["frames"]), played
+    assert max(drawn["frames"]) <= played["end"], played
+    # one read: as above
+    decoded = page.evaluate("window.__decoded")
+    assert decoded["total"] - played["frames"] <= played["frames"] + 2, decoded
+    for x, y, w, h in drawn["rects"]:
+        assert w / h == pytest.approx(size["width"] / size["height"], rel=0.01)
+        assert w <= width + 0.5 and h <= height + 0.5, (w, h)
+        assert max(w / width, h / height) == pytest.approx(1, rel=0.01), (w, h)
+        assert x == pytest.approx((width - w) / 2), x
+        assert y == pytest.approx((height - h) / 2), y
+    # one read: the clip is done, so its decoder is too
+    assert page.evaluate("window.__decoders.every((d) => d.state == 'closed')")
+    # one read: the ring has encoded since the page opened, `now` ms ago
+    encoded = page.evaluate("({...window.__encoded, now: performance.now()})")
+    assert abs(encoded["keys"] - encoded["now"] / 1000) <= 3, encoded
+    assert encoded["keys"] * 10 < encoded["frames"], encoded
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event):
+    """Acceptance (#665): after 15 s at 1920x1080 and 60 fps, the ring
+    holds under 50 MB, and its oldest chunk is at least the longest clip
+    old and no older than the longest clip plus one keyframe group. The
+    ring drops a group once the next starts the longest clip before its
+    newest chunk, and a group runs from one keyframe to the next, 1000 ms
+    and at most a frame more, so the oldest chunk is under
+    `LONGEST_MS + KEYFRAME_MS + 250 ms` old: 250 ms for the gaps between
+    frames and the newest chunk's encoding."""
+    page = login("RaceCoordinator")
+    open_at_1080p60(page)
+    # The ticket's 15 s: the ring drops groups for 3 s past the longest
+    # clip, and no page state counts how long it has recorded.
+    page.wait_for_timeout(15000)
+    # one read: the ring's figures at one moment
+    held = page.evaluate(
+        "({bytes: g_recorder.bytes_held(), oldest: g_recorder.oldest(),"
+        " now: performance.now(), chunks: g_recorder.frames_captured()})"
+    )
+    print(f"ring after 15 s at 1920x1080 and 60 fps: {held}")
+    assert held["bytes"] < 50e6, held
+    age = held["now"] - held["oldest"]
+    assert LONGEST_MS <= age < LONGEST_MS + KEYFRAME_MS + 250, held
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_codec_is_h264_then_vp8_at_the_senders_bitrate(login, event):
+    """#665: `choose_replay_config` asks the encoder for H.264 first, then
+    VP8, and the ring encodes at 0.1 bits per pixel per frame of the stream
+    (send_bitrate(), D158): 12441600 bits a second at 1920x1080 and 60 fps."""
+    page = login("RaceCoordinator")
+    open_at_1080p60(page)
+    page.wait_for_function("g_recorder.frames_captured() > 0")
+    # one read: the encoder is set once the ring kept a chunk
+    assert page.evaluate("g_recorder.bitrate()") == 12441600
+    # one read: a pure function of the stubbed isConfigSupported
+    chosen = page.evaluate(
+        """async () => {
+      const config = {width: 1920, height: 1080, bitrate: 12441600, framerate: 60};
+      const real = VideoEncoder.isConfigSupported;
+      const refusing = (prefix) => (c) => c.codec.startsWith(prefix)
+        ? Promise.resolve({supported: false, config: c}) : real.call(VideoEncoder, c);
+      const out = {};
+      out.any = (await choose_replay_config(config)).codec;
+      VideoEncoder.isConfigSupported = refusing('avc1');
+      out.no_h264 = (await choose_replay_config(config)).codec;
+      VideoEncoder.isConfigSupported = refusing('');
+      out.none = await choose_replay_config(config);
+      VideoEncoder.isConfigSupported = real;
+      return out;
+    }"""
+    )
+    assert chosen == {"any": "avc1.640033", "no_h264": "vp8", "none": None}

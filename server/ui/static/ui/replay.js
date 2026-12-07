@@ -6,14 +6,18 @@
 // handles the six commands of racing/services/replay.py:
 //   HELLO; TEST, REPLAY and RACE_STARTS `<skipback> <showings> <rate>`;
 //   START `<class>_Round<n>_Heat<NN>`, which names the next clip; CANCEL.
-// RACE_STARTS replays `skipback` ms after the gate opens unless a REPLAY
-// comes first, and a REPLAY after such a timeout replay is ignored until the
-// next START (replay.php:125-162).
+// RACE_STARTS replays LONGEST_HEAT_MS plus the post-roll after the gate
+// opens unless a REPLAY comes first, where PHP waits `skipback` (D159), and
+// a REPLAY after such a timeout replay is ignored until the next START
+// (replay.php:125-162).
 //
-// The clip window (D18): when the finish arrives, the page keeps recording
-// for the post-roll, then plays from `skipback` before the finish to the
-// post-roll after it, its start cut so it never runs longer than the
-// maximum. PHP stopped recording at the finish and played `skipback` ms.
+// The clip window (D159, amending D18): when the finish arrives, the page
+// keeps recording for the post-roll, then plays from the pre-roll before
+// RACE_STARTS arrived for the heat to the post-roll after the finish. With
+// no RACE_STARTS for the heat, as with a timer that reports no start or a
+// manual replay, it plays from `skipback` before the finish. Either way
+// its start is cut so it never runs longer than the maximum. PHP stopped
+// recording at the finish and played `skipback` ms.
 // Playback starts the operator's delay after recording stops, as
 // replay.php:296-307 does; recording now stops at the end of the post-roll.
 // A second finish while a clip plays starts another, as PHP's does.
@@ -33,6 +37,12 @@ var g_video_name_root = '';
 // After a timeout replay that RACE_STARTS set, REPLAY is ignored until the
 // next START.
 var g_preempted = false;
+// When RACE_STARTS arrived for the heat (performance.now()), or null. The
+// next replay it sets or REPLAY takes it; START and CANCEL clear it (D159).
+var g_race_started_at = null;
+// The timer stops a heat at 9.999 s, so the replay RACE_STARTS sets waits
+// this plus the post-roll for the finish (D159).
+var LONGEST_HEAT_MS = 10000;
 var g_remote_poller = null;
 var g_recorder = null;
 var g_replay_timeout = 0;
@@ -51,12 +61,6 @@ function replay_el(id) { return document.getElementById(id); }
 
 function set_replay_state(state) {
   replay_el('replay').dataset.replayState = state;
-}
-
-// The clip's length (D18): skipback plus post-roll, at most the maximum.
-function clip_length_ms() {
-  return Math.max(0, Math.min(g_replay_options.length + g_replay_config.post_roll_ms,
-                              g_replay_config.max_clip_ms));
 }
 
 // ----- replay commands -----------------------------------------------------
@@ -91,7 +95,13 @@ function parse_replay_options(cmdline) {
   g_replay_options.length = parseInt(fields[1]);
   g_replay_options.count = parseInt(fields[2]);
   g_replay_options.rate = parseInt(fields[3]);
-  if (g_recorder) g_recorder.set_recording_length(clip_length_ms());
+}
+
+// The heat's RACE_STARTS time, which the replay it sets takes (D159).
+function take_race_start() {
+  var at = g_race_started_at;
+  g_race_started_at = null;
+  return at;
 }
 
 function handle_replay_message(cmdline) {
@@ -106,21 +116,24 @@ function handle_replay_message(cmdline) {
   } else if (cmdline.startsWith('START')) {
     g_video_name_root = cmdline.substr(6).trim();
     g_preempted = false;
+    g_race_started_at = null;
   } else if (cmdline.startsWith('REPLAY')) {
     parse_replay_options(cmdline);
     if (!g_preempted) {
       clearTimeout(g_replay_timeout);
-      on_replay(root);
+      on_replay(root, take_race_start());
     }
   } else if (cmdline.startsWith('CANCEL')) {
     clearTimeout(g_replay_timeout);
+    g_race_started_at = null;
   } else if (cmdline.startsWith('RACE_STARTS')) {
     parse_replay_options(cmdline);
+    g_race_started_at = performance.now();
     g_replay_timeout = setTimeout(function () {
       g_preempted = true;
       logstream('Replay after the RACE_STARTS timeout');
-      on_replay(root);
-    }, g_replay_options.length);
+      on_replay(root, take_race_start());
+    }, LONGEST_HEAT_MS + g_replay_config.post_roll_ms);
   } else {
     console.log('Unrecognized replay message: ' + cmdline);
   }
@@ -130,12 +143,13 @@ function handle_replay_message(cmdline) {
 
 // `root` names the clip. A right-click replay names it after the current
 // START; PHP's passes no name and uploads `undefined.mkv` (#64 C53,
-// replay.php:394).
-function on_replay(root) {
+// replay.php:394). `race_start` is when RACE_STARTS arrived for the heat,
+// or null for a replay with none (D159).
+function on_replay(root, race_start) {
   clearTimeout(g_replay_timeout);
   g_replay_timeout = 0;
-  if (!g_recorder) {
-    logstream('No camera, so no replay');
+  if (!g_recorder || !replay_records()) {
+    logstream(g_recorder ? 'This browser cannot record, so no replay' : 'No camera, so no replay');
     stop_camera_test(true);
     return;
   }
@@ -144,11 +158,15 @@ function on_replay(root) {
   var finish = performance.now();
   var post_roll = g_replay_config.post_roll_ms;
   var delay = Math.max(0, (replay_el('delay').valueAsNumber || 0) * 1000);
+  var end = finish + post_roll;
+  var start = race_start == null ? finish - g_replay_options.length
+    : race_start - g_replay_config.pre_roll_ms;
   var clip = {
     root: root,
+    race_start: race_start == null ? null : race_start,
     finish: finish,
-    end: finish + post_roll,
-    start: finish + post_roll - clip_length_ms(),
+    end: end,
+    start: Math.max(start, end - g_replay_config.max_clip_ms),
     ring: g_recorder,
   };
   g_last_clip = clip;
@@ -163,6 +181,15 @@ function on_replay(root) {
 
 function announce_to_interior(msg) {
   replay_el('interior').contentWindow.postMessage(msg, '*');
+}
+
+// The bitrate an upload records at: the ring's, lowered only as far as
+// keeps a clip of `clip_ms`, shown at `rate` percent of real time, under the
+// upload limit less a tenth for the container (D159).
+function upload_bitrate(ring_bitrate, clip_ms, rate) {
+  var shown_s = clip_ms / 1000 * 100 / (rate || 100);
+  return Math.min(ring_bitrate,
+                  Math.floor(g_replay_config.upload_max_bytes * 8 * 0.9 / shown_s));
 }
 
 function upload_video(root, blob) {
@@ -194,7 +221,8 @@ function start_playback(clip, upload) {
     rate: g_replay_options.rate,
     on_precanvas: function (pre_canvas) {
       if (upload && clip.root != '') {
-        vc = new VideoCapture(pre_canvas.captureStream());
+        vc = new VideoCapture(pre_canvas.captureStream(), upload_bitrate(
+          clip.ring.bitrate(), clip.end - clip.start, g_replay_options.rate));
       } else if (!upload) {
         console.log('No video upload planned.');
       } else {
@@ -231,7 +259,9 @@ var g_choice = load_camera_choice(CAMERA_CHOICE_KEY);
 function on_stream_ready(stream, fps) {
   replay_el('waiting-for-remote').hidden = true;
   if (g_recorder) g_recorder.release();
-  g_recorder = new CircularFrameBuffer(stream, clip_length_ms(), fps);
+  // The ring holds the longest clip (D159).
+  g_recorder = new CircularFrameBuffer(stream, g_replay_config.max_clip_ms, fps);
+  g_recorder.on_error(camera_error);
   g_recorder.start_recording();
   replay_el('preview').srcObject = stream;
   if (g_camera_test.on_stream) g_camera_test.on_stream(stream);
@@ -499,7 +529,7 @@ function test_setting(run, setting, reopen) {
       var mine = ++measuring;
       var connection = g_remote_poller ? g_remote_poller.connection() : null;
       measure_camera(stream, connection, CAMERA_TEST_MS,
-                     {ring: g_recorder, clip_ms: clip_length_ms(), setting: setting,
+                     {ring: g_recorder, setting: setting,
                       camera_stats: g_remote_poller ? g_remote_poller.camera_stats : null,
                       on_settling: function () {
                         if (run != g_camera_test.run) return;
@@ -534,7 +564,6 @@ function start_camera_test(ladder) {
   var capabilities = !remote && track && track.getCapabilities ? track.getCapabilities() : {};
   var run = ++g_camera_test.run;
   var settings = ladder ? CAMERA_LADDER : [chosen_size()];
-  var budget = camera_budget_bytes(navigator.deviceMemory);
   var results = [];
   g_camera_test.state = 'testing';
   g_camera_test.reopens = ladder;
@@ -546,7 +575,7 @@ function start_camera_test(ladder) {
 
   function step(index) {
     if (run != g_camera_test.run) return;
-    var found = recommend(results, budget);
+    var found = recommend(results);
     draw_camera_results(found.rows, remote);
     if (index == settings.length || (ladder && found.chosen)) {
       finish(found);
@@ -628,6 +657,10 @@ document.addEventListener('DOMContentLoaded', function () {
     g_upload_videos = false;
     replay_el('user_agent').textContent = navigator.userAgent;
     replay_el('recorder-warning').hidden = false;
+  }
+  if (!replay_records()) {
+    replay_el('encoder-user-agent').textContent = navigator.userAgent;
+    replay_el('encoder-warning').hidden = false;
   }
 
   replay_el('device-picker').addEventListener('change', function () {

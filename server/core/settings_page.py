@@ -12,7 +12,8 @@ replay fields the choices of `coordinator.php`'s replay settings dialog
 Three things differ from `settings.php`, each for #48's or #241's scope:
 
 - a folder must be under the data folder (S25), where PHP takes any path;
-- the replay post-roll and the longest clip are Django-only settings (D18),
+- the replay pre-roll, the post-roll and the longest clip are Django-only
+  settings (D18, D159),
   written to `RaceSettings` directly, since no legacy key holds them, and
   so are the ICE servers (D76, #241), one URL per line, STUN only;
 - the car numbering's two controls each save on their own, where PHP's
@@ -350,7 +351,7 @@ FIELDS: tuple[Field, ...] = (
         "Average every heat time, drop each car's slowest, or take its fastest.",
         options=SCORING,
     ),
-    # Replay (D9, D18, D76). #53 reads all six.
+    # Replay (D9, D18, D76, D159). #53 reads all seven.
     Field(
         "replay-rate",
         Section.REPLAY,
@@ -375,15 +376,28 @@ FIELDS: tuple[Field, ...] = (
         Section.REPLAY,
         Kind.SEGMENTED,
         "Recorded before the last car finishes",
-        "How much of the race before the finish each clip shows.",
+        "How much of the race before the finish a clip shows when the timer"
+        " reported no start, as with a manual replay (D159).",
         options=REPLAY_SKIPBACKS,
+    ),
+    Field(
+        "replay-pre-roll",
+        Section.REPLAY,
+        Kind.SECONDS,
+        "Recorded before the gate opens",
+        "How long each clip runs before the timer reports the start (D159).",
+        unit="s",
+        minimum=Decimal("0"),
+        maximum=Decimal("10"),
+        step=Decimal("0.5"),
+        model_field="replay_pre_roll_ms",
     ),
     Field(
         "replay-post-roll",
         Section.REPLAY,
         Kind.SECONDS,
         "Recorded after the last car finishes",
-        "How long each clip runs past the finish line (D18).",
+        "How long each clip runs past the finish line (D159).",
         unit="s",
         minimum=Decimal("0"),
         maximum=Decimal("10"),
@@ -395,7 +409,7 @@ FIELDS: tuple[Field, ...] = (
         Section.REPLAY,
         Kind.SECONDS,
         "Longest clip",
-        "A clip never runs longer than this (D18).",
+        "A clip never runs longer than this (D159).",
         unit="s",
         minimum=Decimal("1"),
         maximum=Decimal("30"),
