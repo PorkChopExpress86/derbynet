@@ -77,6 +77,16 @@ whatever GitHub may draw as code or hide, so an HTML comment, <pre> and
 indented line hold no link (`unquoted_lines(strict=True)`; the limit left and
 GitHub's rendering are in its docstring).
 
+Given <issue>, `--check` also refuses a body that links it only by "Part of
+#<issue>" while its `## Still open` section lists nothing: no line there but
+"Nothing" or "None" (as a list item or not), past `<details>` blocks, HTML
+comments and the attribution line. #667's body kept "Part of #665" over a
+Still open of "- Nothing.", so its merge left #665 open and the lead closed
+it by hand (#665 retro). Write "Closes #N" when the PR finishes the ticket,
+or list what stays open. Of 400 merged bodies up to #667 it refuses #667's
+alone: a retro's "Part of #N" with no Still open section passes, and so does
+a "Closes #N" over a Still open that lists follow-ups, as about 40 do.
+
 A list item `- CI load: <run URL>` cites a run of
 .github/workflows/ci-load.yml as load evidence (#415). `--check` reads the
 run from GitHub and accepts it only when it ran master's workflow
@@ -220,6 +230,8 @@ SENTENCES = re.compile(r".*?[.!?](?=\s|$)")
 # or a bracket: "Running `pytest` gives 5 passed" is evidence (#347 retro).
 NOT_ENDED = r"(?:still running|running|pending|queued|in progress|waiting|not yet run)"
 ENDS_THERE = r"(?=\s*(?:$|[.,;()]))"
+# A `## Still open` line that leaves nothing open (#665 retro).
+NOTHING_LEFT = re.compile(r"^(?:[-*+]\s+)?(?:nothing|none)\b\W*$", re.IGNORECASE)
 NO_EVIDENCE = re.compile(rf"^(?:(?:not done|todo)\b|{NOT_ENDED}{ENDS_THERE})", re.IGNORECASE)
 # A draft's stand-in for output still to come, such as PROBE-PENDING or
 # LOOP-OUTPUT in #399's drafts. A shell or Python name has no -. A path
@@ -515,10 +527,40 @@ def foreign_closes(body: str, closes: set[str]) -> list[str]:
 def links_ticket(body: str, issue: str) -> bool:
     """Whether a line GitHub surely reads as prose (`unquoted_lines` strict)
     closes `issue` in this repo or says "Part of #<issue>"."""
-    part_of = re.compile(rf"(?<!\w)part of #{issue}(?!\w)", re.IGNORECASE)
-    return (any(part_of.search(line) for _n, line in unquoted_lines(body, strict=True))
-            or any(number == issue and in_fork
-                   for _n, _words, number, in_fork in closing_refs(body, strict=True)))
+    return part_of(body, issue) or closes_ticket(body, issue)
+
+
+def part_of(body: str, issue: str) -> bool:
+    """Whether a line GitHub surely reads as prose says "Part of #<issue>"."""
+    said = re.compile(rf"(?<!\w)part of #{issue}(?!\w)", re.IGNORECASE)
+    return any(said.search(line) for _n, line in unquoted_lines(body, strict=True))
+
+
+def closes_ticket(body: str, issue: str) -> bool:
+    """Whether a line GitHub surely reads as prose closes `issue` in this repo."""
+    return any(number == issue and in_fork
+               for _n, _words, number, in_fork in closing_refs(body, strict=True))
+
+
+def still_open_lists_nothing(body: str) -> bool:
+    """Whether the body has a `## Still open` section whose lines, past
+    `<details>` blocks, HTML comments and the attribution line, say no more
+    than "Nothing" or "None"."""
+    section, lines = None, []
+    for line in body.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            if section == "Still open":
+                lines.append("")
+        elif section == "Still open":
+            lines.append(line)
+    if not lines:
+        return False
+    text = re.sub(r"<details\b.*?</details>|<!--.*?-->", "", "\n".join(lines),
+                  flags=re.IGNORECASE | re.DOTALL)
+    return all(not line.strip() or NOTHING_LEFT.match(line.strip())
+               or "Generated with [Claude Code]" in line
+               for line in text.splitlines())
 
 
 class Header(NamedTuple):
@@ -853,6 +895,12 @@ def main(argv: list[str]) -> int:
         print(f"no \"Closes #{args.issue}\" or \"Part of #{args.issue}\" outside code: the "
               f"merge leaves #{args.issue} open with no link to the PR (an HTML comment, "
               "<pre>, <code>, a ~~~ fence and an indented line count as code)")
+    empty_part_of = (bool(args.issue) and part_of(body, args.issue)
+                     and not closes_ticket(body, args.issue) and still_open_lists_nothing(body))
+    if empty_part_of:
+        print(f"\"Part of #{args.issue}\" with nothing under ## Still open: the merge leaves "
+              f"#{args.issue} open with nothing left on it; write \"Closes #{args.issue}\", or "
+              "list what stays open (#665 retro)")
     stale_heads = stale_headers(body, head, chain)
     for line in stale_heads:
         print(f"hand-off head not the PR's, {line}")
@@ -883,8 +931,8 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
-    return 1 if (missing or unfilled or closes or unlinked or running or local or stale
-                 or stale_heads or refused or claims_failed) else 0
+    return 1 if (missing or unfilled or closes or unlinked or empty_part_of or running or local
+                 or stale or stale_heads or refused or claims_failed) else 0
 
 
 if __name__ == "__main__":

@@ -867,6 +867,50 @@ class TicketLink(IssueStandIn, unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, NO_ISSUE + '\n', ''))
 
 
+# The lines of #667's body that left #665 open, so the lead closed it by
+# hand (#665 retro), with #61 as the stand-in's #665.
+BODY_667 = ("## Why\n\nThe replay operator's clip should run from 1 s before the gate opens. "
+            "Part of #61: the owner's-webcam run is the lead's.\n\n## Still open\n\n"
+            "- Nothing.\n\n<details><summary>Docstring claims</summary>\n\n"
+            "| where | claim | assert that reads it |\n|---|---|---|\n"
+            "| test_snapshot.py:192 `module` | two references | test_snapshot.py:286 |\n\n"
+            "</details>\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n")
+EMPTY_PART_OF = ('"Part of #61" with nothing under ## Still open: the merge leaves #61 open '
+                 'with nothing left on it; write "Closes #61", or list what stays open '
+                 '(#665 retro)')
+
+
+class PartOfOverNothing(IssueStandIn, unittest.TestCase):
+    """A body that links #61 only by "Part of #61" lists what stays open
+    under `## Still open`, or the merge leaves #61 open with nothing on it."""
+
+    def test_667s_body_is_refused_and_passes_with_closes(self):
+        done = self.check(evidence(KEYS) + BODY_667, link=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:], [EMPTY_PART_OF])
+        done = self.check(evidence(KEYS) + BODY_667.replace('Part of #61', 'Closes #61'),
+                          link=False)
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
+    def test_each_still_open_that_says_nothing_is_refused(self):
+        for lines in ('', '- Nothing.', 'Nothing.', '- None', '* nothing', 'None.\n\n- Nothing',
+                      '<!-- the webcam run -->\n- Nothing.'):
+            with self.subTest(lines=lines):
+                body = f'Part of #61.\n\n## Still open\n\n{lines}\n\n## Verification\n\nx\n'
+                self.assertTrue(TOOL.part_of(body, '61'))
+                self.assertTrue(TOOL.still_open_lists_nothing(body))
+
+    def test_a_listed_item_prose_or_no_section_passes(self):
+        """#644's Still open is one line of prose; a retro's body has none."""
+        for lines in ('## Still open\n\n- The owner\'s-webcam run.',
+                      '## Still open\n\nThe other #556 modules, each its own PR.',
+                      '## Still open\n\n- Nothing new: the box for the webcam run.',
+                      '## Why\n\nA retro.'):
+            with self.subTest(lines=lines):
+                self.assertFalse(TOOL.still_open_lists_nothing(f'Part of #61.\n\n{lines}\n'))
+
+
 # The line of #421's body draft that pr-merge refused at merge time, since
 # GitHub read it as closing #399 (#415 retro), and the line as it merged.
 LINE_421 = ('- `test_pr_evidence.py::CheckRefuses` "Closes #399." and "## Still open": '

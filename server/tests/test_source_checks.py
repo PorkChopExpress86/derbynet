@@ -104,6 +104,32 @@ def test_source_checks_refuses_a_timeout():
     assert result.stdout == ""
 
 
+def test_through_dev_sh_a_host_timeout_is_refused(tmp_path):
+    """The pre-push hook runs the script in the image, where a host
+    `timeout` is no parent and tools/dev.sh sets DEV_HOST_TIMEOUT: #665's
+    `timeout ... git push` ran it whole, and 102 tests of
+    tests/test_pytest_under_load.py failed (#665 retro)."""
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_one.py")
+    for name in ("python3", "uv"):
+        (stubs / name).write_text("#! /bin/sh\nexit 0\n")
+        (stubs / name).chmod(0o755)
+    result = subprocess.run(
+        [str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        env={
+            **os.environ,
+            "PATH": f"{stubs}:{os.environ['PATH']}",
+            "DEV_HOST_TIMEOUT": "1",
+        },
+    )
+    assert result.returncode == 2, result.stderr
+    assert "it runs under timeout" in result.stderr
+    assert result.stdout == ""
+
+
 @pytest.mark.parametrize(
     ("plan_status", "pytest_status", "status"),
     [(0, 0, 0), (1, 0, 1), (0, 3, 3), (1, 4, 4)],

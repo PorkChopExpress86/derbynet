@@ -54,6 +54,15 @@ set -e -o pipefail
 # Under `timeout`, tests/test_pytest_under_load.py's runs of that script see
 # the timeout above them, are refused, and fail: #282 lost a round to it.
 # These refuse it too; they took 16 min at a load average of 34 (#311).
+# In the image, as the pre-push hook runs them, the host's timeout is no
+# parent, and tools/dev.sh says it in DEV_HOST_TIMEOUT: #665's `timeout ...
+# git push` ran the whole script and failed 102 of those tests (#665 retro).
+if [ -n "${DEV_HOST_TIMEOUT:-}" ]; then
+  echo "source-checks.sh: it runs under timeout (DEV_HOST_TIMEOUT), which" \
+       "tests/test_pytest_under_load.py's tests would take for their own:" \
+       "run it, or the git push that runs it, with no timeout." >&2
+  exit 2
+fi
 pid=$PPID
 while [ "${pid:-0}" -gt 1 ]; do
   if [ "$(ps -o comm= -p "$pid" || true)" = timeout ]; then
