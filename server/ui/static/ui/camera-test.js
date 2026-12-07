@@ -23,7 +23,7 @@ var CAMERA_FIRST_FRAME_MS = 20000;
 // link's bitrate climbs, so a Remote Camera's window starts once a frame
 // comes at the size asked, or this long after the first frame, and then
 // the setting fails its size check.
-var CAMERA_SETTLE_MS = 15000;
+var CAMERA_SETTLE_MS = 40000;
 // How long the window's end waits for the Remote Camera's own figures.
 var CAMERA_STATS_MS = 3000;
 

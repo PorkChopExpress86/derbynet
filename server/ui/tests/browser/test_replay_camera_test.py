@@ -135,7 +135,7 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             "dropped under 2 percent": "m.link.frames_dropped = 19;",
             "no link": "m.link = null;",
             "missed its size": "m.settle_waited = true; m.settle_ms = null;",
-            "reached its size late": "m.settle_waited = true; m.settle_ms = 14900;",
+            "reached its size late": "m.settle_waited = true; m.settle_ms = 39900;",
             "short of CPU": "m.frame_rate = 1; m.camera = {limit: 'cpu'};",
             "short of bandwidth": "m.frame_rate = 1; m.camera = {limit: 'bandwidth'};",
             # 1920x1080 at 60 fps sends up to 12441600 bits a second (D158).
@@ -180,7 +180,7 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     assert found["missed its size"] == {
         "chosen": second,
         "first": ["size"],
-        "result": "The camera did not reach this size within 15 s.",
+        "result": "The camera did not reach this size within 40 s.",
     }
     assert found["smaller size"]["result"] == "The camera sent a different size."
     rate = "The camera sent under 90 percent of the frame rate."
@@ -1126,7 +1126,7 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
             assert re.search(limits[r["limited_by"]], r["result"]), r
         if r["settle_ms"].startswith("Not in"):
             assert r["outcome"] == "fail", r
-            assert "The camera did not reach this size within 15 s." in r["result"], r
+            assert "The camera did not reach this size within 40 s." in r["result"], r
     # The camera answered within CAMERA_STATS_MS at least once.
     assert any(r["limited_by"] != "–" for r in rows), rows
     first = rows[0]
@@ -1164,6 +1164,11 @@ def test_a_replay_between_remote_settings_plays(login, event):
     open_replay(page, "/replay/?debug")
     choose_remote(page, "640x480", "30")
     page.wait_for_function("g_recorder && g_recorder.frames_captured() > 30")
+    # one read: the first setting's longest wait for a first frame, its
+    # size and the camera's figures, then its measuring
+    first_ms = page.evaluate(
+        "CAMERA_FIRST_FRAME_MS + CAMERA_SETTLE_MS + CAMERA_TEST_MS + CAMERA_STATS_MS"
+    )
     find_button(page).click()
     page.wait_for_function(
         """() => {
@@ -1176,7 +1181,7 @@ def test_a_replay_between_remote_settings_plays(login, event):
           return true;
         }""",
         polling="raf",
-        timeout=60000,
+        timeout=first_ms + 10000,
     )
     expect(page.locator("#replay")).to_have_attribute("data-replay-state", "playing")
     expect(page.locator("#replay")).to_have_attribute(
