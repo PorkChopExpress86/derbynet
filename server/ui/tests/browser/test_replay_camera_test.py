@@ -134,6 +134,11 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             "reached its size late": "m.settle_waited = true; m.settle_ms = 14900;",
             "short of CPU": "m.frame_rate = 1; m.camera = {limit: 'cpu'};",
             "short of bandwidth": "m.frame_rate = 1; m.camera = {limit: 'bandwidth'};",
+            # 1920x1080 at 60 fps sends up to 12441600 bits a second (D158).
+            "still raising its bitrate": "m.frame_rate = 1;"
+            " m.camera = {limit: 'bandwidth', available_bitrate: 12441600};",
+            "link under the bitrate": "m.frame_rate = 1;"
+            " m.camera = {limit: 'bandwidth', available_bitrate: 12441599};",
             "held back by nothing": "m.frame_rate = 1; m.camera = {limit: 'none'};",
         },
     )
@@ -180,6 +185,17 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     )
     assert found["short of bandwidth"]["result"] == (
         f"{rate} The link was short of bandwidth."
+    )
+    figures = (
+        "the camera estimated the link could carry 12.4 Mbps, and this"
+        " setting sends up to 12.4 Mbps."
+    )
+    assert found["still raising its bitrate"]["result"] == (
+        f"{rate} The camera was still raising its bitrate when the wait ended:"
+        f" {figures}"
+    )
+    assert found["link under the bitrate"]["result"] == (
+        f"{rate} The link was short of bandwidth: {figures}"
     )
     assert found["held back by nothing"]["result"] == rate
     # A rate the browser cannot measure vouches for 30 fps at most.
@@ -957,10 +973,14 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
     assert len(rows) >= 2, rows
     limits = {
         "none": "",
-        "bandwidth": "The link was short of bandwidth.",
-        "CPU": "The camera's encoder was short of CPU.",
-        "other": "Something other than CPU or bandwidth held back the camera's"
-        " encoder.",
+        "bandwidth": r"The link was short of bandwidth\.|(The link was short of"
+        r" bandwidth|The camera was still raising its bitrate when the wait ended):"
+        r" the camera estimated the link could carry \d+\.\d Mbps, and this"
+        r" setting sends up to \d+\.\d Mbps\.",
+        "CPU": re.escape("The camera's encoder was short of CPU."),
+        "other": re.escape(
+            "Something other than CPU or bandwidth held back the camera's encoder."
+        ),
         "–": "",
     }
     for r in rows:
@@ -969,7 +989,7 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
         assert r["limited_by"] in limits, r
         assert re.fullmatch(r"\d+\.\d Mbps|–", r["camera_available"]), r
         if r["outcome"] == "fail":
-            assert limits[r["limited_by"]] in r["result"], r
+            assert re.search(limits[r["limited_by"]], r["result"]), r
         if r["settle_ms"].startswith("Not in"):
             assert r["outcome"] == "fail", r
             assert "The camera did not reach this size within 15 s." in r["result"], r

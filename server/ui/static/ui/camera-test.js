@@ -49,10 +49,25 @@ function missed_size(m) { return m.settle_waited && m.settle_ms === null; }
 // adds for it.
 var CAMERA_LIMITS = {
   none: {label: 'none', failure: ''},
-  bandwidth: {label: 'bandwidth', failure: 'The link was short of bandwidth.'},
+  bandwidth: {label: 'bandwidth', failure: bandwidth_failure},
   cpu: {label: 'CPU', failure: "The camera's encoder was short of CPU."},
   other: {label: 'other', failure: "Something other than CPU or bandwidth held back the camera's encoder."},
 };
+
+function mbps(bits) { return (bits / 1e6).toFixed(1) + ' Mbps'; }
+
+// A camera held back by bandwidth whose own estimate of the link covers
+// `setting`'s bitrate was still raising its bitrate when the wait ended;
+// the link was not short.
+function bandwidth_failure(m, setting) {
+  var available = m.camera.available_bitrate;
+  if (available === null || available === undefined) return 'The link was short of bandwidth.';
+  var cap = send_bitrate(setting);
+  var figures = 'the camera estimated the link could carry ' + mbps(available) +
+    ', and this setting sends up to ' + mbps(cap) + '.';
+  return (available >= cap ? 'The camera was still raising its bitrate when the wait ended: '
+    : 'The link was short of bandwidth: ') + figures;
+}
 
 // Whether a camera with these capabilities can give `setting`.
 function setting_fits(capabilities, setting) {
@@ -128,9 +143,9 @@ function result_text(row) {
   if (!m) return 'Skipped: the camera cannot give this setting.';
   if (!row.failures.length) return 'Passed every check.';
   var texts = row.failures.map(function (name) { return failure_text(name, m); });
-  if (m.camera && m.camera.limit && CAMERA_LIMITS[m.camera.limit].failure) {
-    texts.push(CAMERA_LIMITS[m.camera.limit].failure);
-  }
+  var limit = m.camera && m.camera.limit && CAMERA_LIMITS[m.camera.limit].failure;
+  if (typeof limit == 'function') limit = limit(m, row.setting);
+  if (limit) texts.push(limit);
   return texts.join(' ');
 }
 
@@ -163,14 +178,14 @@ var CAMERA_COLUMNS = [
        : 'After ' + (m.settle_ms / 1000).toFixed(1) + ' s';
    }},
   {field: 'bitrate', label: 'Bitrate', remote: true,
-   text: function (m) { return dash(m.link.bitrate, function (v) { return (v / 1e6).toFixed(1) + ' Mbps'; }); }},
+   text: function (m) { return dash(m.link.bitrate, mbps); }},
   {field: 'round_trip_ms', label: 'Round trip', remote: true,
    text: function (m) { return dash(m.link.round_trip_ms, function (v) { return Math.round(v) + ' ms'; }); }},
   {field: 'limited_by', label: 'Camera limited by', remote: true,
    text: function (m) { return dash(m.camera && m.camera.limit, function (v) { return CAMERA_LIMITS[v].label; }); }},
   {field: 'camera_available', label: 'Camera can send', remote: true,
    text: function (m) {
-     return dash(m.camera && m.camera.available_bitrate, function (v) { return (v / 1e6).toFixed(1) + ' Mbps'; });
+     return dash(m.camera && m.camera.available_bitrate, mbps);
    }},
   {field: 'loss', label: 'Lost', remote: true,
    text: function (m) { return m.link.packets_lost + ' of ' + m.link.packets_received + ' packets'; }},

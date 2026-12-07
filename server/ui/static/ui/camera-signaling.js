@@ -27,11 +27,9 @@ function ice_candidate_key(candidate) {
 }
 
 // Each viewer's video keeps its frame rate and gives up size under load,
-// at 0.1 bits per pixel per frame of the stream sent (D158): 2.8 Mbps at
-// 1280x720 at 30 fps. With the browser's defaults, Chrome may lower the
-// frame rate under load, and a replay at half speed shows half as many.
-var SEND_BITS_PER_PIXEL = 0.1;
-
+// at send_bitrate() of the stream sent (D158). With the browser's
+// defaults, Chrome may lower the frame rate under load, and a replay at
+// half speed shows half as many.
 function set_send_parameters(sender) {
   var settings = sender.track.getSettings();
   var params = sender.getParameters();
@@ -40,8 +38,7 @@ function set_send_parameters(sender) {
   if (!params.encodings || !params.encodings.length) return Promise.resolve();
   params.degradationPreference = 'maintain-framerate';
   params.encodings.forEach(function (encoding) {
-    encoding.maxBitrate = Math.round(SEND_BITS_PER_PIXEL * settings.width * settings.height *
-                                     settings.frameRate);
+    encoding.maxBitrate = send_bitrate(settings);
   });
   return sender.setParameters(params);
 }
