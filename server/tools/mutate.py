@@ -219,8 +219,15 @@ def _drop_bytecode(path: Path) -> None:
     mutant that keeps the file's length ran one any import of the original
     wrote in its second (test_a_mutant_runs_past_a_stale_pyc_of_its_file).
     _swap() calls it after each write, the restore's too, so the .pyc a
-    mutant's run writes goes with it."""
-    for pyc in (path.parent / "__pycache__").glob(f"{path.stem}.*.pyc"):
+    mutant's run writes goes with it. A script with no extension, loaded
+    through SourceFileLoader, has its .pyc named with no dot after the name,
+    `pr-evidencecpython-314.pyc`, which a glob for `pr-evidence.*.pyc` left:
+    a mutant ran the original's
+    (test_a_mutant_runs_past_a_stale_pyc_of_its_extensionless_script), and a
+    restore within the mutant's second ran the mutant's, so its kill read
+    REFUSED (#709)."""
+    name = f"{path.stem}." if path.suffix else path.name + sys.implementation.cache_tag
+    for pyc in (path.parent / "__pycache__").glob(f"{name}*.pyc"):
         pyc.unlink(missing_ok=True)
 
 
