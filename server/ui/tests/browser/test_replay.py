@@ -551,10 +551,10 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
 
 
 # Counts the streams the ring's video is given, in `window.ring_streams`,
-# and gives it an empty one the first time, so it stays at readyState 0 with
-# no frame, as WebKit left it now and then under load while the preview
-# played the camera (#653).
-STALL_THE_FIRST_RING_STREAM = """(() => {
+# and gives it an empty one the first `%d` times, so it stays at readyState
+# 0 with no frame, as WebKit left it now and then under load while the
+# preview played the camera (#653).
+STALL_RING_STREAMS = """(() => {
   const media = HTMLMediaElement.prototype;
   const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
   window.ring_streams = 0;
@@ -563,24 +563,26 @@ STALL_THE_FIRST_RING_STREAM = """(() => {
     get() { return srcObject.get.call(this); },
     set(stream) {
       if (stream && this.getAttribute('aria-hidden') === 'true') {
-        if (!window.ring_streams) stream = new MediaStream();
+        if (window.ring_streams < %d) stream = new MediaStream();
         window.ring_streams++;
       }
       srcObject.set.call(this, stream);
     },
   });
 })()"""
-# Leaves the ring's video with no frame until the ring gives it its stream
-# again after `STALL_MS`, as WebKit's ring video did now and then (#692). A
+# Leaves the ring's video with no frame through its first two streams, so
+# its first frame comes after the ring gives it the stream a second time,
+# `2 * STALL_MS` after it was made: WebKit's ring video went without a frame
+# now and then (#692), and a stream given again may go without one too. A
 # ring that reads its track with a MediaStreamTrackProcessor takes no frame
 # from its video, so the script takes that away, as in WebKit's page.
-STALLED_RING = (STALL_THE_FIRST_RING_STREAM, "delete window.MediaStreamTrackProcessor;")
+STALLED_RING = (STALL_RING_STREAMS % 2, "delete window.MediaStreamTrackProcessor;")
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize(
     ("init_scripts", "ring_streams"),
-    [((), None), (STALLED_RING, 2)],
+    [((), None), (STALLED_RING, 3)],
     ids=["ring", "stalled-ring"],
 )
 def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
@@ -591,11 +593,12 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
     the post-roll after it. The trigger waits until the ring's oldest frame
     is 4500 ms old, not a fixed 4500 ms after the page opens: a ring whose
     video got no frame keeps its first one `STALL_MS` (2000 ms,
-    circular-frame-buffer.js) later (#692, `stalled-ring`). The clip's
-    start, 3000 ms before the finish, then falls
-    `slack = 4500 - 3000 = 1500 ms` or more after the oldest frame. The
-    wait allows `15000 - (STALL_MS + 4500) = 8500 ms` for the camera and
-    the encoder's setup. The frames get the slack of
+    circular-frame-buffer.js) later for each stream it gave again (#692),
+    and `stalled-ring` gives it two such streams. The clip's start, 3000 ms
+    before the finish, then falls `slack = 4500 - 3000 = 1500 ms` or more
+    after the oldest frame. The wait allows
+    `15000 - (2 * STALL_MS + 4500) = 6500 ms` for the camera and the
+    encoder's setup. The frames get the slack of
     `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`."""
     fast_replays(
         event,
@@ -624,7 +627,7 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
     assert clip["end"] == clip["finish"] + 1000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
-    # one read: the stalled ring got the empty stream, then the camera's
+    # one read: the stalled ring got two empty streams, then the camera's
     assert page.evaluate("window.ring_streams ?? null") == ring_streams
 
 
@@ -1182,7 +1185,7 @@ def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
     `slack = 3000 - STALL_MS = 1000 ms` to spare."""
     fast_replays(event, replay_skipback_ms=1000, replay_post_roll_ms=500)
     page = login("RaceCoordinator")
-    page.add_init_script(STALL_THE_FIRST_RING_STREAM)
+    page.add_init_script(STALL_RING_STREAMS % 1)
     # As in WebKit's page: a ring that reads its track with a
     # MediaStreamTrackProcessor takes no frame from its video.
     page.add_init_script("delete window.MediaStreamTrackProcessor;")
