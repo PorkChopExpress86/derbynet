@@ -2974,9 +2974,12 @@ def report(plan, tree):
                 '<the node ids of the tests that cover them>')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
+        # mutate.py refuses a browser test's node id run without `-m
+        # browser`, which deselects it: #662's first round refused every mutant.
         for path in plan.changed_tests:
+            mark = '-m browser ' if run_kind(tree, path) == 'browser' else ''
             say(f'  {DEV} --git-write uv run python tools/mutate.py --listed{base} --file {path} -- '
-                '<the node ids of the tests that call its helpers>')
+                f'{mark}<the node ids of the tests that call its helpers>')
         say('')
 
     say('Run from server/ (start a run longer than a minute in the background):')

@@ -71,6 +71,14 @@ function post_action(fields) {
   }).then(function (response) { return response.json(); });
 }
 
+// A `message.send` with no reply this long no longer holds the next message,
+// which goes then. The slow request is not aborted, so its message still
+// reaches the server if it can. The server stores a message with one insert,
+// and a viewer still connecting solicits again every 5 s
+// (viewer-signaling.js), so a send held longer waits on signaling that has
+// moved on.
+var SEND_MS = 5000;
+
 function MessagePoller(recipient, on_message, topics) {
   topics = topics || [];
   var poller = this;
@@ -140,9 +148,21 @@ function MessagePoller(recipient, on_message, topics) {
       }
     };
   } else {
+    // Each message is sent once the server has stored the one before it, or
+    // that one has waited SEND_MS, so its recipient reads them in the order
+    // they were sent. PHP sends each at once (message-poller.js:115-120),
+    // and a loaded server stored an ICE candidate before the offer or answer
+    // sent just before it; the other side's addIceCandidate then failed, the
+    // candidate was lost, and a camera that opened late never connected
+    // (C61, test_replay.py::test_a_candidate_sent_after_its_offer_comes_after_it).
+    var sending = Promise.resolve();
     this.send_message = function (message_json) {
-      post_action({action: 'message.send', message: message_json})
-        .catch(function (e) { console.log('message.send failed', e); });
+      sending = sending.then(function () {
+        var sent = post_action({action: 'message.send', message: message_json})
+          .catch(function (e) { console.log('message.send failed', e); });
+        var waited = new Promise(function (resolve) { setTimeout(resolve, SEND_MS); });
+        return Promise.race([sent, waited]);
+      });
     };
 
     var in_flight = false;

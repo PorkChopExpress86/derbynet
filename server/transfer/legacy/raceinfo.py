@@ -114,58 +114,14 @@ def apply_raceinfo(ctx):
     rows = {name: model.for_event(ctx.event) for name, model in TARGETS.items()}
     replay_commands = []
     for key, raw in found.items():
-        if key in FOLDER_KEYS:
-            ctx.report.add(
-                Kind.DROPPED_KEY,
-                "raceinfo",
-                key,
-                f"{raw!r} is replaced by the event's own folder",
-            )
+        decoded = _decode_key(ctx.report, key, raw)
+        if decoded is None:
             continue
-        try:
-            entry = entry_for(key)
-        except KeyError:
-            ctx.report.add(
-                Kind.UNKNOWN_KEY, "raceinfo", key, f"value {raw!r} not imported"
-            )
-            continue
-        if isinstance(entry, Dropped):
-            if key not in CONVERTED:
-                ctx.report.add(Kind.DROPPED_KEY, "raceinfo", key, entry.reason)
-            continue
-        try:
-            value = decode(key, raw)
-        except LegacyValueError as error:
-            ctx.report.add(
-                Kind.BAD_VALUE,
-                "raceinfo",
-                error.key,
-                f"cannot read {error.raw!r}; the default stays",
-            )
-            continue
+        entry, value = decoded
         if entry.model == "kiosks.ReplayCommand":
             replay_commands = value
-            continue
-        row = rows[entry.model]
-        match = TIMER_TEST_RESULT.fullmatch(key)
-        if match:
-            kind, lane = match.groups()
-            if value is not None:
-                row.test_results.setdefault(lane, {})[
-                    "time" if kind == "lane" else "place"
-                ] = value
-            continue
-        fields = (
-            dict(zip(entry.fields, [value], strict=True))
-            if len(entry.fields) == 1
-            else value
-        )
-        try:
-            _assign(ctx, row, key, fields, entry)
-        except BadValue as error:
-            ctx.report.add(
-                Kind.BAD_VALUE, "raceinfo", key, f"{error}; the default stays"
-            )
+        else:
+            _set_key(ctx, rows[entry.model], key, entry, value)
 
     settings = rows["core.RaceSettings"]
     if (
@@ -185,6 +141,58 @@ def apply_raceinfo(ctx):
         ReplayCommand(event=ctx.event, command=command) for command in replay_commands
     )
     ctx.report.count("raceinfo", len(ctx.tables["raceinfo"]), len(found))
+
+
+def _decode_key(report, key, raw):
+    """`(entry, value)` to import, or None, with a report line unless CONVERTED."""
+    if key in FOLDER_KEYS:
+        report.add(
+            Kind.DROPPED_KEY,
+            "raceinfo",
+            key,
+            f"{raw!r} is replaced by the event's own folder",
+        )
+        return None
+    try:
+        entry = entry_for(key)
+    except KeyError:
+        report.add(Kind.UNKNOWN_KEY, "raceinfo", key, f"value {raw!r} not imported")
+        return None
+    if isinstance(entry, Dropped):
+        if key not in CONVERTED:
+            report.add(Kind.DROPPED_KEY, "raceinfo", key, entry.reason)
+        return None
+    try:
+        return entry, decode(key, raw)
+    except LegacyValueError as error:
+        report.add(
+            Kind.BAD_VALUE,
+            "raceinfo",
+            error.key,
+            f"cannot read {error.raw!r}; the default stays",
+        )
+        return None
+
+
+def _set_key(ctx, row, key, entry, value):
+    """Set one decoded key on its row: a timer test result or the entry's fields."""
+    match = TIMER_TEST_RESULT.fullmatch(key)
+    if match:
+        kind, lane = match.groups()
+        if value is not None:
+            row.test_results.setdefault(lane, {})[
+                "time" if kind == "lane" else "place"
+            ] = value
+        return
+    fields = (
+        dict(zip(entry.fields, [value], strict=True))
+        if len(entry.fields) == 1
+        else value
+    )
+    try:
+        _assign(ctx, row, key, fields, entry)
+    except BadValue as error:
+        ctx.report.add(Kind.BAD_VALUE, "raceinfo", key, f"{error}; the default stays")
 
 
 def _assign(ctx, row, key, fields, entry):

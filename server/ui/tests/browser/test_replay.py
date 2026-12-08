@@ -951,6 +951,21 @@ document.addEventListener('DOMContentLoaded', () => {
      subtree: true});
 });"""
 
+# Right-clicks the replay page's click shield from inside the kiosk frame
+# in the task where heat 1's fourth place lands, so the replay starts the
+# post-roll after the landing (#662): Playwright's own right-click, sent
+# once it saw the places, came seconds late under load, past the linger.
+RIGHT_CLICK_AS_HEAT_1_LANDS = """document.addEventListener('DOMContentLoaded', () => {
+  let clicked = false;
+  new MutationObserver(() => {
+    if (clicked || document.querySelectorAll('.k-shown[data-place]').length < 4) return;
+    clicked = true;
+    window.parent.document.getElementById('click-shield').dispatchEvent(
+      new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2}));
+  }).observe(document.body,
+    {attributes: true, attributeFilter: ['class'], subtree: true});
+});"""
+
 READ_NOW_RACING = """() => ({
   log: window.__log,
   polls: performance.getEntriesByType('resource')
@@ -960,7 +975,14 @@ READ_NOW_RACING = """() => ({
 SKIPBACK_MS = 4000
 POST_ROLL_MS = 500
 RING_FILL_MS = 5000
-REPLAY_LINGER_MS = 3000
+REPLAY_LINGER_MS = 4000
+# A choice of PHP's (coordinator.php:240-246), slow enough that the replay
+# outlasts the landing's linger when the ring kept only part of the clip
+# under load (#662).
+REPLAY_RATE = 25
+# The clip's showing: its recording at `REPLAY_RATE` percent of real time.
+SHOWING_MS = (SKIPBACK_MS + POST_ROLL_MS) * 100 // REPLAY_RATE
+PLAYING_WAIT_MS = 15_000
 # kiosk-now-racing.js `results()` starts the landing's linger after the
 # last place's wait.
 PLACE_WAIT_MS = 400
@@ -973,22 +995,32 @@ HELD_POLL_STEP_MS = 50
 
 def replay_inside_the_linger(login, event, kiosk) -> dict:
     """`kiosk` inside the replay page: heat 1's places land and start their
-    own linger, a right-click replay starts inside that linger, and the
-    linger ends while the replay plays, both asserted. Returns the frame's
-    log, read once the board shows heat 2.
+    own linger, a right-click replay, sent from the frame as the fourth
+    place lands (`RIGHT_CLICK_AS_HEAT_1_LANDS`), starts inside that linger,
+    and the linger ends while the replay plays, both asserted. Returns the
+    frame's log, read once the board shows heat 2.
 
     The bounds, each with its slack:
     - The ring fills for `RING_FILL_MS` before the heat, and the clip takes
       the last `SKIPBACK_MS` before the right-click: slack
       `RING_FILL_MS - SKIPBACK_MS`, plus the time heat 1 takes to land.
-    - The replay starts `POST_ROLL_MS` after the right-click, plus the
-      click's latency, and must start before `landed + REPLAY_LINGER_MS`:
-      slack `REPLAY_LINGER_MS - POST_ROLL_MS - latency`.
-    - The replay ends `POST_ROLL_MS + SKIPBACK_MS + POST_ROLL_MS` after the
-      right-click (the post-roll, then the clip at `fast_replays`' rate), and the
-      landing's linger ends at `landed + PLACE_WAIT_MS + REPLAY_LINGER_MS`,
-      which must come first: slack `2 * POST_ROLL_MS + SKIPBACK_MS -
-      PLACE_WAIT_MS - REPLAY_LINGER_MS`, plus the click's latency.
+    - The replay starts `POST_ROLL_MS` after the right-click, which comes
+      as the last place lands, and must start before `landed +
+      REPLAY_LINGER_MS`: slack `REPLAY_LINGER_MS - POST_ROLL_MS`, less the
+      page's timer lateness.
+    - The replay ends after the post-roll and the clip, `SKIPBACK_MS +
+      POST_ROLL_MS` of recording shown at `REPLAY_RATE` percent of real
+      time, and the landing's linger ends at `landed + PLACE_WAIT_MS +
+      REPLAY_LINGER_MS`, which must come first: slack the post-roll and
+      the clip's showing less `PLACE_WAIT_MS + REPLAY_LINGER_MS`, less the
+      part of the clip the ring did not keep, as it is shown.
+    - The replay is awaited `PLAYING_WAIT_MS` after heat 1's result, which
+      the next poll lands, its places `PLACE_WAIT_MS` apart, then the
+      post-roll: slack `PLAYING_WAIT_MS - POST_ROLL_MS`, less the poll,
+      its reply and the places' waits.
+    - `watching` is awaited `2 * SHOWING_MS` from `playing`, the showing
+      taking at most `SHOWING_MS`: slack `SHOWING_MS`, less the lag of
+      the frames drawn last.
     - Heat 2 is awaited `2 * REPLAY_LINGER_MS + 5000` ms from the replay
       page's `watching`: on the rows page it comes `PLACE_WAIT_MS +
       REPLAY_LINGER_MS` after the last place lands again, the places
@@ -1003,10 +1035,12 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
         replay_max_clip_ms=5000,
         now_racing_linger_ms=REPLAY_LINGER_MS,
     )
+    RaceSettings.objects.filter(event=event).update(replay_rate=REPLAY_RATE)
     lions = scheduled(race_setup(event, groups=(("Lions", 4),))["Lions"], race=False)
     page = login("RaceCoordinator")
     post(page, action="heat.select", roundid=str(lions.pk), heat="1", now_racing="1")
     page.context.add_init_script(RECORD_NOW_RACING)
+    page.context.add_init_script(RIGHT_CLICK_AS_HEAT_1_LANDS)
     open_replay(page)
     page.locator("#inner_url").fill(f"/kiosk.php?page=kiosks/{kiosk}.kiosk")
     proceed(page)
@@ -1016,13 +1050,11 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
     page.wait_for_timeout(RING_FILL_MS)
 
     run_heat(event)
-    expect(board.locator(".k-shown[data-place]")).to_have_count(4, timeout=10_000)
-    page.locator("#click-shield").click(button="right")
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "playing", timeout=5000
+        "data-replay-state", "playing", timeout=PLAYING_WAIT_MS
     )
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "watching", timeout=15_000
+        "data-replay-state", "watching", timeout=2 * SHOWING_MS
     )
     expect(title).to_have_text("Heat 2 of 4", timeout=2 * REPLAY_LINGER_MS + 5000)
 
@@ -1618,6 +1650,65 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
     )
     # one read: the viewer set its nag up before it solicited, so the count is final
     assert page.evaluate("window.__dropped_nags") == 1
+    close_tab(page, camera)
+
+
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_candidate_sent_after_its_offer_comes_after_it(login, event):
+    """#670: each side sends its ICE candidates after the offer or answer
+    that carries their media line, and the other side can add a candidate
+    only once it has that description: a candidate read before it fails
+    `addIceCandidate` and is gone. `hold` keeps each offer and answer from
+    the server for `hold_ms`, as a loaded server stored a candidate first.
+    The poller sends each message once the server has stored the one
+    before it, so the camera that opens late still streams. Each page holds
+    its 2 descriptions: the camera its offer with no track and the offer
+    with it, the viewer its answer to each. The frame size gets the 5 s the
+    test above gives it, plus the `hold_ms` its answer waits."""
+    hold_ms = 1000
+    hold = f"""(() => {{
+      const fetch = window.fetch;
+      window.__held = 0;
+      window.fetch = (url, init) => {{
+        const body = String((init && init.body) || '');
+        const sdp = /message%5Btype%5D=(offer|answer)(&|$)/.test(body);
+        if (!sdp) return fetch(url, init);
+        window.__held++;
+        return new Promise((resolve) => setTimeout(resolve, {hold_ms}))
+          .then(() => fetch(url, init));
+      }};
+    }})();"""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.add_init_script(KEEP_CONNECTIONS)
+    camera.add_init_script(HOLD_THE_CAMERA)
+    camera.add_init_script(hold)
+    camera.goto("/replay/camera/?debug")
+    page.add_init_script(NO_NAG)
+    page.add_init_script(hold)
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+
+    camera.wait_for_function(
+        "() => { const c = window.__connections[0];"
+        " return c && c.signalingState == 'stable' && c.currentRemoteDescription"
+        " && c.getSenders().length == 0; }"
+    )
+    camera.evaluate("window.__open_the_camera()")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+    expect(stream_info(page)).to_have_text(
+        re.compile(r"^[1-9]\d*x[1-9]\d*$"), timeout=5000 + hold_ms
+    )
+    camera.wait_for_function(
+        "() => window.__connections.length == 1"
+        " && window.__connections[0].connectionState == 'connected'"
+    )
+    # one read: the page is connected, so each side has sent its last description
+    assert camera.evaluate("window.__held") == 2
+    # one read: as above
+    assert page.evaluate("window.__held") == 2
     close_tab(page, camera)
 
 

@@ -196,9 +196,21 @@ does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
 `GH` stands in for gh: it is run with the body's path and the head (or an
 empty word), and its output and exit code are the check's.
 
-Exits 1 on a key the body gives no evidence for, on a line whose result is
-a run not ended, on a local file the prose cites, on a body that names only
-commits of PR N older than its last that is no merge, on a CI load item not
+Given <issue>, `--check` also refuses a body over 40 lines, the most
+plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
+first body ran to 42, and #556 module 10's draft to 42 after its own
+`--check` passed (#556 module 10 retro). The attribution line and the
+blank lines above it are not counted: the lead adds that footer after the
+implementer's check, and #670's body passed at 40 and was refused at 42
+(#670 retro). A retro's body, checked with no issue, has no limit.
+
+A body the tool cannot open is refused with the folders dev.sh mounts:
+#670's implementer gave one in the session scratchpad and got a traceback.
+
+Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
+40 lines, on a line whose result is a run not ended, on a local file the
+prose cites, on a body that names only commits of PR N older than its last
+that is no merge, on a CI load item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head, on a placeholder, on a closing
@@ -218,6 +230,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+MAX_LINES = 40
 ASKS = re.compile(
     r"\b(?:in|to) (?:the|each|every) PR\b|\bthe PR (?:lists|names|says|records|shows|explains)\b"
     r"|\bPR (?:description|body)\b|\battach|\blink the run\b|\bevidence is the PR's\b",
@@ -870,6 +883,10 @@ def main(argv: list[str]) -> int:
             print(f"- {key.rstrip('.!?')}: ")
         print(f"{len(asked)} open lines of #{args.issue} ask for evidence in the PR")
         return 0
+    if not os.path.isfile(args.check):
+        sys.exit(f"pr-evidence: no body at {args.check}: the tool runs in server/tools/dev.sh,"
+                 " which mounts the checkout and ~/.cache/derbynet-drafts/ only; draft the"
+                 " body there")
     with open(args.check, encoding="utf-8") as f:
         body = f.read()
     outside, still_open = body_items(body)
@@ -883,6 +900,12 @@ def main(argv: list[str]) -> int:
         )
     else:
         print("no issue given: no ticket's evidence lines were checked")
+    counted = len("\n".join(line for line in body.splitlines()
+                             if "Generated with [Claude Code]" not in line).rstrip().splitlines())
+    too_long = bool(args.issue) and counted > MAX_LINES
+    if too_long:
+        print(f"the body runs {counted} lines, over the {MAX_LINES} a ticket "
+              "PR's body may run (plan/implement-all-tickets.md, PR step 1): cut it")
     unfilled = placeholders(body)
     for found in unfilled:
         print(f"unfilled placeholder, {found}")
@@ -931,8 +954,8 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
-    return 1 if (missing or unfilled or closes or unlinked or empty_part_of or running or local
-                 or stale or stale_heads or refused or claims_failed) else 0
+    return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
+                 or running or local or stale or stale_heads or refused or claims_failed) else 0
 
 
 if __name__ == "__main__":
