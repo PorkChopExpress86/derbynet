@@ -15,8 +15,8 @@ from racing.services import lanes as lane_service
 from racing.services.finals import allowed_for_steps
 from racing.services.playlist import MAX_RUNS_PER_LANE, NEXT_ROUND, STOP, cuts_needed
 from racing.services.rounds import round_counts
-from roster.models import Group, GroupConstituent, GroupConstituentSubgroup
-from roster.services.groups import labels
+from roster.models import Group
+from roster.services.groups import aggregate_ids, labels
 from ui.responses import racer_name
 
 RUNS_CHOICES = tuple(range(1, MAX_RUNS_PER_LANE + 1))
@@ -88,18 +88,6 @@ def _status(counts, current_round_id) -> str:
     return ""
 
 
-def _aggregates(event) -> set[int]:
-    return set(
-        GroupConstituent.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    ) | set(
-        GroupConstituentSubgroup.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    )
-
-
 def _bucket_label(settings, round_number: int, aggregate: bool) -> str:
     """The "racers from" choice of `playlist.php`'s modal: each group for an
     aggregate's first round, each subgroup for a follow-on round when
@@ -139,7 +127,7 @@ def build(event) -> Playlist:
     scene_names = dict(scenes)
     groups = list(Group.objects.filter(event=event).order_by("sort_order", "name"))
     with_group = len(groups) > 1
-    aggregates = _aggregates(event)
+    aggregates = aggregate_ids(event)
     counts = {(c.round.group_id, c.round.number): c for c in round_counts(event)}
 
     def name(group: Group, number: int) -> str:

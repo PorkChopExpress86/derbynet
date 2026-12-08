@@ -29,11 +29,11 @@ from racing.services.standings import standings_snapshot
 from roster.models import (
     Group,
     GroupConstituent,
-    GroupConstituentSubgroup,
     Racer,
     Subgroup,
 )
 from roster.services.groups import (
+    aggregate_ids,
     create_aggregate_group,
     delete_group_rows,
     delete_rounds,
@@ -385,15 +385,7 @@ def round_counts(event) -> list[RoundCounts]:
         .select_related("group")
         .order_by("group__sort_order", Lower("group__name"), "number")
     )
-    aggregates = set(
-        GroupConstituent.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    ) | set(
-        GroupConstituentSubgroup.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    )
+    aggregates = aggregate_ids(event)
     with_group = Group.objects.filter(event=event).count() > 1
     rows = _rows_by_round(Round.objects.filter(event=event))
 
