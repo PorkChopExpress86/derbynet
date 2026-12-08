@@ -574,11 +574,14 @@ def entry_text(lock, entry):
 def finish(tmp_path, *runs):
     """Ends `runs` at the end of a test: `go` in every folder of `tmp_path`
     lets each stub and each stand-in hand-off end, those still waiting in
-    the line too once they start; a run still going after the wait is
+    the line too once they start, and `go-NAME` beside each `at-NAME` lets
+    each run waiting in a pause go on; a run still going after the wait is
     killed."""
     for folder in tmp_path.iterdir():
         if folder.is_dir():
             (folder / "go").write_text("")
+    for pause in list(tmp_path.glob("at-*")):
+        (tmp_path / f"go-{pause.name[3:]}").write_text("")
     for run in runs:
         try:
             run.wait(timeout=90)
@@ -1141,6 +1144,18 @@ def test_finish_lets_each_hand_off_end_on_its_go(tmp_path):
     assert (tmp_path / "second" / "started").exists()
 
 
+def test_finish_lets_a_run_waiting_in_a_pause_go_on(tmp_path):
+    """finish() lets a hand-off that waits in `pause_at` go on at once, not
+    at the pause's 30 s limit: #605's serial run spent 35.5 s in
+    test_a_waiting_run_names_a_hand_off_that_wrote_and_is_still_in_line,
+    whose hand-off nothing else lets go."""
+    env = logged_kill(tmp_path)
+    handoff, _ = hand_off_paused(tmp_path, "wrote", env)
+    finish(tmp_path, handoff)
+    assert handoff.returncode == 0
+    assert not (tmp_path / "limit-handoff").exists()
+
+
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
     run = hold(tmp_path, tmp_path / "load.lock", "exit 3")
     assert run.wait(timeout=30) == 3
@@ -1313,12 +1328,14 @@ LOGGED_KILL = """kill() {
 """
 
 # LOGGED_KILL, and a `pause_at NAME` that writes `at-NAME` into PAUSE_DIR
-# and waits there, for at most 30 s, until the test writes `go-NAME`.
+# and waits there, for at most 30 s, until the test writes `go-NAME`; at
+# that limit it writes `limit-NAME` and goes on.
 PAUSE_AT = (
     LOGGED_KILL
     + """pause_at() {
   : > "$PAUSE_DIR/at-$1"
-  for _ in $(seq 300); do [ -e "$PAUSE_DIR/go-$1" ] && break; sleep 0.1; done
+  for _ in $(seq 300); do [ -e "$PAUSE_DIR/go-$1" ] && return; sleep 0.1; done
+  : > "$PAUSE_DIR/limit-$1"
 }
 """
 )
