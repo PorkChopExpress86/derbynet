@@ -44,7 +44,7 @@ from ui.tests.browser.conftest import (
     shoot,
 )
 from ui.tests.browser.helpers import post_message
-from ui.tests.browser.tab_closing import after_the_stop, at_the_server
+from ui.tests.browser.tab_closing import at_the_server, at_the_stop
 from ui.tests.race import race_setup, run_heat, scheduled
 
 # Each frame records the messages posted to it, so a test can read what the
@@ -1695,11 +1695,13 @@ def is_a_post_to_action_php(environ):
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_closing_the_camera_tab_waits_for_a_post_sent_as_its_timers_stop(login, event):
     """The camera's WebRTC callbacks post `message.send` on no timer, an ICE
-    candidate or a renegotiation offer, so a POST can leave in the task
-    after `close_tab` stops the tab's timers, and another on its reply. Its
-    `request` event then reached Python inside `tab.close()`, with the POST
-    out, and the harness failed the test (#409). Here the camera posts in
-    that task, and again on each reply. When `close_tab` returns, the
+    candidate or a renegotiation offer, so a POST can leave as `close_tab`
+    stops the tab's timers, and another on its reply. Its `request` event
+    then reached Python inside `tab.close()`, with the POST out, and the
+    harness failed the test (#409). Here the camera posts in the task that
+    stops its timers, and again on each reply: posted in the task after,
+    under load in WebKit the post came after the settle's barrier had
+    stopped fetch, and never left (#661). When `close_tab` returns, the
     server has no POST in hand, and none arrives after."""
     page = login("RaceCoordinator")
     camera = page.context.new_page()
@@ -1707,7 +1709,7 @@ def test_closing_the_camera_tab_waits_for_a_post_sent_as_its_timers_stop(login, 
     expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
     sent = []
     camera.on("request", lambda r: sent.append(r.post_data or ""))
-    after_the_stop(camera, POST_ON_EACH_REPLY)
+    at_the_stop(camera, POST_ON_EACH_REPLY)
     with at_the_server(is_a_post_to_action_php) as server:
         close_tab(page, camera)
         assert server.after_close(page) == (0, 0)

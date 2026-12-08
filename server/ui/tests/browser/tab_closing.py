@@ -1,7 +1,7 @@
 """For the tests of closing a tab (#409): what reaches pytest-django's live
 server, which runs in the test's own process, counted through Django's
 request signals, and a send in the task after the harness stops a tab's
-timers."""
+timers or in the task that stops them."""
 
 import threading
 import time
@@ -83,3 +83,25 @@ def after_the_stop(tab, script: str):
     harness stops its timers."""
     tab.evaluate(f"() => {{ window.afterTheStop = {script}; }}")
     tab.evaluate(AFTER_THE_STOP)
+
+
+# Makes the first `clearTimeout` call, which the harness's STOP_TIMERS makes
+# first in each frame, run `window.atTheStop()` before it clears, in
+# STOP_TIMERS's own task. A send in the task after can come after the
+# settle's barrier stops the page's fetch, and then never leaves: under
+# load WebKit ran that evaluate first (#661).
+AT_THE_STOP = """() => {
+  const clear = window.clearTimeout;
+  window.clearTimeout = (id) => {
+    window.clearTimeout = clear;
+    window.atTheStop();
+    clear(id);
+  };
+}"""
+
+
+def at_the_stop(tab, script: str):
+    """Run `script`, a JavaScript function, in `tab` as the harness starts
+    to stop its timers, in the same task."""
+    tab.evaluate(f"() => {{ window.atTheStop = {script}; }}")
+    tab.evaluate(AT_THE_STOP)
