@@ -34,7 +34,7 @@ RUN userdel --remove ubuntu \
  && apt-get update \
  && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /venv /home/dev/.cache
+ && mkdir -p /home/dev/.cache
 # After the packages, so a new playwright version reuses their layer.
 ARG PLAYWRIGHT_VERSION
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
@@ -60,8 +60,7 @@ RUN python3.14 -m compileall -q /usr/lib/python3.14
 # The venv is a folder in the cache volume (#627).  uv makes a venv again
 # when its interpreter is gone, as one an image on another base made, by
 # removing its folder, and a volume's root is a mount point it cannot
-# remove.  The venv volume stays the venv of the images before #627, whose
-# uv refuses a /venv that holds anything but their own venv.
+# remove.
 # DERBYNET_DEV_TOOLS says python3 is 3.14 and uv is here, so plan/bin's
 # Python tools and tools/pytest-postgres.sh run here, not through dev.sh.
 ENV DERBYNET_DEV_TOOLS=1 HOME=/home/dev XDG_CACHE_HOME=/home/dev/.cache \

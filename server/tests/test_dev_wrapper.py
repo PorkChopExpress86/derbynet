@@ -206,7 +206,7 @@ def test_the_command_runs_as_the_host_ids_in_the_folder_with_prefixed_names(tmp_
     # /dev/shm than docker's 64 MB.
     assert "--init" in run and "--shm-size=2g" in run
     assert sorted(options(run, "-v")) == sorted(
-        [f"{clone}:{clone}", "r1-dev-venv:/venv", "r1-dev-cache:/home/dev/.cache"]
+        [f"{clone}:{clone}", "r1-dev-cache:/home/dev/.cache"]
     )
     # Every volume is named with the prefix, or the run passes --rm (D115).
     for call in calls:
@@ -276,7 +276,6 @@ def test_a_worktree_mounts_the_main_git_at_its_path(tmp_path, write):
         [
             f"{worktree}:{worktree}",
             f"{clone}/.git:{clone}/.git{mode}",
-            "r1-dev-venv:/venv",
             "r1-dev-cache:/home/dev/.cache",
         ]
     )
@@ -1123,7 +1122,7 @@ def test_detach_starts_a_named_container_that_outlives_the_wrapper(tmp_path):
     assert options(run, "-p") == ["127.0.0.1::8000"]
     assert run[-2:] == ["serve", "now"]
     assert sorted(options(run, "-v")) == sorted(
-        [f"{clone}:{clone}", "r1-dev-venv:/venv", "r1-dev-cache:/home/dev/.cache"]
+        [f"{clone}:{clone}", "r1-dev-cache:/home/dev/.cache"]
     )
     assert f"DEV_UID={os.getuid()}" in options(run, "-e")
     assert not any(
@@ -1199,10 +1198,7 @@ def test_label_marks_every_object_the_run_makes(tmp_path):
     (create,) = [c for c in calls if c[:2] == ["network", "create"]]
     assert options(create, "--label") == ["k=v1"]
     volumes = [c for c in calls if c[:2] == ["volume", "create"]]
-    assert volumes == [
-        ["volume", "create", "--label", "k=v1", name]
-        for name in ("r1-dev-venv", "r1-dev-cache")
-    ]
+    assert volumes == [["volume", "create", "--label", "k=v1", "r1-dev-cache"]]
 
     detached_result, calls = dev(
         tmp_path,
@@ -1290,7 +1286,7 @@ def test_a_volume_it_cannot_create_stops_before_the_run(tmp_path):
     )
 
     assert result.returncode == 2
-    assert "cannot create the volume r1-dev-venv" in result.stderr
+    assert "cannot create the volume r1-dev-cache" in result.stderr
     assert not any(c[:2] == ["run", "--rm"] for c in calls if isinstance(c, list))
 
 

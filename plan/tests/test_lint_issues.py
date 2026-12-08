@@ -64,7 +64,29 @@ issues = {issues!r}
 log = os.environ.get('GH_WRITES', '')
 made = [w['argv'] for w in map(json.loads, open(log)) if w['argv'][1] == 'create'] \\
     if os.path.exists(log) else []
-if sys.argv[1:3] in (['issue', 'create'], ['issue', 'edit']):
+# The list GH_FULL names (`KIND:JSON_FIELDS`) returns its --limit less
+# GH_FULL_SHORT_BY items, as gh does once the repo holds more (#613).
+if sys.argv[2:3] == ['list'] and os.environ.get('GH_FULL') == \\
+        sys.argv[1] + ':' + sys.argv[sys.argv.index('--json') + 1]:
+    limit = int(sys.argv[sys.argv.index('--limit') + 1])
+    print(json.dumps([{{'number': 1000 + k, 'state': 'CLOSED', 'title': 'Old', 'body': '',
+                        'labels': [], 'baseRefName': 'old', 'headRefOid': '0' * 40,
+                        'closingIssuesReferences': []}}
+                      for k in range(limit - int(os.environ.get('GH_FULL_SHORT_BY', 0)))]))
+elif sys.argv[1] == 'api':
+    # GitHub's answer for one number, which no list cuts: PR #5 is older
+    # than the newest PRs `pr list` gives below.
+    n = int(sys.argv[2].rsplit('/', 1)[1])
+    if os.environ.get('GH_API_FAILS'):
+        sys.exit('gh: Bad Gateway (HTTP 502)')
+    if n in (5, 612):
+        print(json.dumps({{'number': n, 'pull_request': {{}}}}))
+    elif n in [i['number'] for i in issues] or 700 <= n < 700 + len(made):
+        print(json.dumps({{'number': n}}))
+    else:
+        print('{{"message":"Not Found","status":"404"}}', end='')
+        sys.exit('gh: Not Found (HTTP 404)')
+elif sys.argv[1:3] in (['issue', 'create'], ['issue', 'edit']):
     with open(log, 'a') as f:
         f.write(json.dumps({{'argv': sys.argv[1:], 'body': sys.stdin.read()}}) + '\\n')
     if os.environ.get('GH_WRITE_FAILS'):
@@ -286,6 +308,48 @@ class Write(Lint):
         self.assertIn('--write edits issues; #612 is a pull request', done.stderr)
         self.assertEqual(self.writes(), [])
 
+    def write_draft(self, *numbers):
+        argv = []
+        for n in numbers:
+            draft = self.tmp / f'{n}.md'
+            draft.write_text(TICKET)
+            argv += ['--file', f'{n}={draft}']
+        return subprocess.run([sys.executable, '-I', str(LINT), *argv, '--write'],
+                              capture_output=True, text=True, env=self.env)
+
+    def test_an_old_pr_the_pr_list_leaves_out_is_refused(self):
+        """#613: the fake's `pr list` gives #612 alone, as gh gives only the
+        newest once the repo holds more PRs than the limit; GitHub, asked
+        about #5, says it is a pull request."""
+        done = self.write_draft(5)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write edits issues; #5 is a pull request', done.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_number_that_is_no_issue_is_refused_with_the_rest_unwritten(self):
+        done = self.write_draft(7, 5, 650)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--write edits issues; #5 is a pull request, #650 is no issue',
+                      done.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_failed_question_to_github_writes_nothing(self):
+        self.env['GH_API_FAILS'] = '1'
+        done = self.write_draft(7)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('gh api repos/PorkChopExpress86/derbynet/issues/7 failed, so nothing '
+                      'was written:\ngh: Bad Gateway (HTTP 502)', done.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_lint_without_write_asks_github_nothing(self):
+        self.env['GH_API_FAILS'] = '1'
+        draft = self.tmp / '5.md'
+        draft.write_text(TICKET)
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'5={draft}'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('0 findings', done.stdout)
+
     def test_labels_with_only_an_edit_are_refused(self):
         draft = self.tmp / 'seven.md'
         draft.write_text(TICKET)
@@ -301,6 +365,37 @@ class Write(Lint):
         done = self.lint(TICKET, '--title', 'T')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('--title names the new issue --write makes from --file 0=', done.stderr)
+
+
+class ListLimit(Lint):
+    """gh lists the newest first and drops the oldest past --limit with no
+    warning, so a list that reaches its limit may be cut (#613)."""
+
+    LISTS = [('issue:number,state,body,labels', 500),
+             ('issue:number,state,title', 1000),
+             ('pr:number,state,title', 1000),
+             ('pr:number,state,baseRefName,headRefOid,closingIssuesReferences,body', 1000)]
+
+    def test_a_list_that_returns_its_limit_fails_naming_it(self):
+        for full, limit in self.LISTS:
+            with self.subTest(full=full):
+                self.env['GH_FULL'] = full
+                done = self.lint(TICKET)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                kind = full.split(':')[0]
+                self.assertIn(f'gh {kind} list returned {limit} items, its --limit {limit}, '
+                              'so it may leave out the oldest; the lint did not run',
+                              done.stderr)
+                self.assertNotIn('findings', done.stdout)
+
+    def test_a_list_one_short_of_its_limit_is_read_whole(self):
+        self.env['GH_FULL_SHORT_BY'] = '1'
+        for full, limit in self.LISTS:
+            with self.subTest(full=full):
+                self.env['GH_FULL'] = full
+                done = self.lint(TICKET)
+                self.assertNotIn('--limit', done.stderr)
+                self.assertIn(' findings, ', done.stdout)
 
 
 # git's empty tree: a base that holds no file.
