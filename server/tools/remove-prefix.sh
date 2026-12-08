@@ -18,12 +18,16 @@
 # leaves to that caller (the verify skill's bin/cleanup removes its own by
 # label).
 #
-# It refuses an empty PREFIX, and derbynet, the default every unprefixed run
-# shares.  While a container of PREFIX runs it removes nothing and exits 1,
-# naming it: clean up after the prefix's last dev.sh call, which may be
-# `plan/bin/pr-evidence --check`'s.  It exits 1 when a removal fails, after
-# trying the rest, and 2 on a call it cannot run.
+# It refuses an empty PREFIX, one that makes PREFIX-dev no image name docker
+# takes, and derbynet, the default every unprefixed run shares.  While a
+# container of PREFIX runs it removes nothing and exits 1, naming it: clean
+# up after the prefix's last dev.sh call, which may be
+# `plan/bin/pr-evidence --check`'s.  A SIGKILLed `dev.sh --pg` leaves
+# PREFIX-dev-pg-PID running, which this refuses on until it is removed by
+# hand with `docker rm -f`.  It exits 1 when a removal fails, after trying
+# the rest, and 2 on a call it cannot run.
 
+# No -e: a failed removal is named, and the removals after it still run.
 set -u -o pipefail
 
 die() {
@@ -34,8 +38,10 @@ die() {
 [ $# -le 1 ] || die "takes one PREFIX, not $#: $*"
 PREFIX="${1-${DERBYNET_TEST_PREFIX:-}}"
 [ -n "$PREFIX" ] || die "give a PREFIX, or set DERBYNET_TEST_PREFIX"
-[[ "$PREFIX" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] ||
-  die "'$PREFIX' is no prefix dev.sh can name an image with: [a-z0-9][a-z0-9_.-]*"
+# Docker's grammar for one component of an image name.
+COMPONENT='^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$'
+[[ "$PREFIX-dev" =~ $COMPONENT ]] ||
+  die "'$PREFIX' is no prefix dev.sh can tag an image with: $PREFIX-dev is no docker image name"
 [ "$PREFIX" != derbynet ] ||
   die "derbynet is the default every unprefixed run shares; give a prefix of your own"
 

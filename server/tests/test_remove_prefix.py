@@ -15,8 +15,8 @@ SCRIPT = ROOT / "server" / "tools" / "remove-prefix.sh"
 
 # Lists the lines of the file its subcommand names (ps: running, ps -a: all,
 # network ls: networks, volume ls: volumes, images: images), records every
-# other call on a line of its own, and fails one that names STUB_FAIL, or a list when
-# STUB_LIST_FAILS is set.
+# other call on a line of its own, and fails one that names STUB_FAIL, or the
+# list STUB_LIST_FAILS names.
 DOCKER = """#! /bin/bash
 here="$(dirname "$0")"
 case "$1 $2" in
@@ -27,7 +27,7 @@ case "$1 $2" in
   "images --format") list=images ;;
 esac
 if [ -n "${list:-}" ]; then
-  [ -z "${STUB_LIST_FAILS:-}" ] || exit 1
+  [ "$list" != "${STUB_LIST_FAILS:-}" ] || exit 1
   cat "$here/$list" 2>/dev/null
   exit 0
 fi
@@ -197,9 +197,12 @@ def test_an_argument_names_the_prefix_over_the_environment(tmp_path):
         ((), "", "give a PREFIX"),
         (("",), "t1", "give a PREFIX"),
         ((), "derbynet", "derbynet is the default"),
-        (("t1*",), None, "no prefix dev.sh can name"),
-        (("T1",), None, "no prefix dev.sh can name"),
-        (("-t1",), None, "no prefix dev.sh can name"),
+        (("t1*",), None, "no prefix dev.sh can tag"),
+        (("T1",), None, "no prefix dev.sh can tag"),
+        (("-t1",), None, "no prefix dev.sh can tag"),
+        (("t1.",), None, "no prefix dev.sh can tag"),
+        (("t1..x",), None, "no prefix dev.sh can tag"),
+        (("t1._b",), None, "no prefix dev.sh can tag"),
         (("t1", "t2"), None, "takes one PREFIX"),
     ],
 )
@@ -240,9 +243,42 @@ def test_a_failed_removal_is_named_and_the_rest_still_go(tmp_path):
     assert "removed volume" not in result.stdout
 
 
-def test_a_list_docker_cannot_give_stops_it_with_2(tmp_path):
+@pytest.mark.parametrize(
+    ("which", "command"),
+    [
+        ("running", "docker ps --format {{.Names}}"),
+        ("all", "docker ps -a --format {{.Names}}"),
+        ("networks", "docker network ls --format {{.Name}}"),
+        ("volumes", "docker volume ls -q"),
+        ("images", "docker images"),
+    ],
+)
+def test_each_list_docker_cannot_give_stops_it_with_2(tmp_path, which, command):
     stub(tmp_path, T1)
-    result = run(tmp_path, STUB_LIST_FAILS="1")
+    result = run(tmp_path, STUB_LIST_FAILS=which)
     assert result.returncode == 2
-    assert "cannot list: docker ps" in result.stderr
+    assert result.stderr == f"remove-prefix.sh: cannot list: {command}\n"
     assert calls(tmp_path) == []
+
+
+def test_a_dot_in_the_prefix_matches_only_a_dot(tmp_path):
+    """`.` is a regex metacharacter: t.1 must leave tx1's objects."""
+    stub(
+        tmp_path,
+        {
+            "all": ["t.1-dev-5", "tx1-dev-5", "tx1-dev-pg-5"],
+            "networks": ["t.1-dev-5", "tx1-dev-5"],
+            "volumes": ["tx1-dev-cache", "t.1-dev-cache"],
+            "images": ["tx1-dev:abc", "t.1-dev:abc"],
+        },
+    )
+    (tmp_path / "run" / "tx1-dev-gh.Ab12Cd").mkdir()
+    result = run(tmp_path, prefix="t.1")
+    assert result.returncode == 0, result.stderr
+    assert calls(tmp_path) == [
+        "rm -f -v t.1-dev-5",
+        "network rm t.1-dev-5",
+        "volume rm t.1-dev-cache",
+        "rmi t.1-dev:abc",
+    ]
+    assert (tmp_path / "run" / "tx1-dev-gh.Ab12Cd").exists()
