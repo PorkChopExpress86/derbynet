@@ -298,6 +298,12 @@ else
 fi
 echo "Log: $OUT/pytest.log"
 echo "Load lock: $LOCK"
+# The host's load averages (1, 5 and 15 min) as the run starts and as its
+# pytest ends, which a ticket's evidence asks beside the summary line: #663
+# ran its WebKit load run a second time with a sampler of its own for them
+# (#663 retro).
+load_averages() { cut -d ' ' -f 1-3 /proc/loadavg 2>/dev/null || echo "unread"; }
+echo "Load average at the start: $(load_averages)"
 # Each tracked file that differs from HEAD and each untracked file git does
 # not ignore, with its content's hash, and HEAD itself, so an edit, a new
 # file or a commit during the run shows at its end: #553's before run read a
@@ -336,6 +342,7 @@ done
 status=0
 wait "$RUN_PID" || status=$?
 ENDED=$(date +%s)
+LOAD_AT_END=$(load_averages)
 RUN_PID=
 stop_loops
 
@@ -344,6 +351,7 @@ stop_loops
 # error such as a wrong path as well as the counts.
 sed -n '/short test summary info/,$p' "$OUT/pytest.log"
 grep -q 'short test summary info' "$OUT/pytest.log" || tail -n 5 "$OUT/pytest.log"
+echo "Load average as pytest ended: $LOAD_AT_END"
 # Chromium's net::ERR_NETWORK_CHANGED marks the machine's network changing,
 # as another project's container joins or leaves a Docker bridge. The rule
 # for it (D122) needs the kernel log's veth lines over the run, which #348

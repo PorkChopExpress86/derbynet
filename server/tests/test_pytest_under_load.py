@@ -68,6 +68,35 @@ def test_a_pipe_is_refused():
     assert result.stdout == ""
 
 
+def test_a_run_prints_the_load_averages_at_its_start_and_end(tmp_path):
+    """The log gives the host's 1, 5 and 15 min load averages as the run
+    starts and as its pytest ends, beside the summary line (#663 retro)."""
+    (tmp_path / "test_ok.py").write_text("def test_ok():\n    pass\n")
+    out = tmp_path / "out"
+    with out.open("w") as stdout:
+        result = subprocess.run(
+            [str(SCRIPT), "--loops", "1", "-p", "no:cacheprovider", str(tmp_path)],
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=120,
+            env={
+                **os.environ,
+                "DERBYNET_LOAD_RUN_DIR": str(tmp_path / "run"),
+                "DERBYNET_LOAD_LOCK": str(tmp_path / "load.lock"),
+            },
+        )
+    text = out.read_text()
+    assert result.returncode == 0, result.stderr + text
+    three = r"(\d+\.\d\d) (\d+\.\d\d) (\d+\.\d\d)"
+    start = re.search(rf"^Load average at the start: {three}$", text, re.M)
+    end = re.search(rf"^Load average as pytest ended: {three}$", text, re.M)
+    assert start and end, text
+    lines = text.splitlines()
+    assert lines.index(end.group(0)) == len(lines) - 2, text
+    assert lines.index(start.group(0)) < lines.index(end.group(0))
+
+
 def test_through_dev_sh_the_host_s_file_output_is_no_pipe():
     """In the image stdout is docker's pipe; dev.sh says the host's was a
     file, as run_in_background gives it (#551's hand-off was refused)."""
