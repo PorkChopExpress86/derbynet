@@ -196,8 +196,15 @@ does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
 `GH` stands in for gh: it is run with the body's path and the head (or an
 empty word), and its output and exit code are the check's.
 
-Exits 1 on a key the body gives no evidence for, on a line whose result is
-a run not ended, on a local file the prose cites, on a body that names only
+Given <issue>, `--check` also refuses a body over 40 lines, the most
+plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
+first body ran to 42, and #556 module 10's draft to 42 after its own
+`--check` passed (#556 module 10 retro). A retro's body, checked with no
+issue, has no limit.
+
+Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
+40 lines, on a line whose result is a run not ended, on a local file the
+prose cites, on a body that names only
 commits of PR N older than its last that is no merge, on a CI load item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
@@ -218,6 +225,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+MAX_LINES = 40
 ASKS = re.compile(
     r"\b(?:in|to) (?:the|each|every) PR\b|\bthe PR (?:lists|names|says|records|shows|explains)\b"
     r"|\bPR (?:description|body)\b|\battach|\blink the run\b|\bevidence is the PR's\b",
@@ -883,6 +891,10 @@ def main(argv: list[str]) -> int:
         )
     else:
         print("no issue given: no ticket's evidence lines were checked")
+    too_long = bool(args.issue) and len(body.splitlines()) > MAX_LINES
+    if too_long:
+        print(f"the body runs {len(body.splitlines())} lines, over the {MAX_LINES} a ticket "
+              "PR's body may run (plan/implement-all-tickets.md, PR step 1): cut it")
     unfilled = placeholders(body)
     for found in unfilled:
         print(f"unfilled placeholder, {found}")
@@ -931,7 +943,7 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
-    return 1 if (missing or unfilled or closes or unlinked or empty_part_of or running or local
+    return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of or running or local
                  or stale or stale_heads or refused or claims_failed) else 0
 
 
