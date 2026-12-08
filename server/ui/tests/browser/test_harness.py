@@ -2456,6 +2456,21 @@ def test_a_renderer_kill_the_teardown_reads_nothing_after_fails_the_test(
     assert guards_running() == []
 
 
+def test_the_teardown_reads_nothing_from_a_page_whose_test_timed_out(
+    browser, live_server, page_errors, event
+):
+    """A page whose test timed out may never answer, so the teardown reads
+    nothing from it: a page wider than its viewport, which the read fails,
+    ends its teardown clean once marked `timed_out`."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.goto("/login/")
+    page.evaluate("() => { document.body.style.width = '3000px'; }")
+    page.timed_out = True
+    with pytest.raises(StopIteration):
+        next(opened)
+
+
 def test_the_renderer_guard_stops_when_the_close_raises(
     browser, live_server, page_errors, event
 ):
