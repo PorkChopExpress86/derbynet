@@ -1405,7 +1405,7 @@ def cover_dev_image(plan, tree, path):
     own, whose image and volumes it then removes."""
     plan.command('P=derbynet-dev-check-$$ && DERBYNET_TEST_PREFIX="$P" tools/dev.sh true; '
                  's=$?; docker rmi $(docker images -q "$P-dev") >/dev/null; '
-                 'docker volume rm "$P-dev-venv" "$P-dev-cache" >/dev/null; (exit $s)')
+                 'docker volume rm "$P-dev-cache" >/dev/null; (exit $s)')
     plan.add(path, 'dev-image', 'the dev image (D146): the wrapper\'s tests, and one '
              'build and run of it', ['tests/test_dev_wrapper.py', 'tests/test_docker_entrypoint.py',
                                            'tests/test_dev_image_runtime.py'])
