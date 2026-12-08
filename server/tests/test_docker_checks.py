@@ -792,7 +792,7 @@ def test_cleanup_spares_what_a_dev_sh_run_under_the_prefix_made(tmp_path):
         tmp_path,
         "nosuch",
         DERBYNET_TEST_PREFIX="t561a",
-        DOCKER_LEFT_NAMES="t561a-dev-1234\nt561a-dev-venv\nt561a-tls1\n",
+        DOCKER_LEFT_NAMES="t561a-dev-1234\nt561a-dev-cache\nt561a-tls1\n",
     )
     assert done.stderr == "FAILED: no check named nosuch\n"
     removals = [c for c in docker_calls(tmp_path) if c.split()[:2] != ["run", "--rm"]]
