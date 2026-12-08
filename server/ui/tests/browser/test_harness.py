@@ -875,14 +875,21 @@ def test_the_settle_on_a_fake_clock_spends_little_renderer_time(page, event):
     clock's own ids. The bound is on the CPU time the renderer's main thread
     spends over the settle, not on the wall clock: on a loaded host the
     settle's round trips to the browser and the server took longer than
-    #347's blocked renderer with no renderer time spent (#659). The slack is
-    FAKE_CLOCK_SETTLE_CPU_S less that CPU time (`slack`), which the PR body
-    measures beside #347's clear and a should-pass mutation that clears a
-    tenth of its ids."""
+    #347's blocked renderer while the renderer spent little CPU (#659). The
+    slack is FAKE_CLOCK_SETTLE_CPU_S less that CPU time (`slack`), which the
+    PR body measures beside #347's clear and a should-pass mutation that
+    clears a tenth of its ids. The page polls once a second, not at
+    `start_a_fast_poll`'s pace: each poll's fetch costs the renderer CPU,
+    and on a host loaded far past D101 a fast poll that ran on through a
+    long settle spent more than the bound (#659)."""
     page.clock.install()
     page.route("**/held-request", answer_the_poll)
     page.goto("/login/")
-    start_a_fast_poll(page)
+    with page.expect_request("**/held-request"):
+        page.evaluate(
+            "() => { fetch('/held-request');"
+            " setInterval(() => fetch('/held-request'), 1000); }"
+        )
     session = page.context.new_cdp_session(page)
     session.send("Performance.enable")
     started = renderer_cpu_time(session)
