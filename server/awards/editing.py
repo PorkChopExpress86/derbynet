@@ -274,51 +274,14 @@ def import_award(event, posted: dict) -> None:
     with transaction.atomic():
         lock_race_state(event.id)
         award_type = _type_named(posted["awardtype"])
-        group = subgroup = None
-        group_name = _text(posted, "classname")[:NAME_WIDTH]
-        if group_name:
-            group = _named(Group.objects.filter(event=event), group_name).first()
-            if group is None:
-                raise AwardFailure("unknownclass", "Unrecognized class")
-        subgroup_name = _text(posted, "subgroup")[:NAME_WIDTH]
-        if subgroup_name:
-            subgroup = (
-                _named(Subgroup.objects.filter(event=event), subgroup_name)
-                .order_by("pk")
-                .first()
-            )
-            if subgroup is None:
-                raise AwardFailure("unknownrank", "Unrecognized rank")
-            if group is None:
-                group = subgroup.group
-            elif group.pk != subgroup.group_id:
-                label = labels(RaceSettings.objects.get(event=event)).group
-                raise AwardFailure(
-                    "wrongclass", f"Subgroup not in this {label.lower()}"
-                )
+        group, subgroup = _imported_scope(event, posted)
         if "sort" in posted:
             sort = _php_int(posted["sort"])
         elif Award.objects.filter(event=event).exists():
             sort = _highest_sort(event) or 0
         else:
             sort = 0
-        racer = None
-        if "racerid" in posted:
-            racer = Racer.objects.filter(
-                event=event, pk=_php_int(posted["racerid"])
-            ).first()
-        elif "carnumber" in posted:
-            car = _car_number(posted["carnumber"])
-            found = (
-                list(Racer.objects.filter(event=event, car_number=car)[:2])
-                if car is not None
-                else []
-            )
-            if not found:
-                raise AwardFailure("unknowncarnumber", "Unknown car number")
-            if len(found) > 1:
-                raise AwardFailure("ambiguouscarnumber", "Ambiguous car number")
-            racer = found[0]
+        racer = _imported_winner(event, posted)
         Award.objects.create(
             event=event,
             name=name,
@@ -328,6 +291,54 @@ def import_award(event, posted: dict) -> None:
             racer=racer,
             sort=sort,
         )
+
+
+def _imported_scope(event, posted: dict) -> tuple[Group | None, Subgroup | None]:
+    """The imported award's group and subgroup, by name; a subgroup alone
+    gives its group."""
+    group = subgroup = None
+    group_name = _text(posted, "classname")[:NAME_WIDTH]
+    if group_name:
+        group = _named(Group.objects.filter(event=event), group_name).first()
+        if group is None:
+            raise AwardFailure("unknownclass", "Unrecognized class")
+    subgroup_name = _text(posted, "subgroup")[:NAME_WIDTH]
+    if subgroup_name:
+        subgroup = (
+            _named(Subgroup.objects.filter(event=event), subgroup_name)
+            .order_by("pk")
+            .first()
+        )
+        if subgroup is None:
+            raise AwardFailure("unknownrank", "Unrecognized rank")
+        if group is None:
+            group = subgroup.group
+        elif group.pk != subgroup.group_id:
+            label = labels(RaceSettings.objects.get(event=event)).group
+            raise AwardFailure("wrongclass", f"Subgroup not in this {label.lower()}")
+    return group, subgroup
+
+
+def _imported_winner(event, posted: dict) -> Racer | None:
+    """The imported award's winner, by racer id or car number."""
+    racer = None
+    if "racerid" in posted:
+        racer = Racer.objects.filter(
+            event=event, pk=_php_int(posted["racerid"])
+        ).first()
+    elif "carnumber" in posted:
+        car = _car_number(posted["carnumber"])
+        found = (
+            list(Racer.objects.filter(event=event, car_number=car)[:2])
+            if car is not None
+            else []
+        )
+        if not found:
+            raise AwardFailure("unknowncarnumber", "Unknown car number")
+        if len(found) > 1:
+            raise AwardFailure("ambiguouscarnumber", "Ambiguous car number")
+        racer = found[0]
+    return racer
 
 
 def _text(posted: dict, key: str) -> str:
