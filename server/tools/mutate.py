@@ -775,10 +775,8 @@ def _format_arguments(text: str) -> int | None:
     for n in range(64):
         try:
             text % ((0,) * n)
-        except TypeError as err:
-            if "not enough arguments" in str(err):
-                continue
-            return None
+        except TypeError:  # too few arguments, or a mapping format
+            continue
         except ValueError:
             return None
         return n

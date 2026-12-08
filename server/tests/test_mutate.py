@@ -1042,19 +1042,25 @@ def test_a_mutant_that_keeps_its_placeholder_runs(project):
 
 
 @pytest.mark.parametrize(
-    ("saved", "old", "new"),
+    ("saved", "old", "new", "takes"),
     [
-        (b'S = "x < %d"\nS % 1\n', b"< %d", b"true"),
-        (b'"100%%%d" % 1\n', b"%d", b"1"),  # after a literal %
-        (b'"%*d" % (2, 1)\n', b"%*d", b"%d"),  # a * takes an argument too
-        (b'"%d" % 1\n', b"%d", b"%"),  # no valid format left
+        (b'S = "x < %d"\nS % 1\n', b"< %d", b"true", "take 0 arguments"),
+        (b'"100%%%d" % 1\n', b"%d", b"1", "take 0"),  # after a literal %
+        (b'"%*d" % (2, 1)\n', b"%*d", b"%d", "take 1"),  # a * takes one too
+        (b'"%d" % 1\n', b"%d", b"%", "no valid format"),
     ],
 )
-def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new):
+def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new, takes):
     from tools.mutate import _dropped_placeholder
 
     why = _dropped_placeholder(Path("m.py"), saved, saved.replace(old, new))
     assert why.startswith("the mutant makes the string `%` formats at line"), why
+    assert f" {takes}" in why, why
+
+
+# Each % that is no string's format, and each binding of no string, beside
+# the one the mutant changes.
+OTHER_MODS = b'X = f()\na, b = "xy"\nf() % 1\ny % 2\n5 % 2\n'
 
 
 @pytest.mark.parametrize(
@@ -1063,6 +1069,8 @@ def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new):
         (b'URL = "a%2fb"\n', b"%2f", b"/"),  # never %-formatted
         (b'"%(n)d" % {"n": 1}\n', b"%(n)d", b"1"),  # a mapping takes any keys
         (b'"%d" % 1\n', b"%d", b"%i"),  # as many arguments
+        (OTHER_MODS + b'S = "%d" + "x"\n', b'"%d" +', b'"1" +'),  # no % format
+        (b'A = "%d" % 1\nB = "%s" % 2\n', b" % 1", b""),  # a % taken away
     ],
 )
 def test_a_mutant_that_keeps_a_format_s_arguments_is_not_named(saved, old, new):
