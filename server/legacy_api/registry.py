@@ -893,3 +893,13 @@ class LegacyContext:
         except TypeError, ValueError:
             return None
         return model.objects.filter(event=self.event, pk=pk).first()
+
+    def flagged[M: Model](self, model: type[M], prefix: str) -> list[M]:
+        """The rows named by keys `<prefix><id>`, in posted order."""
+        rows = []
+        for key in self.args:
+            if key.startswith(prefix):
+                row = self.resolve(model, key.removeprefix(prefix))
+                if row is not None and row not in rows:
+                    rows.append(row)
+        return rows

@@ -1,8 +1,6 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
-legacy_api/handlers/race_control.py	465	203	11	10	0		1		0		
 racing/services/playlist.py	947	452	8	2	0		1		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
 transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0		
 racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
@@ -32,10 +30,12 @@ awards/editing.py	584	336	15	0	0		0		0
 transfer/legacy/raceinfo.py	254	128	14	0	0		0		0		
 ui/css_build.py	180	105	14	0	0		0		0		
 racing/services/timer.py	977	485	12	1	0		0		0		
+legacy_api/handlers/groups.py	346	227	11	13	0		0		0		
 transfer/legacy/source.py	210	106	11	1	0		0		0		
 transfer/legacy/values.py	122	69	11	0	0		0		0		
 ui/timer_build.py	257	110	11	1	0		0		0		JAVA_SRC (server/ui/tests/test_timer_pages.py)
 core/setup_event.py	169	96	10	0	0		0		0		
+legacy_api/handlers/race_control.py	454	195	10	10	0		0		0		
 ui/docs/build.py	243	126	10	2	0		0		0		
 transfer/legacy/folders.py	443	214	9	0	0		0		0		
 legacy_api/views.py	251	146	8	0	0		0		0		
@@ -68,7 +68,7 @@ ui/setup/views.py	249	136	4	1	0		0		0
 awards/eligibility.py	103	54	3	0	0		0		0		
 core/race_settings.py	143	69	3	0	0		0		0		
 core/slides.py	63	31	3	0	0		0		0		
-legacy_api/registry.py	888	159	3	9	0		0		0		DEFERRED (server/legacy_api/tests/test_registry.py, server/legacy_api/tests/test_testing_scripts.py); REMOVED (server/legacy_api/tests/test_registry.py); UNDECIDED_DIVERGENCES (server/ui/tests/test_navigation.py); LIKE_PHP (server/ui/tests/test_navigation.py)
+legacy_api/registry.py	905	167	3	9	0		0		0		DEFERRED (server/legacy_api/tests/test_registry.py, server/legacy_api/tests/test_testing_scripts.py); REMOVED (server/legacy_api/tests/test_registry.py); UNDECIDED_DIVERGENCES (server/ui/tests/test_navigation.py); LIKE_PHP (server/ui/tests/test_navigation.py)
 media/faces.py	96	47	3	0	0		0		0		
 racing/services/lanes.py	283	128	3	1	0		0		0		
 racing/services/purge.py	127	90	3	0	0		0		0		
@@ -332,7 +332,7 @@ ui/static/ui/kiosk-standings.js	71	0	0	0	0		0		0
 ui/static/ui/kiosk.css	409	0	0	0	0		0		0		
 ui/static/ui/kiosk.js	224	0	0	0	0		0		0		
 ui/static/ui/kiosks.js	161	0	0	0	0		0		0		
-ui/static/ui/message-poller.js	168	0	0	0	0		0		0		
+ui/static/ui/message-poller.js	188	0	0	0	0		0		0		
 ui/static/ui/photo-sheets.js	183	0	0	0	0		0		0		
 ui/static/ui/photos.js	150	0	0	0	0		0		0		
 ui/static/ui/playlist.js	32	0	0	0	0		0		0		
