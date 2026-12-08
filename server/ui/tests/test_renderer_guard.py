@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from ui.tests.browser import renderer_guard
 from ui.tests.browser.renderer_guard import RendererGuard
 
 # The stand-ins' cap and sizes, in MB, far enough apart that a stand-in's
@@ -18,7 +19,14 @@ from ui.tests.browser.renderer_guard import RendererGuard
 CAP_MB = 60
 OVER_MB = 120
 UNDER_MB = 5
-KILL_WAIT_S = 5
+# How long a kill may take: the guard's poll, POLL_S, with 4.5 s to spare
+# for a loaded machine.
+KILL_WAIT_S = renderer_guard.POLL_S + 4.5
+# A bounded block's time in these tests, and how long a block that ended in
+# time is watched after it: its deadline and a poll past it, with 0.5 s to
+# spare.
+BOUND_S = 0.5
+WATCH_S = BOUND_S + renderer_guard.POLL_S + 0.5
 
 HOLD = """import sys, time
 held = b"x" * (int(sys.argv[1]) * 1_000_000)
@@ -98,14 +106,26 @@ def guard():
 
 
 def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
-    """The 120 MB stand-in passes the 60 MB cap: the guard's own thread
-    kills it within 5 s, and its failure names #702, the pid and the cap."""
+    """A stand-in past CAP_MB is killed by the guard's own thread within
+    KILL_WAIT_S, and the report names the pid, the cap and #702's
+    deadlock."""
     watching = guard()
     renderer = stand_in(OVER_MB)
     assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
-    failure = watching.failure()
-    assert "#702" in failure
-    assert f"WPEWebProcess {renderer.pid} passed {CAP_MB} MB" in failure
+    report = watching.report()
+    assert f"WPEWebProcess {renderer.pid} passed {CAP_MB} MB" in report
+    assert "#702's deadlock of Playwright's WebKit in GStreamer does" in report
+
+
+def test_the_cap_kills_a_hung_renderer_before_1_gb():
+    """A renderer growing as fast as #702's did, GROWTH_KB_S, is killed
+    within a poll of passing CAP_KB, so before 1 GB, and a healthy one, the
+    largest seen at 641 MB (test_docs.py), is never."""
+    reached_kb = (
+        renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * renderer_guard.POLL_S
+    )
+    assert reached_kb < 1_000_000
+    assert renderer_guard.CAP_KB > 641_000
 
 
 def test_a_renderer_under_the_cap_is_left_alone(guard, stand_in):
@@ -113,17 +133,17 @@ def test_a_renderer_under_the_cap_is_left_alone(guard, stand_in):
     renderer = stand_in(UNDER_MB)
     watching.check()
     assert renderer.poll() is None
-    assert watching.failure() is None
+    assert watching.report() is None
 
 
 def test_a_renderer_there_before_the_guard_is_never_killed(guard, stand_in):
-    """One the browser started before the test's guard, such as an earlier
-    test's, is not this test's."""
+    """A renderer the browser started before the test's guard, such as an
+    earlier test's, is not this test's."""
     renderer = stand_in(OVER_MB)
     watching = guard()
     watching.check()
     assert renderer.poll() is None
-    assert watching.failure() is None
+    assert watching.report() is None
 
 
 def test_another_process_trees_renderer_is_never_killed(guard, stand_in):
@@ -134,7 +154,7 @@ def test_another_process_trees_renderer_is_never_killed(guard, stand_in):
     assert rss_mb(other) >= OVER_MB
     watching.check()
     assert alive(other)
-    assert watching.failure() is None
+    assert watching.report() is None
 
 
 def test_a_process_of_another_name_is_left_alone(guard, stand_in):
@@ -142,30 +162,50 @@ def test_a_process_of_another_name_is_left_alone(guard, stand_in):
     other = stand_in(OVER_MB, name="python-stand-in")
     watching.check()
     assert other.poll() is None
-    assert watching.failure() is None
+    assert watching.report() is None
 
 
 def test_a_bounded_block_that_outlasts_its_time_kills_the_tests_renderers(
     guard, stand_in
 ):
-    """A page that stops answering leaves the harness's read waiting: the
-    block's 0.5 s pass, the guard kills every renderer of the test, under
-    the cap or not, which ends the wait, and names the block."""
+    """A page that stops answering leaves the harness's read waiting: once
+    the block's BOUND_S pass, the guard kills every renderer the test
+    started, under the cap or not, which ends the wait, and names the block,
+    with #702's deadlock as one known cause. A renderer from before the
+    guard is left alone."""
+    earlier = stand_in(UNDER_MB)
     watching = guard()
     renderer = stand_in(UNDER_MB)
-    with watching.bounded(0.5, "a stuck read"):
+    with watching.bounded(BOUND_S, "a stuck read"):
         assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
+    report = watching.report()
     assert (
-        f"WPEWebProcess {renderer.pid} stopped answering for 0.5 s (a stuck read)"
-        in watching.failure()
+        f"WPEWebProcess {renderer.pid} stopped answering for {BOUND_S} s (a stuck read)"
+        in report
     )
+    assert (
+        "#702's deadlock of Playwright's WebKit in GStreamer is one known cause"
+        in report
+    )
+    assert earlier.poll() is None
 
 
 def test_a_bounded_block_that_ends_in_time_kills_nothing(guard, stand_in):
+    """A block that ends before its BOUND_S kills nothing later, watched
+    for WATCH_S, past its deadline."""
     watching = guard()
     renderer = stand_in(UNDER_MB)
-    with watching.bounded(5, "a quick read"):
-        time.sleep(1)
+    with watching.bounded(BOUND_S, "a quick read"):
+        pass
+    time.sleep(WATCH_S)
     watching.check()
     assert renderer.poll() is None
-    assert watching.failure() is None
+    assert watching.report() is None
+
+
+def test_a_kill_is_reported_once(guard, stand_in):
+    watching = guard()
+    renderer = stand_in(OVER_MB)
+    assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
+    assert watching.report() is not None
+    assert watching.report() is None

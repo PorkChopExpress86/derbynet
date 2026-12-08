@@ -5,18 +5,17 @@ Playwright's WebKit (WPE) plays a camera stream through GStreamer, and a
 thread and a GStreamer streaming thread each wait on the other, and the mock
 camera's frames pile up behind them, 37 MB a second at 640 x 480 and 95 at
 1280 x 720, until the kernel's OOM killer, which once took the host (#702,
-`test_replay.py` under load). Safari plays a stream through AVFoundation, not
-GStreamer, so this is the test engine's fault, not the replay page's.
+`test_replay.py` under load).
 
-`RendererGuard` watches the renderers (`WPEWebProcess`) that this test
-process's browser starts after the guard does: those of the test's own
-page, never another test's, another worker's or another session's, which
-are not this process's descendants or were there first. From a thread of
-its own, so a page stuck in a call is still seen, it kills a renderer once
-its resident memory passes `cap_kb`, and every renderer of the test once a
-`bounded()` block outlasts its seconds, which ends the call the page left
-waiting. `failure()` names what it killed, for the harness to fail the test
-with.
+`RendererGuard` watches the renderers (`WPEWebProcess`) under this test
+process that started after the guard did: those of the test's own page,
+never another test's, which were there first, nor another worker's or
+another session's, which are not this process's descendants. From a thread
+of its own, so a page stuck in a call is still seen, it kills a renderer
+once its resident memory passes `cap_kb`, and every renderer of the test
+once a `bounded()` block outlasts its seconds, which ends the call the page
+left waiting. `report()` names what it killed, once, for the harness to
+fail the test with.
 """
 
 import os
@@ -24,6 +23,7 @@ import signal
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 RENDERER = "WPEWebProcess"
 # A healthy renderer stays well under this: the largest seen were 641 MB
@@ -32,6 +32,24 @@ RENDERER = "WPEWebProcess"
 # it, by 900 + 95 x 0.5, about 950 MB, under 1 GB.
 CAP_KB = 900_000
 POLL_S = 0.5
+# The fastest growth seen, in kB a second (1280 x 720 frames, #702).
+GROWTH_KB_S = 95_000
+
+
+def _children(pid: int) -> list[int]:
+    """The processes `pid`'s threads started. A thread that ended meanwhile
+    is skipped; its main thread's file missing raises, as it does once the
+    process has gone, or on a kernel without CONFIG_PROC_CHILDREN, which the
+    guard's first read then reports."""
+    found = []
+    for task in os.listdir(f"/proc/{pid}/task"):
+        try:
+            with open(f"/proc/{pid}/task/{task}/children") as f:
+                found += map(int, f.read().split())
+        except FileNotFoundError:
+            if task == str(pid):
+                raise
+    return found
 
 
 def _status(pid: int) -> dict[str, str]:
@@ -42,25 +60,24 @@ def _status(pid: int) -> dict[str, str]:
 def renderers(root: int, name: str = RENDERER) -> dict[int, int]:
     """Each process named `name` under `root`, by pid, with its resident
     memory in kB."""
-    found, parents = {}, {}
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
+    found, todo = {}, _children(root)
+    while todo:
+        pid = todo.pop()
         try:
-            status = _status(int(entry))
+            status = _status(pid)
+            todo += _children(pid)
         except OSError:  # gone meanwhile
             continue
-        parents[int(entry)] = int(status.get("PPid", "0"))
         if status.get("Name") == name:
-            found[int(entry)] = int(status.get("VmRSS", "0 kB").split()[0])
-    mine = {}
-    for pid, rss in found.items():
-        up = parents.get(pid, 0)
-        while up and up != root:
-            up = parents.get(up, 0)
-        if up == root:
-            mine[pid] = rss
-    return mine
+            found[pid] = int(status.get("VmRSS", "0 kB").split()[0])
+    return found
+
+
+@dataclass(frozen=True)
+class _Deadline:
+    at: float
+    seconds: float
+    what: str
 
 
 class RendererGuard:
@@ -70,10 +87,13 @@ class RendererGuard:
         self.root = os.getpid()
         self.before = set(renderers(self.root, name))
         self.killed: list[str] = []
+        self.reported = False
         self._deadline = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread = threading.Thread(
+            target=self._watch, name="renderer-guard", daemon=True
+        )
         self._thread.start()
 
     def _own(self) -> dict[int, int]:
@@ -100,20 +120,26 @@ class RendererGuard:
             for pid, rss in own.items():
                 if rss > self.cap_kb:
                     self._kill(
-                        pid, f"passed {self.cap_kb // 1000} MB ({rss // 1000} MB)"
+                        pid,
+                        f"passed {self.cap_kb // 1000} MB ({rss // 1000} MB): a hung "
+                        "renderer piling up camera frames, as #702's deadlock of "
+                        "Playwright's WebKit in GStreamer does",
                     )
             deadline = self._deadline
-            if deadline and time.monotonic() > deadline[0]:
+            if deadline and time.monotonic() > deadline.at:
                 self._deadline = None
                 for pid in own:
                     self._kill(
-                        pid, f"stopped answering for {deadline[1]} s ({deadline[2]})"
+                        pid,
+                        f"stopped answering for {deadline.seconds} s "
+                        f"({deadline.what}); #702's deadlock of Playwright's "
+                        "WebKit in GStreamer is one known cause",
                     )
 
     @contextmanager
     def bounded(self, seconds: float, what: str):
         """Kills the test's renderers if the block outlasts `seconds`."""
-        self._deadline = (time.monotonic() + seconds, seconds, what)
+        self._deadline = _Deadline(time.monotonic() + seconds, seconds, what)
         try:
             yield
         finally:
@@ -123,11 +149,9 @@ class RendererGuard:
         self._stop.set()
         self._thread.join()
 
-    def failure(self) -> str | None:
-        if not self.killed:
+    def report(self) -> str | None:
+        """What the guard killed, the first time it is asked after a kill."""
+        if not self.killed or self.reported:
             return None
-        return (
-            "killed a hung WebKit renderer (#702: Playwright's WebKit deadlocks "
-            "a <video> playing a camera stream, in GStreamer, and its frames "
-            "pile up): " + "; ".join(self.killed)
-        )
+        self.reported = True
+        return "the renderer guard killed " + "; ".join(self.killed)

@@ -34,8 +34,8 @@ or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
 In WebKit, a page's renderer that passes 900 MB, or that leaves the settle
 or the teardown's read waiting past its bound, is killed and fails its test
-with a message naming #702, a deadlock of Playwright's WebKit in GStreamer
-(`renderer_guard.py`).
+with a message naming the kill and #702, a deadlock of Playwright's WebKit
+in GStreamer that does both (`renderer_guard.py`).
 `wait_for_load_state("networkidle")` waits for a page load only, and returns
 at once after an htmx request. A swap that leaves an `hx-get` or `hx-post`
 control unbound once its task ends fails the test (#46 retro).
@@ -1120,7 +1120,7 @@ def pytest_runtest_call(item):
         _raise_kill(page, guard, error)
         raise
     _raise_kill(page, guard)
-    if in_flight is None or getattr(page, "kill_reported", False):
+    if in_flight is None or getattr(page, "timed_out", False):
         return result
     try:
         with guard.bounded(SETTLE_BOUND_S, "the settle"):
@@ -1154,7 +1154,7 @@ class _NoGuard:
     def bounded(self, seconds, what):
         yield
 
-    def failure(self):
+    def report(self):
         return None
 
     def stop(self):
@@ -1166,13 +1166,13 @@ def _guard(page):
 
 
 def _raise_kill(page, guard, error=None):
-    """Fails the test when its guard killed a renderer, whatever the test
-    body did with the error the kill raised in it, and marks the page so its
-    teardown reads nothing from it."""
-    failure = guard.failure()
-    if failure is None or getattr(page, "kill_reported", False):
+    """Fails the test, once, when its guard killed a renderer, whatever the
+    test body did with the error the kill raised in it, and marks the page
+    so nothing reads it again."""
+    failure = guard.report()
+    if failure is None:
         return
-    page.timed_out = page.kill_reported = True
+    page.timed_out = True
     raise AssertionError(failure) from error
 
 
@@ -1186,10 +1186,8 @@ def engine_options(browser) -> dict:
     return {"permissions": ["camera", "microphone"]}
 
 
-@pytest.fixture
-def page(browser, live_server, size, page_errors):
-    # Started before the context, so the page's renderers are new to it.
-    guard = RendererGuard() if browser.browser_type.name == "webkit" else _NoGuard()
+def _open_page(browser, live_server, size, page_errors, guard):
+    """The `page` fixture's page, yielded, then read and closed; returns it."""
     context = browser.new_context(
         **SIZES[size], **engine_options(browser), base_url=live_server.url
     )
@@ -1287,7 +1285,21 @@ def page(browser, live_server, size, page_errors):
         # Before the close, whose own cancels are no page's.
         in_flight.report_held()
         context.close()
+    return page
+
+
+@pytest.fixture
+def page(browser, live_server, size, page_errors):
+    # The guard starts before the context, so the page's renderers are new
+    # to it, and stops whatever the setup or the teardown raises: one left
+    # running would kill a later test's renderer (#702). A kill nothing has
+    # reported yet, such as one during the close, fails the test then.
+    guard = RendererGuard() if browser.browser_type.name == "webkit" else _NoGuard()
+    try:
+        tab = yield from _open_page(browser, live_server, size, page_errors, guard)
+    finally:
         guard.stop()
+    _raise_kill(tab, guard)
     errors = page_errors.final()
     # Every item, one per line: pytest's diff names only the first, and
     # tools/network_changed.py reruns a load run only when each item is a
