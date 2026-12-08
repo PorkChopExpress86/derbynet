@@ -22,6 +22,15 @@ comparison with a literal of at most 60 (`while [ $i -lt 5 ]`), runs as a
 `for _ in $(seq 5)` loop does; one joined with `||` or `&&` to a check,
 `until grep ... || [ $i -ge 30 ]`, is a waiter (PR #517's review).
 
+A foreground `timeout N` over 170 s on a followed log (`tail -f`, `-F`,
+`--follow`) is a waiter for the same reason: the Bash tool moves it to the
+background at 180 s whatever the call's own timeout, so it no longer blocks
+and a second copy follows. #556 module 13's implementer typed
+`timeout 590 grep -m1 ... <(tail -n +1 -F LOG)` with a 600 s call timeout
+twice, both moved at 180 s, then duplicated (#556 module 13 retro), as
+module 11's had. `timeout 170` returns in the foreground, exit 124 meaning
+not yet, and so does `server/tools/detach.sh --wait LOG` (160 s).
+
 A hook matched on `Bash` alone also gets each Monitor command, named
 `Bash` and with only its command and description, so the loop rule
 refused the Monitor watch its own message names (#501 and #514 retro).
@@ -40,6 +49,16 @@ HEADER = re.compile(r"(?<![\w-])(?:until|while)\b(?P<condition>[^\n;]*)(?:;|\n)\
 COUNTER = re.compile(r"\[\s*\S+\s+-(?:lt|le|ge|gt)\s+(\d+)\s*\]")
 DO_DONE = re.compile(r"\b(do|done)\b")
 MAX_COUNT = 60
+# A follow of a log, and a `timeout` with its options and duration
+# (`timeout -k 5 590`, `timeout --signal=INT 10m`), and the longest wait the
+# Bash tool leaves in the foreground, below its 180 s.
+FOLLOW = re.compile(r"(?<![\w-])tail\b[^\n|;&]*?\s(?:-[a-zA-Z]*[fF][a-zA-Z]*|--follow)\b")
+TIMEOUT = re.compile(
+    r"(?<![\w-])timeout(?:\s+(?:-[ks]\s*\S+|--(?:kill-after|signal)=\S+|-[-\w]+))*"
+    r"\s+(\d+(?:\.\d+)?)([smhd]?)(?=\s)"
+)
+UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+MAX_WAIT = 170
 
 
 def waits(code):
@@ -57,6 +76,12 @@ def waits(code):
                     return True
                 break
     return False
+
+
+def follows_too_long(code):
+    """Whether `code` follows a log under a `timeout` longer than MAX_WAIT."""
+    return bool(FOLLOW.search(code)) and any(
+        float(t[1]) * UNIT[t[2]] > MAX_WAIT for t in TIMEOUT.finditer(code))
 
 
 def code_of(command):
@@ -109,6 +134,15 @@ def main():
     tool_input = call.get("tool_input") or {}
     command = tool_input.get("command") or ""
     if tool_input.get("run_in_background") is not True:
+        if follows_too_long(code_of(command)):
+            deny(
+                f"A foreground timeout over {MAX_WAIT} s on a followed log is moved to "
+                "the background at 180 s, whatever the call's own timeout, where it is "
+                "one more waiter (#556 module 13 retro). Wait with `timeout "
+                f"{MAX_WAIT} ...` and call it again on exit 124, or with "
+                "`server/tools/detach.sh --wait LOG`."
+            )
+            return
         if waits(code_of(command)):
             deny(
                 "A foreground until or while loop that sleeps is a waiter, which "

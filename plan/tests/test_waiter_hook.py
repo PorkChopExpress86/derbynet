@@ -98,6 +98,41 @@ class ForegroundWaiter(unittest.TestCase):
                 self.assertIsNone(decision(command))
 
 
+class LongFollow(unittest.TestCase):
+    """A foreground `timeout` over 170 s on a followed log, which the Bash
+    tool moves to the background at 180 s (#556 module 13 retro)."""
+
+    # #556 module 13's two, each sent with a call timeout of 520 s or more.
+    TYPED = (
+        "timeout 590 grep -m1 -E '^exit [0-9]+' <(tail -n +1 -F "
+        "~/.cache/derbynet-drafts/556/issue-556-playlist/rank-base.log 2>/dev/null); grep '^==' "
+        "~/.cache/derbynet-drafts/556/issue-556-playlist/rank-base.log",
+        "D=~/.cache/derbynet-drafts/556/issue-556-playlist; timeout 500 grep -m1 '^exit' "
+        "<(tail -n +1 -F $D/hand-mutants-browser.log); grep -v '^$' "
+        "$D/hand-mutants-browser.log | cut -c1-350",
+    )
+
+    def test_each_long_follow_typed_in_the_foreground_is_refused(self):
+        for command in (*self.TYPED,
+                        'timeout 590 tail -n +1 -F push.log | grep -m1 "^exit"',
+                        'timeout 3m tail -f log | grep -m1 done',
+                        'timeout -k 5 171 tail --follow=name log | grep -m1 x'):
+            with self.subTest(command=command):
+                self.assertEqual(decision(command), 'deny')
+
+    def test_a_follow_of_170_s_or_less_a_long_run_and_the_background_run(self):
+        for command in ('timeout 170 grep -m1 -E "x|exit" <(tail -n +1 -f LOG)',
+                        'timeout 2m tail -F log | grep -m1 x',
+                        'timeout 600 uv run pytest -n auto',
+                        'tail -n 5 log; timeout 300 make',
+                        "echo 'timeout 590 tail -F log'"):
+            with self.subTest(command=command):
+                self.assertIsNone(decision(command))
+        for command in self.TYPED:
+            with self.subTest(command=command):
+                self.assertIsNone(decision(command, background=True))
+
+
 class MonitorWatch(unittest.TestCase):
     """A Monitor command is a watch, the tool the refusal names. Matched on
     `Bash` alone, Claude Code sent this hook each Monitor call named `Bash`
