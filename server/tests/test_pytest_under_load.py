@@ -1780,6 +1780,19 @@ def test_after_a_sigkill_while_it_waits_the_next_run_takes_the_lock(tmp_path, sc
 ORDER_HAND_OFF = 'echo "${PWD##*/}" >> ../order'
 
 
+# A `date` read through BASH_ENV that prints `call N` for the holder lines'
+# time, N one more at each call, so two writes of those lines never print
+# the same time; any other format goes to date(1).
+COUNTED_DATE = """date() {
+  local n
+  if [ "$*" != '+%Y-%m-%d %H:%M:%S' ]; then command date "$@"; return; fi
+  n=$(( $(cat "$PAUSE_DIR/dates" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$PAUSE_DIR/dates"
+  echo "call $n"
+}
+"""
+
+
 @SCRIPTS
 def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(
     tmp_path, script
@@ -1788,8 +1801,13 @@ def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(
     line_join and makes no entry. A waiter that joins once that run has
     left the line's mutex names it as the holder, with every line it
     writes, not the record of the run before it (#658, from #652's review).
-    The pause holds the taker right after it left the mutex."""
+    The pause holds the taker right after it left the mutex. The taker
+    writes those lines once: a second write would leave the lock file empty
+    for a moment, and here, where each `date` call gives another time, the
+    lines would differ from the ones the waiter printed."""
     env = logged_kill(tmp_path)
+    with open(tmp_path / "hooks.sh", "a") as hooks:
+        hooks.write(COUNTED_DATE)
     lock = tmp_path / "load.lock"
     lock.write_text("pid 1, since then\n")
     copy = paused_copy(tmp_path, script, r"    LINE_STATE=took", "took")
@@ -1806,6 +1824,15 @@ def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(
         block = holder_block(tmp_path / "waiter.out")
         assert block[0].startswith(f"  pid {taker.pid}, since "), said
         assert [line.split()[0] for line in block] == ["pid", "cwd", "head", "args"]
+        (tmp_path / "go-took").write_text("")
+        if script == SCRIPT:
+            # The copy's pytest finds no Django project beside it, and the
+            # line comes after the run's write, if any.
+            taker_out = tmp_path / "taker.out"
+            wait_until(lambda: "Under load" in taker_out.read_text(), "its run", 30)
+        else:
+            wait_started(tmp_path, "taker")
+        assert ["  " + line for line in lock.read_text().splitlines()] == block
     finally:
         finish(tmp_path, *runs)
 
