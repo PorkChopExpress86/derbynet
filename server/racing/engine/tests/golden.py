@@ -166,6 +166,9 @@ QUIRK_DECISIONS = {
     # about.php's phpinfo() and C35 its timer-humant.
     "S30": "fix",
     "C35": "fix",
+    # #670: the replay page and its camera send signaling messages one at a
+    # time, a row of #64 (C61).
+    "C61": "fix",
 }
 
 

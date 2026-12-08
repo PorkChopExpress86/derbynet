@@ -604,6 +604,11 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " opened with ws.send; PHP calls the undefined wc.send and loses the"
         " first solicitation. The page renders g_websocket_url empty, so v1"
         " polls (#56).",
+        "C61: the page sends its signaling messages one at a time, each once"
+        " the server has stored the one before it or 5 s have passed, so its"
+        " ICE candidates reach the camera after the answer they belong to;"
+        " PHP sends each at once (website/js/message-poller.js:115-120), and"
+        " a loaded server stored a candidate first, so ICE never connected.",
     ),
     "camera.php": (
         "D20: a 301 to /replay/camera/, the query string kept.",
@@ -627,6 +632,8 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " sender's figures, for the camera test (#664); PHP has no stats"
         " message.",
         "C32: as replay.php's.",
+        "C61: as replay.php's, so the camera's ICE candidates reach a viewer"
+        " after the offer they belong to.",
     ),
     "vote.php": (
         "D20: a 301 to /vote/, the query string kept, so a printed link still"

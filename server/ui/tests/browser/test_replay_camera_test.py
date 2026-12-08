@@ -1052,51 +1052,101 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_a_bye_before_its_viewers_solicitation_still_drops_it(replay_and_camera):
-    """Each message is its own request, so a viewer's bye can reach the
-    camera before its solicitation; the camera then never counts it."""
+@pytest.mark.parametrize("hold_ms", [1000, None], ids=["slow", "hung"])
+def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
+    """#670 (C61): the page sends one message at a time, so a viewer's bye
+    goes once its solicitation's request has ended. A slow solicitation,
+    held for `hold_ms`, reaches the camera first, and the camera drops the
+    viewer on its bye; when each message was its own request, the bye came
+    first. A request that never ends holds the bye for SEND_MS, and the bye
+    goes then. The camera, which never got that solicitation, counts only
+    the viewer that replaced it. The bye gets SEND_MS plus the 20 s the
+    other waits here give."""
     page, camera = replay_and_camera
     choose_remote(page, "1280x720", "30")
     wait_for_sender(
         camera,
         {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
     )
-    held = []
-
-    def hold_first_solicitation(route):
-        if "solicitation" in (route.request.post_data or "") and not held:
-            held.append(route)
-        else:
-            route.continue_()
-
-    page.route("**/action.php", hold_first_solicitation)
+    camera_log = []
+    camera.on("console", lambda message: camera_log.append(message.text))
+    # Records each message.send's type, viewer, start and end, and holds the
+    # first solicitation for `hold_ms`, or for good.
+    page.evaluate(
+        """(hold_ms) => {
+          const fetch = window.fetch;
+          window.__sends = [];
+          window.fetch = (url, init) => {
+            const body = String((init && init.body) || '');
+            if (!body.startsWith('action=message.send')) return fetch(url, init);
+            const send = {type: body.match(/message%5Btype%5D=(\\w+)/)[1],
+                          viewer: (body.match(/viewer-[a-z0-9]+/) || [''])[0],
+                          start: performance.now()};
+            const first = send.type == 'solicitation' &&
+              !window.__sends.some((s) => s.type == 'solicitation');
+            window.__sends.push(send);
+            let reply = fetch;
+            if (first && hold_ms === null) {
+              reply = () => new Promise(() => {});
+            } else if (first) {
+              reply = (u, i) => new Promise((resolve) => setTimeout(resolve, hold_ms))
+                .then(() => fetch(u, i));
+            }
+            return reply(url, init).finally(() => { send.end = performance.now(); });
+          };
+        }""",
+        hold_ms,
+    )
     page.get_by_label("Resolution").select_option("640x480")
-    for _ in range(100):
-        if held:
-            break
-        page.wait_for_timeout(50)
-    assert held, "no solicitation was sent"
-    viewer = re.search(r"viewer-[\w-]+", held[0].request.post_data).group()
+    page.wait_for_function("() => window.__sends.some((s) => s.type == 'solicitation')")
+    # one read: the page records the solicitation as it sends it
+    viewer = page.evaluate(
+        "window.__sends.find((s) => s.type == 'solicitation').viewer"
+    )
     page.get_by_label("Resolution").select_option("1280x720")
+    # one read: a constant of message-poller.js
+    send_ms = page.evaluate("SEND_MS")
+    page.wait_for_function(
+        "(viewer) => window.__sends.some((s) => s.type == 'bye' && s.viewer == viewer)",
+        arg=viewer,
+        timeout=send_ms + 20000,
+    )
+    # one read: both sends are recorded once the bye has started
+    solicitation, bye = page.evaluate(
+        """(viewer) => ['solicitation', 'bye'].map((type) =>
+          window.__sends.find((s) => s.type == type && s.viewer == viewer))""",
+        viewer,
+    )
     camera.wait_for_function(
         "(viewer) => [...document.querySelectorAll('#log p')].some((p) =>"
         " p.textContent.includes('bye from ' + viewer))",
         arg=viewer,
         timeout=20000,
     )
-    held[0].continue_()
-    camera.wait_for_function(
-        "() => [...document.querySelectorAll('#log p')].some((p) =>"
-        " p.textContent.includes('which said bye, ignored'))",
-        timeout=20000,
-    )
+    solicited = f"<= Solicitation received from {viewer}"
+    said_bye = f"<= bye from {viewer}"
+    received = [line for line in camera_log if line in (solicited, said_bye)]
+    if hold_ms is None:
+        assert "end" not in solicitation
+        assert bye["start"] - solicitation["start"] >= send_ms
+        # one read: the camera got the bye, and the request it gave up never went
+        assert received == [said_bye]
+    else:
+        assert solicitation["end"] - solicitation["start"] >= hold_ms
+        assert bye["start"] >= solicitation["end"]
+        # The bye goes as the solicitation ends, before SEND_MS has passed;
+        # the slack is SEND_MS less `hold_ms`.
+        assert bye["start"] - solicitation["start"] < send_ms
+        # one read: the camera logged both before the bye's line above
+        assert len(received) == 2
+        assert received[0] == solicited
+        assert received[1] == said_bye
     wait_for_sender(
         camera,
         {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
     )
     # one read: the sender above shows the camera settled on one viewer
     assert camera.evaluate(VIEWERS) == 1
-    page.unroute("**/action.php")
     close_tab(page, camera)
 
 

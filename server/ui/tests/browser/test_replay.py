@@ -1654,6 +1654,65 @@ def test_a_camera_with_no_stream_offers_and_streams_once_it_opens(login, event):
 
 
 @pytest.mark.chromium_only(reason=REMOTE_STREAM)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_candidate_sent_after_its_offer_comes_after_it(login, event):
+    """#670: each side sends its ICE candidates after the offer or answer
+    that carries their media line, and the other side can add a candidate
+    only once it has that description: a candidate read before it fails
+    `addIceCandidate` and is gone. `hold` keeps each offer and answer from
+    the server for `hold_ms`, as a loaded server stored a candidate first.
+    The poller sends each message once the server has stored the one
+    before it, so the camera that opens late still streams. Each page holds
+    its 2 descriptions: the camera its offer with no track and the offer
+    with it, the viewer its answer to each. The frame size gets the 5 s the
+    test above gives it, plus the `hold_ms` its answer waits."""
+    hold_ms = 1000
+    hold = f"""(() => {{
+      const fetch = window.fetch;
+      window.__held = 0;
+      window.fetch = (url, init) => {{
+        const body = String((init && init.body) || '');
+        const sdp = /message%5Btype%5D=(offer|answer)(&|$)/.test(body);
+        if (!sdp) return fetch(url, init);
+        window.__held++;
+        return new Promise((resolve) => setTimeout(resolve, {hold_ms}))
+          .then(() => fetch(url, init));
+      }};
+    }})();"""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.add_init_script(KEEP_CONNECTIONS)
+    camera.add_init_script(HOLD_THE_CAMERA)
+    camera.add_init_script(hold)
+    camera.goto("/replay/camera/?debug")
+    page.add_init_script(NO_NAG)
+    page.add_init_script(hold)
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+
+    camera.wait_for_function(
+        "() => { const c = window.__connections[0];"
+        " return c && c.signalingState == 'stable' && c.currentRemoteDescription"
+        " && c.getSenders().length == 0; }"
+    )
+    camera.evaluate("window.__open_the_camera()")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+    expect(stream_info(page)).to_have_text(
+        re.compile(r"^[1-9]\d*x[1-9]\d*$"), timeout=5000 + hold_ms
+    )
+    camera.wait_for_function(
+        "() => window.__connections.length == 1"
+        " && window.__connections[0].connectionState == 'connected'"
+    )
+    # one read: the page is connected, so each side has sent its last description
+    assert camera.evaluate("window.__held") == 2
+    # one read: as above
+    assert page.evaluate("window.__held") == 2
+    close_tab(page, camera)
+
+
+@pytest.mark.chromium_only(reason=REMOTE_STREAM)
 @pytest.mark.parametrize(
     "stored",
     [
