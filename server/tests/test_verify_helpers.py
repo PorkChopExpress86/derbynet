@@ -452,11 +452,10 @@ V1 = "derbynet.verify.run=v1"
 # Run v1-2's objects share v1's name prefix, `verify-v1-`.
 OBJECTS = f"""container verify-v1-server {V1}
 container verify-v1-dev-123 {V1}
-volume verify-v1-dev-venv {V1}
 volume verify-v1-dev-cache {V1}
 network verify-v1-net {V1}
 container verify-v1-2-server derbynet.verify.run=v1-2
-volume verify-v1-2-dev-venv derbynet.verify.run=v1-2
+volume verify-v1-2-dev-cache derbynet.verify.run=v1-2
 network verify-v1-2-net derbynet.verify.run=v1-2
 """
 
@@ -473,7 +472,7 @@ def test_cleanup_removes_every_object_of_the_run_and_its_database(repo):
     assert result.returncode == 0, result.stderr
     assert ["rm", "-f", "-v", "verify-v1-server", "verify-v1-dev-123"] in calls
     assert ["network", "rm", "verify-v1-net"] in calls
-    assert ["volume", "rm", "verify-v1-dev-venv", "verify-v1-dev-cache"] in calls
+    assert ["volume", "rm", "verify-v1-dev-cache"] in calls
     assert ["rmi", "verify-v1-dev:abc"] in calls
     assert not state(repo).exists()
     assert "cleaned verify-v1" in result.stdout

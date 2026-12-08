@@ -35,14 +35,18 @@ checked before `gh issue edit N --body-file PATH`. A draft for an issue not
 created yet takes `--file 0=PATH`: it is linted as a new open issue with the
 labels `--labels` names (default kind:ticket). Exits 1 on any finding.
 
+A `gh issue list` or `gh pr list` that returns its --limit exits 1 naming
+the limit, since gh drops the oldest past it with no warning (#613).
+
 --write then puts each draft with no finding of its own on GitHub, from the
 bytes the lint read: `gh issue edit N` for issue N, and for `--file 0=` a new
 issue, `gh issue create --title TITLE` with the django-migration label and
 those `--labels` name. A draft whose file changed after the lint read it is
 not written, nor a new one whose title an open issue has, so a rerun never
-makes the issue twice, nor a draft for a pull request's number. It exits 0
-when every draft was written; other issues' findings are printed, not
-counted. #550's lead linted six follow-up drafts, a fix round
+makes the issue twice, nor any draft when GitHub, asked about each draft's
+number (`gh api repos/OWNER/NAME/issues/N`), names one a pull request or no
+issue. It exits 0 when every draft was written; other issues' findings are
+printed, not counted. #550's lead linted six follow-up drafts, a fix round
 edited two, and the lead filed them 25 min later: #607 and #609 went up with
 three mid-sentence colons and a path only #550's branch had, and plan-checks
 failed on every PR until the lead edited them (#550 retro).
@@ -99,28 +103,52 @@ def gh(*argv):
     return done.stdout
 
 
-out = gh('issue', 'list', '--repo', repo, '--label', 'django-migration', '--state', 'all',
-         '--limit', '500', '--json', 'number,state,body,labels')
-issues = {i['number']: i for i in json.loads(out)}
+def gh_list(kind, limit, *argv):
+    """`gh KIND list` with --limit LIMIT, as a list. gh lists the newest first
+    and drops the oldest past the limit with no warning, so a list that
+    reaches it exits rather than pass a cut list for the whole repo (#613)."""
+    items = json.loads(gh(kind, 'list', '--repo', repo, '--state', 'all',
+                          '--limit', str(limit), *argv))
+    if len(items) >= limit:
+        sys.exit(f'gh {kind} list returned {len(items)} items, its --limit {limit}, so it may '
+                 f'leave out the oldest; the lint did not run. Raise that limit in '
+                 f'plan/lint-issues.py')
+    return items
+
+
+issues = {i['number']: i for i in gh_list('issue', 500, '--label', 'django-migration',
+                                          '--json', 'number,state,body,labels')}
 for n, body in drafts.items():
     # A number GitHub has not given out yet (0 for a draft) is a new issue.
     issues.setdefault(n, {'number': n, 'state': 'OPEN', 'labels': [
         {'name': name} for name in ['django-migration', *new_labels]]})['body'] = body
 
 
-def listed(kind):
-    out = gh(kind, 'list', '--repo', repo, '--state', 'all', '--limit', '1000',
-             '--json', 'number,state,title')
-    return json.loads(out)
-
-
-listed_issues = listed('issue')
+listed_issues = gh_list('issue', 1000, '--json', 'number,state,title')
 all_numbers = {i['number'] for i in listed_issues}
-prs = {i['number'] for i in listed('pr')}
-# `gh issue edit` takes a PR's number too, and would overwrite its body.
-if write and drafts.keys() & prs:
-    sys.exit('--write edits issues; ' + ', '.join(f'#{n}' for n in sorted(drafts.keys() & prs))
-             + ' is a pull request')
+prs = {i['number'] for i in gh_list('pr', 1000, '--json', 'number,state,title')}
+
+
+def not_an_issue(n):
+    """Why `gh issue edit n` must not run, or None when n is an issue. It asks
+    GitHub about n itself, since a list leaves out what it cuts (#613), and
+    `gh issue edit` takes a PR's number too and would overwrite its body (#612's
+    review)."""
+    done = subprocess.run([GH, 'api', f'repos/{repo}/issues/{n}'], capture_output=True, text=True)
+    if done.returncode:
+        if '(HTTP 404)' in done.stderr:
+            return f'#{n} is no issue'
+        sys.exit(f'gh api repos/{repo}/issues/{n} failed, so nothing was written:\n'
+                 f'{done.stderr.strip()}')
+    if 'pull_request' in json.loads(done.stdout):
+        return f'#{n} is a pull request'
+    return None
+
+
+if write:
+    refused = [why for why in map(not_an_issue, sorted(n for n in drafts if n)) if why]
+    if refused:
+        sys.exit('--write edits issues; ' + ', '.join(refused))
 
 TICKET = ['Goal', 'Current PHP behavior', 'Scope', 'Out of scope', 'Acceptance criteria',
           'Risks and notes', 'Dependencies', 'References']
@@ -425,15 +453,15 @@ def merged_closers():
     A PR GitHub shows as closed
     counts as merged when its head commit is on origin/master, as when the lead
     merges it by hand."""
-    out = gh('pr', 'list', '--repo', repo, '--state', 'all', '--limit', '1000',
-             '--json', 'number,state,baseRefName,headRefOid,closingIssuesReferences,body')
+    pulls = gh_list('pr', 1000, '--json',
+                    'number,state,baseRefName,headRefOid,closingIssuesReferences,body')
     have_master = git('rev-parse', '--verify', '--quiet', 'origin/master^{commit}')
     if not have_master:
         notes_out.append('origin/master is not fetched, so a PR GitHub shows as closed '
                          'never counts as merged')
     owner, name = repo.split('/')
     closers = {}
-    for pr in json.loads(out):
+    for pr in pulls:
         if pr['baseRefName'] != 'master':
             continue
         merged = pr['state'] == 'MERGED' or (

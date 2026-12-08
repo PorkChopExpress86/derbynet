@@ -1371,7 +1371,7 @@ class DevImage(unittest.TestCase):
         self.assertTrue(prefix.startswith('derbynet-dev-check-'), calls)
         self.assertIn(f'docker images -q {prefix}-dev', calls)
         self.assertIn('docker rmi img1', calls)
-        self.assertIn(f'docker volume rm {prefix}-dev-venv {prefix}-dev-cache', calls)
+        self.assertIn(f'docker volume rm {prefix}-dev-cache', calls)
 
 
 class PatchedPaths(unittest.TestCase):

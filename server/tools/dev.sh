@@ -20,10 +20,9 @@
 # a command that writes it, such as `git commit` or tools/mutate.py, whose
 # lock lives there.  The cache folder (XDG_CACHE_HOME: uv's cache and, since
 # #627, the venv UV_PROJECT_ENVIRONMENT names) is the volume PREFIX-dev-cache,
-# and an image before #627 keeps its venv on PREFIX-dev-venv, PREFIX being
-# DERBYNET_TEST_PREFIX or derbynet; the run takes its network and container
-# names from PREFIX and this script's pid, and removes both when it exits
-# (D115).  Every DERBYNET_ variable of the
+# PREFIX being DERBYNET_TEST_PREFIX or derbynet; the run takes its network
+# and container names from PREFIX and this script's pid, and removes both
+# when it exits (D115).  Every DERBYNET_ variable of the
 # host is passed on, except DERBYNET_LOAD_LOCK, which names a host path.
 # The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
 # mounted read-only at its host path when it exists, so a tool reads a PR
@@ -63,9 +62,9 @@
 #                checkout (#561).  It takes no named volume, whose name
 #                would carry no prefix (D115).
 #   --label KEY=VALUE  labels the containers, the network dev.sh makes, and
-#                the venv and cache volumes, which it then creates with the
-#                label when they are new, so a caller removes its own
-#                objects by label, not by a name another prefix may share.
+#                the cache volume, which it then creates with the label when
+#                it is new, so a caller removes its own objects by label,
+#                not by a name another prefix may share.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
 # It exits with COMMAND's status, or 2 with a message when it cannot start
@@ -215,7 +214,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     die "the build of $IMAGE failed"
 fi
 
-MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-venv:/venv" -v "$PREFIX-dev-cache:/home/dev/.cache")
+MOUNTS=(-v "$ROOT:$ROOT" -v "$PREFIX-dev-cache:/home/dev/.cache")
 DRAFTS="${XDG_CACHE_HOME:-$HOME/.cache}/derbynet-drafts"
 if [ -d "$DRAFTS" ]; then
   DRAFTS="$(cd "$DRAFTS" && pwd -P)"
@@ -293,10 +292,8 @@ fi
 if [ ${#LABELS[@]} -gt 0 ]; then
   # A volume `docker run -v` makes carries no label; create names an
   # existing volume again and leaves it as it is.
-  for volume in "$PREFIX-dev-venv" "$PREFIX-dev-cache"; do
-    docker volume create "${LABELS[@]}" "$volume" >/dev/null ||
-      die "cannot create the volume $volume"
-  done
+  docker volume create "${LABELS[@]}" "$PREFIX-dev-cache" >/dev/null ||
+    die "cannot create the volume $PREFIX-dev-cache"
 fi
 
 if [ -n "$PG_WANTED" ]; then
