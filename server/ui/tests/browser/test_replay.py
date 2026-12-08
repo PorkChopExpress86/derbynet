@@ -820,9 +820,9 @@ CORRUPT_THE_CHUNKS = """(() => {
 
 
 # Holds back the encoder's config 5000 ms, so the ring keeps its first
-# chunk that much later, as WebKit's ring under load kept none until after
-# the fixed 2000 ms wait this test had (#695). Sets
-# `window.encoder_config_held` once it has held a config back.
+# chunk that much later: a ring slow to fill under load, which #695 traced
+# its WebKit failures to. Sets `window.encoder_config_held` once it has
+# held a config back.
 SLOW_ENCODER_CONFIG = """(() => {
   const real = VideoEncoder.isConfigSupported.bind(VideoEncoder);
   VideoEncoder.isConfigSupported = (config) => {
@@ -856,7 +856,7 @@ def test_a_clip_that_fails_to_decode_ends_its_replay(
     encoder's setup. The 3000 ms clip holds the eleventh
     chunk, the one CORRUPT_THE_CHUNKS spoils, at any ring rate above
     `11 / (3000 - 300) ms = 4.1 fps`, so its decode, 300 ms late, comes
-    before the showing ends; WebKit's ring kept about 11 fps (#695)."""
+    before the showing ends."""
     fast_replays(event, replay_post_roll_ms=0)
     page = login("RaceCoordinator")
     page.add_init_script(CORRUPT_THE_CHUNKS)
