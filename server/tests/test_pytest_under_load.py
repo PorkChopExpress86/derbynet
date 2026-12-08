@@ -245,6 +245,41 @@ def test_the_summary_names_an_error_as_well_as_a_failure(tmp_path):
     assert re.search(r"^FAILED \S*test_breaks.py::test_fails", summary, re.M)
 
 
+def test_its_pytest_writes_failed_ids_into_the_run_folder(tmp_path):
+    """The script names failed-ids.txt in the run folder, and its pytest
+    gets that path, where conftest.py's FailedIds appends each failed id
+    (tests/test_failed_ids.py): #653's stopped run named none (#556 retro).
+    The root conftest does not load for a file outside server/, so the
+    variable reaches the test."""
+    (tmp_path / "test_env.py").write_text(
+        "import os\nfrom pathlib import Path\n\n\n"
+        "def test_env():\n"
+        "    Path(__file__).with_name('seen').write_text(\n"
+        "        os.environ['DERBYNET_FAILED_IDS_FILE'])\n"
+    )
+    run_dir = tmp_path / "run"
+    result = subprocess.run(
+        ["bash", "-c", f"'{SCRIPT}' --loops 0 -p no:cacheprovider '{tmp_path}' >out"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "DERBYNET_LOAD_RUN_DIR": str(run_dir),
+            "DERBYNET_LOAD_LOCK": str(tmp_path / "load.lock"),
+        },
+    )
+    summary = (tmp_path / "out").read_text()
+    assert result.returncode == 0, summary
+    assert (tmp_path / "seen").read_text() == f"{run_dir}/failed-ids.txt"
+    assert (
+        f"Failed tests as they fail: {run_dir}/failed-ids.txt"
+        " (created at the first failure)\n"
+    ) in summary
+    assert not (run_dir / "failed-ids.txt").exists()
+
+
 # A stub test that holds its run open until the test writes `go` beside it,
 # for at most 60 s, so the first run is still running when the second
 # starts, on any load.  It adds its folder's name to `order` beside that

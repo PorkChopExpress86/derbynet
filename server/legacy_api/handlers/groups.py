@@ -65,17 +65,6 @@ def _ordered(ctx: LegacyContext, model, prefix: str) -> tuple[list, list[int]]:
     return rows, positions
 
 
-def _flagged(ctx: LegacyContext, model, prefix: str) -> list:
-    """The rows named by keys `<prefix><id>`, in posted order."""
-    rows = []
-    for key in ctx.args:
-        if key.startswith(prefix):
-            row = ctx.resolve(model, key.removeprefix(prefix))
-            if row is not None and row not in rows:
-                rows.append(row)
-    return rows
-
-
 def _put_classes(ctx: LegacyContext) -> None:
     ctx.put("classes", structure.classes(ctx.event))
 
@@ -109,8 +98,8 @@ def class_add(ctx: LegacyContext) -> None:
         groups.add_group(
             ctx.event,
             name,
-            constituents=_flagged(ctx, Group, "constituent_"),
-            subgroups=_flagged(ctx, Subgroup, "rankid_"),
+            constituents=ctx.flagged(Group, "constituent_"),
+            subgroups=ctx.flagged(Subgroup, "rankid_"),
             n_trophies=_n_trophies(ctx),
         )
     except GroupFailure as failure:
