@@ -951,6 +951,21 @@ document.addEventListener('DOMContentLoaded', () => {
      subtree: true});
 });"""
 
+# Right-clicks the replay page's click shield from inside the kiosk frame
+# in the task where heat 1's fourth place lands, so the replay starts the
+# post-roll after the landing (#662): Playwright's own right-click, sent
+# once it saw the places, came seconds late under load, past the linger.
+RIGHT_CLICK_AS_HEAT_1_LANDS = """document.addEventListener('DOMContentLoaded', () => {
+  let clicked = false;
+  new MutationObserver(() => {
+    if (clicked || document.querySelectorAll('.k-shown[data-place]').length < 4) return;
+    clicked = true;
+    window.parent.document.getElementById('click-shield').dispatchEvent(
+      new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2}));
+  }).observe(document.body,
+    {attributes: true, attributeFilter: ['class'], subtree: true});
+});"""
+
 READ_NOW_RACING = """() => ({
   log: window.__log,
   polls: performance.getEntriesByType('resource')
@@ -960,7 +975,11 @@ READ_NOW_RACING = """() => ({
 SKIPBACK_MS = 4000
 POST_ROLL_MS = 500
 RING_FILL_MS = 5000
-REPLAY_LINGER_MS = 3000
+REPLAY_LINGER_MS = 4000
+# A choice of PHP's (coordinator.php:240-246), slow enough that the replay
+# outlasts the landing's linger when the ring kept only part of the clip
+# under load (#662).
+REPLAY_RATE = 25
 # kiosk-now-racing.js `results()` starts the landing's linger after the
 # last place's wait.
 PLACE_WAIT_MS = 400
@@ -973,22 +992,25 @@ HELD_POLL_STEP_MS = 50
 
 def replay_inside_the_linger(login, event, kiosk) -> dict:
     """`kiosk` inside the replay page: heat 1's places land and start their
-    own linger, a right-click replay starts inside that linger, and the
-    linger ends while the replay plays, both asserted. Returns the frame's
-    log, read once the board shows heat 2.
+    own linger, a right-click replay, sent from the frame as the fourth
+    place lands (`RIGHT_CLICK_AS_HEAT_1_LANDS`), starts inside that linger,
+    and the linger ends while the replay plays, both asserted. Returns the
+    frame's log, read once the board shows heat 2.
 
     The bounds, each with its slack:
     - The ring fills for `RING_FILL_MS` before the heat, and the clip takes
       the last `SKIPBACK_MS` before the right-click: slack
       `RING_FILL_MS - SKIPBACK_MS`, plus the time heat 1 takes to land.
-    - The replay starts `POST_ROLL_MS` after the right-click, plus the
-      click's latency, and must start before `landed + REPLAY_LINGER_MS`:
-      slack `REPLAY_LINGER_MS - POST_ROLL_MS - latency`.
-    - The replay ends `POST_ROLL_MS + SKIPBACK_MS + POST_ROLL_MS` after the
-      right-click (the post-roll, then the clip at `fast_replays`' rate), and the
-      landing's linger ends at `landed + PLACE_WAIT_MS + REPLAY_LINGER_MS`,
-      which must come first: slack `2 * POST_ROLL_MS + SKIPBACK_MS -
-      PLACE_WAIT_MS - REPLAY_LINGER_MS`, plus the click's latency.
+    - The replay starts `POST_ROLL_MS` after the right-click, which comes
+      as the last place lands, and must start before `landed +
+      REPLAY_LINGER_MS`: slack `REPLAY_LINGER_MS - POST_ROLL_MS`, less the
+      page's timer lateness.
+    - The replay ends after the post-roll and the clip, `SKIPBACK_MS +
+      POST_ROLL_MS` of recording shown at `REPLAY_RATE` percent of real
+      time, and the landing's linger ends at `landed + PLACE_WAIT_MS +
+      REPLAY_LINGER_MS`, which must come first: slack the post-roll and
+      the clip's showing less `PLACE_WAIT_MS + REPLAY_LINGER_MS`, less the
+      part of the clip the ring did not keep, as it is shown.
     - Heat 2 is awaited `2 * REPLAY_LINGER_MS + 5000` ms from the replay
       page's `watching`: on the rows page it comes `PLACE_WAIT_MS +
       REPLAY_LINGER_MS` after the last place lands again, the places
@@ -1003,10 +1025,12 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
         replay_max_clip_ms=5000,
         now_racing_linger_ms=REPLAY_LINGER_MS,
     )
+    RaceSettings.objects.filter(event=event).update(replay_rate=REPLAY_RATE)
     lions = scheduled(race_setup(event, groups=(("Lions", 4),))["Lions"], race=False)
     page = login("RaceCoordinator")
     post(page, action="heat.select", roundid=str(lions.pk), heat="1", now_racing="1")
     page.context.add_init_script(RECORD_NOW_RACING)
+    page.context.add_init_script(RIGHT_CLICK_AS_HEAT_1_LANDS)
     open_replay(page)
     page.locator("#inner_url").fill(f"/kiosk.php?page=kiosks/{kiosk}.kiosk")
     proceed(page)
@@ -1016,13 +1040,11 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
     page.wait_for_timeout(RING_FILL_MS)
 
     run_heat(event)
-    expect(board.locator(".k-shown[data-place]")).to_have_count(4, timeout=10_000)
-    page.locator("#click-shield").click(button="right")
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "playing", timeout=5000
+        "data-replay-state", "playing", timeout=15_000
     )
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "watching", timeout=15_000
+        "data-replay-state", "watching", timeout=40_000
     )
     expect(title).to_have_text("Heat 2 of 4", timeout=2 * REPLAY_LINGER_MS + 5000)
 
