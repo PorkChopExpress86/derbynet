@@ -550,14 +550,52 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     assert 0 <= clip["end"] - clip["last"] < 250, clip
 
 
+# Counts the streams the ring's video is given, in `window.ring_streams`,
+# and gives it an empty one the first time, so it stays at readyState 0 with
+# no frame, as WebKit left it now and then under load while the preview
+# played the camera (#653).
+STALL_THE_FIRST_RING_STREAM = """(() => {
+  const media = HTMLMediaElement.prototype;
+  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+  window.ring_streams = 0;
+  Object.defineProperty(media, 'srcObject', {
+    configurable: true,
+    get() { return srcObject.get.call(this); },
+    set(stream) {
+      if (stream && this.getAttribute('aria-hidden') === 'true') {
+        if (!window.ring_streams) stream = new MediaStream();
+        window.ring_streams++;
+      }
+      srcObject.set.call(this, stream);
+    },
+  });
+})()"""
+# Leaves the ring's video with no frame until the ring gives it its stream
+# again after `STALL_MS`, as WebKit's ring video did now and then (#692). A
+# ring that reads its track with a MediaStreamTrackProcessor takes no frame
+# from its video, so the script takes that away, as in WebKit's page.
+STALLED_RING = (STALL_THE_FIRST_RING_STREAM, "delete window.MediaStreamTrackProcessor;")
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    ("init_scripts", "ring_streams"),
+    [((), None), (STALLED_RING, 2)],
+    ids=["ring", "stalled-ring"],
+)
 def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
-    login, event
+    login, event, init_scripts, ring_streams
 ):
     """Acceptance (D18, kept by D159): `replay.trigger` sends a REPLAY with
     no RACE_STARTS, so the clip runs from `skipback` before the finish to
-    the post-roll after it. The ring records 4.5 s first, 0.5 s more than
-    the clip, and the frames get the slack of
+    the post-roll after it. The trigger waits until the ring's oldest frame
+    is 4500 ms old, not a fixed 4500 ms after the page opens: a ring whose
+    video got no frame keeps its first one `STALL_MS` (2000 ms,
+    circular-frame-buffer.js) later (#692, `stalled-ring`). The clip's
+    start, 3000 ms before the finish, then falls
+    `slack = 4500 - 3000 = 1500 ms` or more after the oldest frame. The
+    wait allows `15000 - (STALL_MS + 4500) = 8500 ms` for the camera and
+    the encoder's setup. The frames get the slack of
     `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`."""
     fast_replays(
         event,
@@ -567,8 +605,14 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
         replay_max_clip_ms=12000,
     )
     page = login("RaceCoordinator")
+    for script in init_scripts:
+        page.add_init_script(script)
     open_replay(page)
-    page.wait_for_timeout(4500)
+    page.wait_for_function(
+        "g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= 4500",
+        timeout=15000,
+    )
     post(page, action="replay.trigger")
     page.wait_for_function(
         "g_last_clip !== null && g_last_clip.frames !== undefined", timeout=10000
@@ -580,6 +624,8 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
     assert clip["end"] == clip["finish"] + 1000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
+    # one read: the stalled ring got the empty stream, then the camera's
+    assert page.evaluate("window.ring_streams ?? null") == ring_streams
 
 
 # Sends each command, or right-clicks the shield, in one call, and returns
@@ -1123,28 +1169,6 @@ def test_a_stopped_ring_replaced_leaves_one_video(login, event):
     # one read: as above
     states = page.evaluate("window.__encoders.map((e) => e.state)")
     assert states[:3] == ["closed"] * 3, states
-
-
-# Counts the streams the ring's video is given, in `window.ring_streams`,
-# and gives it an empty one the first time, so it stays at readyState 0 with
-# no frame, as WebKit left it now and then under load while the preview
-# played the camera (#653).
-STALL_THE_FIRST_RING_STREAM = """(() => {
-  const media = HTMLMediaElement.prototype;
-  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
-  window.ring_streams = 0;
-  Object.defineProperty(media, 'srcObject', {
-    configurable: true,
-    get() { return srcObject.get.call(this); },
-    set(stream) {
-      if (stream && this.getAttribute('aria-hidden') === 'true') {
-        if (!window.ring_streams) stream = new MediaStream();
-        window.ring_streams++;
-      }
-      srcObject.set.call(this, stream);
-    },
-  });
-})()"""
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
