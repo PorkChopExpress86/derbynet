@@ -305,17 +305,6 @@ def schedule_reschedule(ctx: LegacyContext) -> None:
 # ----- rosters -------------------------------------------------------------------
 
 
-def _flagged(ctx: LegacyContext, model, prefix: str) -> list:
-    """The rows named by keys `<prefix><id>`, in posted order."""
-    rows = []
-    for key in ctx.args:
-        if key.startswith(prefix):
-            row = ctx.resolve(model, key.removeprefix(prefix))
-            if row is not None and row not in rows:
-                rows.append(row)
-    return rows
-
-
 def _roster_source(ctx: LegacyContext):
     """The round a `roster.new` builds, or None for a `roundid` that names
     no round."""
@@ -325,8 +314,8 @@ def _roster_source(ctx: LegacyContext):
         return FollowOn(round) if round is not None else None
     name = _text(ctx, "classname")
     if name is not None:
-        subgroups = _flagged(ctx, Subgroup, "rankid_")
-        groups = _flagged(ctx, Group, "classid_")
+        subgroups = ctx.flagged(Subgroup, "rankid_")
+        groups = ctx.flagged(Group, "classid_")
         return NewAggregate(name, groups=groups, subgroups=subgroups)
     group = ctx.resolve(Group, _text(ctx, "classid"))
     return FromAggregate(group) if group is not None else None
