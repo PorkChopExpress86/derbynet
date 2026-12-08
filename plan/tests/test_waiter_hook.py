@@ -1,6 +1,8 @@
 """.claude/hooks/refuse-duplicate-waiter.py refuses a foreground `until` or
 `while` loop that sleeps, the waiter #409, #463 and the #494 and #499
-retros typed on a run's log, as #500 did (#500 retro).
+retros typed on a run's log, as #500 did (#500 retro), and a foreground
+`timeout` over 170 s on a followed log, which #556 module 13 typed twice
+(#556 module 13 retro).
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
@@ -125,6 +127,11 @@ class LongFollow(unittest.TestCase):
                         'timeout 2m tail -F log | grep -m1 x',
                         'timeout 600 uv run pytest -n auto',
                         'tail -n 5 log; timeout 300 make',
+                        # PR 708's review: a timeout and a follow in two commands.
+                        'timeout 590 make test; tail -f log',
+                        'timeout 590 tail -n 5 log | head; timeout 5 tail -f log',
+                        'timeout 590 make && tail -F log | grep -m1 x',
+                        'timeout 590 make & tail -f log',
                         "echo 'timeout 590 tail -F log'"):
             with self.subTest(command=command):
                 self.assertIsNone(decision(command))
