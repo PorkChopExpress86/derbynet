@@ -3012,6 +3012,22 @@ def test_no_load_runs_pytest_with_no_busy_loops(tmp_path, loops, options, counte
     assert ("Under load (2 loops): " in out) == (counted == 2), out
 
 
+def test_the_run_prints_the_load_averages_at_its_start_and_end(tmp_path):
+    """A flake ticket's acceptance box asks for the load averages beside the
+    summary line (#661 retro): the script prints /proc/loadavg's three at
+    the run's start and end, before pytest's summary."""
+    code, out, _ = load_run_of(tmp_path, "    pass", loops="--loops 1")
+    assert code == 0, out
+    average = r"\d+\.\d\d \d+\.\d\d \d+\.\d\d"
+    shown_line = (
+        rf"Load average \(1, 5, 15 min\): {average} at the start, {average} at the end"
+    )
+    lines = out.splitlines()
+    shown = [n for n, line in enumerate(lines) if re.fullmatch(shown_line, line)]
+    assert len(shown) == 1, out
+    assert shown[0] < next(n for n, line in enumerate(lines) if "2 passed" in line), out
+
+
 def test_a_no_load_step_reruns_a_network_change_alone_and_passes(tmp_path):
     """D138: a hand-off step that fails only on a changed network, with
     veth lines over its run, reruns the failed file alone and exits 0; the
