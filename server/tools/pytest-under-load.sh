@@ -278,8 +278,9 @@ elif [ "$LINE_STATE" != took ] && [ "$LINE_STATE" != held ]; then
 fi
 trap - ERR
 refuse_used_folder
-# One write of the whole text.
-if [ "$LINE_STATE" != held ]; then
+# One write of the whole text, by a waiter: a run that took the lock in
+# line_join wrote its lines there (#658).
+if [ "$LINE_STATE" = queued ]; then
   printf 'pid %s, since %s\ncwd %s\nhead %s\nargs %s\n' \
     "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$ALL_ARGS" >"$LOCK"
 fi

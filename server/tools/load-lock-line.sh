@@ -106,9 +106,13 @@ line_scan() {
 }
 
 # Takes the load lock on fd 9 at once when no one waits in the line and no
-# one holds it, leaving ENTRY empty and LINE_STATE `took`; otherwise adds an
-# entry of KIND (hand-off or load-run) holding TEXT, sets ENTRY, and ends
-# with LINE_STATE `queued`.  Called as `line_join KIND TEXT`.
+# one holds it, writes TEXT to LOCK as the holder's lines, leaving ENTRY
+# empty and LINE_STATE `took`; otherwise adds an entry of KIND (hand-off or
+# load-run) holding TEXT, sets ENTRY, and ends with LINE_STATE `queued`.
+# Called as `line_join KIND TEXT`.  The took path writes before it leaves
+# the mutex, as a waiter that takes the lock writes before it leaves the
+# line: a waiter that joined after the mutex and before a later write
+# printed the record of the run before this one (#658).
 line_join() {
   LINE_STATE=
   # The script has opened LOCK on fd 9, so it exists and realpath needs no
@@ -123,6 +127,8 @@ line_join() {
   line_scan
   # `7>&- 8>&-`: the try's flock gets no copy of the mutex or an entry.
   if [ ${#LINE_ENTRIES[@]} = 0 ] && flock -n -x 9 7>&- 8>&-; then
+    # One write of the whole text.
+    printf '%s\n' "$2" >"$LOCK"
     exec 7>&-
     LINE_STATE=took
     return

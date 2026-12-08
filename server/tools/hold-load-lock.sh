@@ -115,8 +115,11 @@ elif [ "$LINE_STATE" != took ]; then
   line_fail "the join gave no place and no lock"
 fi
 trap - ERR
-printf 'pid %s, since %s\ncwd %s\nhead %s\nargs hold-load-lock.sh: %s\n' \
-  "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$*" >"$LOCK"
+# A run that took the lock in line_join wrote its lines there (#658).
+if [ "$LINE_STATE" = queued ]; then
+  printf 'pid %s, since %s\ncwd %s\nhead %s\nargs hold-load-lock.sh: %s\n' \
+    "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$*" >"$LOCK"
+fi
 # Out of the line, now that it holds the lock.
 line_leave
 
