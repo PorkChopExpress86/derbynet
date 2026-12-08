@@ -191,15 +191,15 @@ def _write_event_rows(ctx, folder):
     )
 
 
-def _copy_event_media(media_from, event):
-    """Copy a zip's imagery and slides into `event`'s folder, and its whole
-    photo folders into the event's photo folders, where a file already there
-    stays. The import calls it after the commit."""
+def _copy_event_media(media_from, event_ref):
+    """After the commit, copy a zip's imagery and slides into the folder of
+    `event_ref`, the report's `event` dict (`id`, `slug`), and its whole photo
+    folders into the event's photo folders, where a file already there stays."""
     for media in EVENT_MEDIA:
-        _copy_tree(media_from / media, event_dir(event["slug"]) / media)
+        _copy_tree(media_from / media, event_dir(event_ref["slug"]) / media)
     # The photos no racer shows, which the import's photo step leaves
     # behind: a zip carries the whole folders (#212 review).
-    folders = RaceSettings.objects.get(event_id=event["id"])
+    folders = RaceSettings.objects.get(event_id=event_ref["id"])
     for media, field in (
         ("racers", "photo_directory"),
         ("cars", "car_photo_directory"),
