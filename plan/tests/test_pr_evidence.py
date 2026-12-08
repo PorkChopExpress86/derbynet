@@ -911,6 +911,19 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
                 self.assertFalse(TOOL.still_open_lists_nothing(f'Part of #61.\n\n{lines}\n'))
 
 
+class MissingBody(IssueStandIn, unittest.TestCase):
+    def test_a_body_the_container_cannot_see_names_the_drafts_folder(self):
+        """#670's implementer gave a body in the session scratchpad, which
+        dev.sh does not mount, and got a FileNotFoundError traceback (#670
+        retro)."""
+        done = self.run_tool('--check', str(self.tmp / 'nowhere.md'))
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertEqual(done.stderr,
+                         f"pr-evidence: no body at {self.tmp / 'nowhere.md'}: the tool runs in"
+                         " server/tools/dev.sh, which mounts the checkout and"
+                         " ~/.cache/derbynet-drafts/ only; draft the body there\n")
+
+
 class BodyLength(IssueStandIn, unittest.TestCase):
     """A ticket PR's body runs 40 lines at most (plan/implement-all-tickets.md,
     PR step 1); #556 module 10's draft ran to 42 after its own --check passed."""
@@ -925,6 +938,19 @@ class BodyLength(IssueStandIn, unittest.TestCase):
                          done.stdout + done.stderr)
         done = self.check(self.body(41))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:],
+                         ["the body runs 41 lines, over the 40 a ticket PR's body may run "
+                          "(plan/implement-all-tickets.md, PR step 1): cut it"])
+
+    def test_the_attribution_line_and_the_blank_above_it_are_not_counted(self):
+        """#670's body passed at 40 lines, and the footer every PR body
+        carries, which the implementer never sees, made the posted body 42
+        (#670 retro)."""
+        footer = '\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n'
+        done = self.check(self.body(40) + '\nPart of #61.\n' + footer, link=False)
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+        done = self.check(self.body(41) + '\nPart of #61.\n' + footer, link=False)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ["the body runs 41 lines, over the 40 a ticket PR's body may run "
                           "(plan/implement-all-tickets.md, PR step 1): cut it"])
