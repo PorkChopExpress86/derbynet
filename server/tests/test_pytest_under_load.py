@@ -1341,6 +1341,16 @@ PAUSE_AT = (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_pause_reaches_its_limit(tmp_path):
+    """Fails a test whose `tmp_path` holds a `limit-NAME` once it ends, as
+    an error at teardown: a pause no step let go, which ran to its 30 s
+    limit, as #655's test did until #605's finish() let it go (#605
+    retro)."""
+    yield
+    assert not sorted(path.name for path in tmp_path.rglob("limit-*"))
+
+
 def logged_kill(tmp_path):
     """The environment that gives a script LOGGED_KILL and PAUSE_AT's
     pause_at, writing into `tmp_path`."""
