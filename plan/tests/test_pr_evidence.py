@@ -108,14 +108,12 @@ class IssueStandIn:
                       f'print("https://github.com/o/r/issues/61")\n'
                       f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
         gh.chmod(0o755)
-        # The claims and ranking checks read this checkout's diff (ClaimsCheck
-        # and RankingCheck test them): a stand-in that passes keeps these
-        # tests on the checks they name.
+        # The claims check reads this checkout's diff (ClaimsCheck tests it):
+        # a stand-in that passes keeps these tests on the checks they name.
         claims = self.tmp / 'claims'
         claims.write_text('#!/bin/sh\nexit 0\n')
         claims.chmod(0o755)
-        self.env = {**os.environ, 'GH': str(gh), 'CLAIMS_CHECK': str(claims),
-                    'RANKING_CHECK': str(claims)}
+        self.env = {**os.environ, 'GH': str(gh), 'CLAIMS_CHECK': str(claims)}
 
     def run_tool(self, *argv):
         return subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '61', *argv],
@@ -1683,6 +1681,20 @@ class RankingRows(unittest.TestCase):
             TOOL.unnamed_rows('`server/core/models.py` and awards/models.py swap.', notes, ('', '')),
             [])
 
+    def test_a_module_s_own_path_names_it_though_another_ends_in_it(self):
+        """`awards/__init__.py` is a tail of `ui/awards/__init__.py`, which
+        no path named alone (PR 708's review)."""
+        tsvs = (self.tsv(['awards/__init__.py', 'ui/awards/__init__.py']),
+                self.tsv([('awards/__init__.py', 2), ('ui/awards/__init__.py', 2)]))
+        for body in ('`ui/awards/__init__.py`.', '`server/ui/awards/__init__.py`.'):
+            with self.subTest(body=body):
+                self.assertEqual(TOOL.unnamed_rows(body, ('', ''), tsvs),
+                                 ['awards/__init__.py cells changed'])
+        self.assertEqual(TOOL.unnamed_rows('`awards/__init__.py`.', ('', ''), tsvs),
+                         ['ui/awards/__init__.py cells changed'])
+        self.assertEqual(TOOL.unnamed_rows('`__init__.py`.', ('', ''), tsvs),
+                         ['awards/__init__.py cells changed', 'ui/awards/__init__.py cells changed'])
+
     def test_a_tsv_row_the_drift_changed_is_refused_until_named(self):
         """PR 703's TSV row for message-poller.js changed by master's drift,
         and its body named it only after review."""
@@ -1701,22 +1713,27 @@ class RankingRows(unittest.TestCase):
 
 
 class RankingCheck(unittest.TestCase):
-    """Given an issue, main() reads the note and the TSV at the head and at
-    its merge base with origin/master, from the git of the checkout it sits
-    in. The issue is #1, with no line that asks for evidence."""
+    """Given #556, main() reads the note and the TSV at the head and at its
+    merge base with origin/master, from the git of the checkout it sits in,
+    with that checkout's affected-tests. The issue has no line that asks for
+    evidence."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         self.repo = self.tmp / 'repo'
-        self.write(RankingRows.top(['a/one.py', 'a/two.py']), RankingRows.tsv(['a/one.py', 'a/two.py']))
+        (self.repo / 'plan' / 'bin').mkdir(parents=True)
+        shutil.copy(AFFECTED_TESTS, self.repo / 'plan' / 'bin' / 'affected-tests')
+        (self.repo / '.gitignore').write_text('__pycache__/\n')
+        self.write(RankingRows.top(['a/one.py', 'a/two.py']),
+                   RankingRows.tsv(['a/one.py', 'a/two.py']))
         self.git('init', '-q', '-b', 'master')
         self.git('add', '.')
         self.git('commit', '-q', '-m', 'base')
         self.git('update-ref', 'refs/remotes/origin/master', 'HEAD')
-        self.git('checkout', '-q', '-b', 'issue-1-one')
+        self.git('checkout', '-q', '-b', 'issue-556-one')
         self.write(RankingRows.top(['a/two.py']), RankingRows.tsv([('a/one.py', 2), 'a/two.py']))
-        self.git('commit', '-q', '-am', 'One (#1)')
+        self.git('commit', '-q', '-am', 'One (#556)')
         self.head = self.git('rev-parse', 'HEAD')
         claims = self.tmp / 'claims'
         claims.write_text('#!/bin/sh\nexit 0\n')
@@ -1734,19 +1751,20 @@ class RankingCheck(unittest.TestCase):
         (self.repo / 'plan' / 'notes' / 'deslop.md').write_text(note)
         (self.repo / 'plan' / 'notes' / 'deslop-ranking.tsv').write_text(rows)
 
-    def git(self, *argv):
-        env = {'PATH': os.environ['PATH'], 'HOME': str(self.tmp)}
+    def git(self, *argv, committer='t@example.com'):
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.tmp),
+               'GIT_COMMITTER_EMAIL': committer}
         return subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c',
                                'user.email=t@example.com', '-c', 'commit.gpgsign=false', *argv],
                               check=True, env=env, capture_output=True, text=True).stdout.strip()
 
-    def check(self, text, *argv, issue=('1',)):
+    def check(self, text, *argv, issue='556'):
         body = self.tmp / 'body.md'
-        body.write_text(f'{text}\n\nPart of #1.\n')
+        body.write_text(f'{text}\n\nPart of #{issue}.\n')
         out = io.StringIO()
         with unittest.mock.patch.object(TOOL, 'ROOT', str(self.repo)), \
                 contextlib.redirect_stdout(out):
-            code = TOOL.main([*issue, '--check', str(body), *argv])
+            code = TOOL.main([issue, '--check', str(body), *argv])
         return code, out.getvalue()
 
     def test_a_body_missing_a_moved_row_fails_and_one_naming_each_passes(self):
@@ -1757,42 +1775,58 @@ class RankingCheck(unittest.TestCase):
                 self.assertIn('a ranking row the diff changes, not named in the body, '
                               'a/one.py 1→out\n', out)
                 self.assertIn('not named in the body, a/one.py cells changed\n', out)
-                self.assertIn('name each row by its path (git diff origin/master...'
-                              f'{argv[-1] if argv else "HEAD"} -- plan/notes/', out)
+                self.assertIn('the names can all go on one line of the body (git diff '
+                              f'origin/master...{argv[-1] if argv else "HEAD"} -- plan/notes/',
+                              out)
                 code, out = self.check('`a/one.py` leaves, `two.py` moves up.', *argv)
                 self.assertEqual(code, 0, out)
 
-    def test_a_retro_s_body_checked_with_no_issue_is_not_read(self):
-        """A change to the ranking tool reranks hundreds of rows."""
-        code, out = self.check('No module.', issue=())
+    def test_another_ticket_s_body_is_not_read(self):
+        """Nor a retro's: a change to the ranking tool reranks hundreds of
+        rows, and PR 708's review saw ticket 61 refused for master's rows."""
+        code, out = self.check('No module.', issue='61')
         self.assertEqual(code, 0, out)
-        self.assertNotIn('ranking row', out)
-        stand_in = self.tmp / 'ranking'
-        stand_in.write_text('#!/bin/sh\necho refused\nexit 1\n')
-        stand_in.chmod(0o755)
-        with unittest.mock.patch.dict(os.environ, {'RANKING_CHECK': str(stand_in)}):
-            code, out = self.check('No module.', issue=())
-        self.assertEqual((code, 'refused' in out), (0, False), out)
+        self.assertNotIn('ranking', out)
 
-    def test_a_head_on_master_changes_no_row(self):
+    def test_a_branch_that_changes_neither_file_passes(self):
+        """Over a stale origin/master too, when master's PR since changed
+        neither."""
         self.git('checkout', '-q', 'master')
+        (self.repo / 'other.txt').write_text('x\n')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'Other (#9)', committer='noreply@github.com')
+        self.git('checkout', '-q', '-b', 'issue-556-two')
+        (self.repo / 'unrelated.txt').write_text('x\n')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'Two (#556)')
         code, out = self.check('No module.')
         self.assertEqual(code, 0, out)
 
-    def test_a_checkout_with_no_origin_master_is_refused(self):
+    def test_a_stale_origin_master_asks_for_a_fetch(self):
+        """PR 708's review: a branch cut from a master whose merged PR moved
+        rows, checked against an origin/master from before that PR, was
+        refused for those rows. A merged PR's commit is GitHub's."""
+        self.git('checkout', '-q', 'master')
+        self.write(RankingRows.top(['a/two.py', 'a/one.py']), RankingRows.tsv(['a/two.py']))
+        self.git('commit', '-q', '-am', 'Moved (#9)', committer='noreply@github.com')
+        self.git('checkout', '-q', '-b', 'issue-556-two')
+        (self.repo / 'unrelated.txt').write_text('x\n')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'Two (#556)')
+        code, out = self.check('No module.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('origin/master is older than the branch\'s base: run `git fetch origin`',
+                      out)
+        self.assertNotIn('ranking row', out)
+        self.git('update-ref', 'refs/remotes/origin/master', 'master')
+        code, out = self.check('No module.')
+        self.assertEqual(code, 0, out)
+
+    def test_a_checkout_with_no_origin_master_asks_for_a_fetch(self):
         self.git('update-ref', '-d', 'refs/remotes/origin/master')
         code, out = self.check('`a/one.py`, `a/two.py`.')
         self.assertEqual(code, 1, out)
-        self.assertIn('the ranking check cannot read origin/master...HEAD in', out)
-
-    def test_the_stand_in_s_failure_fails_the_check_with_its_output(self):
-        stand_in = self.tmp / 'ranking'
-        stand_in.write_text('#!/bin/sh\necho "body $1 head $2"\nexit 1\n')
-        stand_in.chmod(0o755)
-        with unittest.mock.patch.dict(os.environ, {'RANKING_CHECK': str(stand_in)}):
-            code, out = self.check('`a/one.py`, `a/two.py`.', '--head', self.head)
-        self.assertEqual(code, 1, out)
-        self.assertIn(f'body {self.tmp / "body.md"} head {self.head}\n', out)
+        self.assertIn('run `git fetch origin` and check again', out)
 
 
 if __name__ == '__main__':

@@ -204,27 +204,15 @@ blank lines above it are not counted: the lead adds that footer after the
 implementer's check, and #670's body passed at 40 and was refused at 42
 (#670 retro). A retro's body, checked with no issue, has no limit.
 
-Given <issue>, `--check` also refuses a body that leaves out a ranking row
-the diff from origin/master changes: a module whose rank in plan/notes/deslop.md's top
-table moves, or that enters or leaves it (RANKING_NOTE, `moved_rows`), and a
-module whose row of deslop-ranking.tsv changes, appears or goes
-(RANKING_TSV, `changed_rows`). The body names a module by its path, a tail
-of it from a / on (`awards/list.html`), or a longer path ending in it, so
-long as that path names no other module of the same table, or of the TSV
-(`models.py` names neither `core/models.py` nor `awards/models.py`). #556
-module 11's body (PR 703) left out the TSV row master's drift changed,
-`message-poller.js`, until review, and the 16 top-table rows that moved up;
-module 13's draft (PR 707) said "No row outside this PR's files moves" when
-14 rows had moved up and 4 had entered, though its brief asked for every
-moved row (#556 module 13 retro). The two files are read at the head
-(`--head`, `--pr`, else HEAD) and at its merge base with origin/master, from
-the git of this checkout. The tests stand a command in for the check with
-`RANKING_CHECK`, as for `CLAIMS_CHECK`. A retro's body, checked with no
-issue, is not read: a retro that changes the ranking tool can rewrite every
-row, as PR 621's did all 539. Of the eight merged #556 module bodies that
-rerank, from PR 583 to PR 703, it refuses each, since each left out rows
-that moved up; PR 707's passes. The limit left: a module named anywhere in
-the body passes, in a sentence that gets its move wrong too.
+Given #556 (RANKING_ISSUE), `--check` also refuses a body that leaves out a
+module whose rank in plan/notes/deslop.md's top table, or whose row of
+deslop-ranking.tsv, the branch's commits change, as plan/notes/deslop.md's
+"The PR shows" gives the rule and how a body names a module (#556 module 13
+retro). It reads both files at the head and at its merge base with
+origin/master, in this checkout's git, and asks for `git fetch origin`
+instead when there is no merge base or a merged PR's commit (committed by
+GitHub) lies between, since origin/master is then older than the branch's
+base.
 
 A body the tool cannot open is refused with the folders dev.sh mounts:
 #670's implementer gave one in the session scratchpad and got a traceback.
@@ -232,7 +220,7 @@ A body the tool cannot open is refused with the folders dev.sh mounts:
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a line whose result is a run not ended, on a local file the
 prose cites, on a body that names only commits of PR N older than its last
-that is no merge, on a moved ranking row it does not name, on a CI load
+that is no merge, on a ranking row of #556 it does not name, on a CI load
 item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
@@ -369,6 +357,9 @@ CLAIMS_BASE = "origin/master"
 # ...`), and a path a body names an app file by (#556 module 13 retro).
 RANKING_NOTE = "plan/notes/deslop.md"
 RANKING_TSV = "plan/notes/deslop-ranking.tsv"
+RANKING_ISSUE = "556"
+# The committer of every merged PR's squash commit on master.
+GITHUB_COMMITTER = "noreply@github.com"
 RANK_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|", re.MULTILINE)
 # A diff line's + or - may lead it.
 APP_PATH = re.compile(r"(?<![\w./])[\w.][\w.-]*(?:/[\w.-]+)*\.(?:py|js|html|css)(?![\w/-])")
@@ -912,15 +903,16 @@ def changed_rows(before: str, after: str) -> list[tuple[str, str]]:
 
 
 def unnamed(body: str, rows: list[tuple[str, str]], modules: set[str]) -> list[str]:
-    """`module how` for each of `rows` whose module the body names by no path
-    that names it alone among `modules`."""
-    def fits(path: str, module: str) -> bool:
-        return path == module or module.endswith("/" + path) or path.endswith("/" + module)
-
-    paths = [path for path in set(APP_PATH.findall(body))
-             if sum(fits(path, module) for module in modules) == 1]
-    return [f"{module} {how}" for module, how in rows
-            if not any(fits(path, module) for path in paths)]
+    """`module how` for each of `rows` whose module the body names by no path.
+    A path names the longest module it is or ends in (`server/ui/awards/
+    __init__.py` names `ui/awards/__init__.py`); a path no module ends in names
+    the one module that ends in it, if only one does (`list.html`)."""
+    named = set()
+    for path in set(APP_PATH.findall(body)):
+        whole = [m for m in modules if path == m or path.endswith("/" + m)]
+        tails = [m for m in modules if m.endswith("/" + path)]
+        named.update([max(whole, key=len)] if whole else tails if len(tails) == 1 else [])
+    return [f"{module} {how}" for module, how in rows if module not in named]
 
 
 def unnamed_rows(body: str, notes: tuple[str, str], tsvs: tuple[str, str]) -> list[str]:
@@ -933,29 +925,32 @@ def unnamed_rows(body: str, notes: tuple[str, str], tsvs: tuple[str, str]) -> li
 
 def ranking_check(body: str, head: str | None) -> tuple[int, str]:
     """`unnamed_rows` for RANKING_NOTE and RANKING_TSV at the head and at its
-    merge base with origin/master, in this checkout's git: 1 and a line for
-    each, or 1 and why git cannot read them."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    ref = head or "HEAD"
-
-    def git(*argv: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", ROOT, *argv], capture_output=True, text=True,
-                              env=env)
-
-    base = git("merge-base", CLAIMS_BASE, ref)
-    if base.returncode:
-        return 1, (f"the ranking check cannot read {CLAIMS_BASE}...{ref} in {ROOT}: "
-                   f"{base.stderr.strip()}\n")
-    notes, tsvs = ([git("show", f"{at}:{path}").stdout for at in (base.stdout.strip(), ref)]
-                   for path in (RANKING_NOTE, RANKING_TSV))
+    merge base with origin/master, when the commits between change either:
+    1 and a line for each row, or 1 and "git fetch origin" when there is no
+    merge base or a commit GitHub made (a merged PR) lies between, which
+    means origin/master is older than the master the branch holds."""
+    tool, ref = affected_tests(), head or "HEAD"
+    try:
+        base = tool.git(ROOT, "merge-base", CLAIMS_BASE, ref).strip()
+    except subprocess.CalledProcessError:
+        base = None
+    files = (RANKING_NOTE, RANKING_TSV)
+    if base and not tool.git(ROOT, "diff", "--name-only", base, ref, "--", *files).strip():
+        return 0, ""
+    fetch = (f"the ranking check reads {CLAIMS_BASE}...{ref} in {ROOT}, and {CLAIMS_BASE} "
+             "is older than the branch's base: run `git fetch origin` and check again\n")
+    if not base or GITHUB_COMMITTER in tool.git(ROOT, "log", "--format=%ce", f"{base}..{ref}"):
+        return 1, fetch
+    notes, tsvs = ([tool.git(ROOT, "show", f"{at}:{path}") for at in (base, ref)]
+                   for path in files)
     with open(body, encoding="utf-8") as f:
         rows = unnamed_rows(f.read(), tuple(notes), tuple(tsvs))
     if not rows:
         return 0, ""
     return 1, "".join(f"a ranking row the diff changes, not named in the body, {row}\n"
                       for row in rows) + (
-        f"name each row by its path (git diff {CLAIMS_BASE}...{ref} -- plan/notes/; "
-        "#556 module 13 retro)\n")
+        f"name each row by its path; the names can all go on one line of the body (git diff "
+        f"{CLAIMS_BASE}...{ref} -- plan/notes/; #556 module 13 retro)\n")
 
 
 def main(argv: list[str]) -> int:
@@ -1059,11 +1054,7 @@ def main(argv: list[str]) -> int:
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
     ranking_failed, ranking_said = 0, ""
-    stand_in = os.environ.get("RANKING_CHECK")
-    if args.issue and stand_in:
-        done = subprocess.run([stand_in, args.check, head or ""], capture_output=True, text=True)
-        ranking_failed, ranking_said = done.returncode, done.stdout + done.stderr
-    elif args.issue:
+    if args.issue == RANKING_ISSUE:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
