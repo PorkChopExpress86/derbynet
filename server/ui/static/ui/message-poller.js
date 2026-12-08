@@ -159,9 +159,8 @@ function MessagePoller(recipient, on_message, topics) {
     this.send_message = function (message_json) {
       sending = sending.then(function () {
         var abort = new AbortController();
-        var timer = setTimeout(function () { abort.abort(); }, SEND_MS);
-        return post_action({action: 'message.send', message: message_json}, abort.signal)
-          .finally(function () { clearTimeout(timer); });
+        setTimeout(function () { abort.abort(); }, SEND_MS);
+        return post_action({action: 'message.send', message: message_json}, abort.signal);
       }).catch(function (e) { console.log('message.send failed', e); });
     };
 
