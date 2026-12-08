@@ -8,20 +8,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SERVER = Path(__file__).resolve().parents[1]
 
 
-def start(tmp_path, test_file, failed_ids=True):
+def start(tmp_path, test_file, failed_ids="failed-ids.txt", workers="2"):
     """pytest with xdist workers (`-n 2`) on `test_file` in tmp_path, with the root
-    conftest loaded as a plugin, since a file outside server/ loads none."""
+    conftest loaded as a plugin, since a file outside server/ loads none.
+    DERBYNET_FAILED_IDS_FILE is `failed_ids` in tmp_path, or unset for None."""
     (tmp_path / "test_x.py").write_text(test_file)
     env = {**os.environ, "PYTHONPATH": str(SERVER)}
     env["DJANGO_SETTINGS_MODULE"] = "derbynet.settings"
     if failed_ids:
-        env["DERBYNET_FAILED_IDS_FILE"] = str(tmp_path / "failed-ids.txt")
+        env["DERBYNET_FAILED_IDS_FILE"] = str(tmp_path / failed_ids)
     return subprocess.Popen(
         [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider"]
-        + ["-n", "2", "test_x.py"],
+        + ["-n", workers, "test_x.py"],
         cwd=tmp_path,
         env=env,
         stdout=subprocess.PIPE,
@@ -78,8 +81,27 @@ def test_a_failure_is_named_before_the_run_ends(tmp_path):
 
 def test_a_run_without_the_variable_writes_nothing(tmp_path):
     """Without DERBYNET_FAILED_IDS_FILE a failure ends the run as before."""
-    run = start(tmp_path, "def test_fails():\n    assert False\n", failed_ids=False)
+    run = start(tmp_path, "def test_fails():\n    assert False\n", failed_ids=None)
     out, _ = run.communicate(timeout=120)
     assert run.returncode == 1, out
     assert "1 failed" in out and "INTERNALERROR" not in out, out
     assert not (tmp_path / "failed-ids.txt").exists()
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_file_it_cannot_write_leaves_the_outcome_alone(tmp_path, workers):
+    """A diagnostic file in a folder that does not exist changes neither
+    the run's exit status nor its counts, and is named once, not per
+    failure (PR 704's review): the open raised INTERNALERROR, exit 3."""
+    run = start(
+        tmp_path,
+        "def test_passes():\n    pass\n\n\n"
+        "def test_fails():\n    assert False\n\n\n"
+        "def test_fails_too():\n    assert False\n",
+        failed_ids="missing/failed-ids.txt",
+        workers=workers,
+    )
+    out, _ = run.communicate(timeout=120)
+    assert run.returncode == 1, out
+    assert "2 failed, 1 passed" in out and "INTERNALERROR" not in out, out
+    assert out.count("FailedIds cannot write") == 1, out

@@ -24,10 +24,11 @@
 # server/, or DERBYNET_LOAD_RUN_DIR, which must be new or empty: pytest.log
 # and junit.xml, and failed-ids.txt, where conftest.py appends each failed
 # test's node id as it fails, so a run stopped before pytest's summary and
-# junit still names them: #653's stopped run kept its F and E results
-# unnamed (#556 retro).  At the end it prints the load averages at the run's start
-# and end, pytest's summary lines, with -rfE's
-# list of failures and errors, and the log's path.  It exits with pytest's
+# junit still names them; it is created at the first failure, so a run with
+# none has no such file.  #653's stopped run kept its F and E results
+# unnamed (#556 retro).  At the end it prints the load averages at the
+# run's start and end, pytest's summary lines, with -rfE's list of failures
+# and errors, and the log's path.  It exits with pytest's
 # status, unless a rerun after net::ERR_NETWORK_CHANGED passes the run
 # (below), or a file git does not ignore, or HEAD, changes while it runs: then it names
 # them and exits 2, since the run read no commit (#553 retro).  Run it with
@@ -301,7 +302,7 @@ else
   echo "Under load ($LOOPS loops): ${RUNNER[*]} $*"
 fi
 echo "Log: $OUT/pytest.log"
-echo "Failed tests as they fail: $OUT/failed-ids.txt"
+echo "Failed tests as they fail: $OUT/failed-ids.txt (created at the first failure)"
 echo "Load lock: $LOCK"
 # Each tracked file that differs from HEAD and each untracked file git does
 # not ignore, with its content's hash, and HEAD itself, so an edit, a new

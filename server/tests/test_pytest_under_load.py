@@ -273,7 +273,11 @@ def test_its_pytest_writes_failed_ids_into_the_run_folder(tmp_path):
     summary = (tmp_path / "out").read_text()
     assert result.returncode == 0, summary
     assert (tmp_path / "seen").read_text() == f"{run_dir}/failed-ids.txt"
-    assert f"Failed tests as they fail: {run_dir}/failed-ids.txt\n" in summary
+    assert (
+        f"Failed tests as they fail: {run_dir}/failed-ids.txt"
+        " (created at the first failure)\n"
+    ) in summary
+    assert not (run_dir / "failed-ids.txt").exists()
 
 
 # A stub test that holds its run open until the test writes `go` beside it,

@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 
@@ -130,16 +131,23 @@ class FailedIds:
     """Appends each failed test's node id to a file as its report comes in,
     so a run stopped before its summary and junit still names them:
     #653's stopped load run kept its F and E results with no names (#556
-    retro). Under xdist the controller gets every worker's reports."""
+    retro). Under xdist the controller gets every worker's reports. A file
+    it cannot write changes nothing in the run: it names the error once on
+    stderr and writes no more (PR 704's review)."""
 
     def __init__(self, path):
         self.path = path
+        self.broken = False
 
     def pytest_runtest_logreport(self, report):
-        if report.failed:
+        if report.failed and not self.broken:
             kind = "FAILED" if report.when == "call" else f"ERROR at {report.when}"
-            with open(self.path, "a") as f:
-                f.write(f"{kind} {report.nodeid}\n")
+            try:
+                with open(self.path, "a") as f:
+                    f.write(f"{kind} {report.nodeid}\n")
+            except OSError as e:
+                self.broken = True
+                sys.stderr.write(f"FailedIds cannot write {self.path}: {e}\n")
 
 
 def pytest_configure(config):
