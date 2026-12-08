@@ -570,12 +570,13 @@ STALL_RING_STREAMS = """(() => {
     },
   });
 })()"""
-# Leaves the ring's video with no frame through its first two streams, so
-# its first frame comes after the ring gives it the stream a second time,
-# `2 * STALL_MS` after it was made: WebKit's ring video went without a frame
-# now and then (#692), and a stream given again may go without one too. A
-# ring that reads its track with a MediaStreamTrackProcessor takes no frame
-# from its video, so the script takes that away, as in WebKit's page.
+# Leaves the ring's video with no frame through its first two streams, as
+# WebKit's ring video went without a frame now and then (#692), so its first
+# frame comes at least `2 * STALL_MS` after the ring was made. Two, not one,
+# so that frame comes after 4.5 s of page time, where a wait that took a
+# ring with no frame for a full one would trigger on an empty ring. A ring
+# that reads its track with a MediaStreamTrackProcessor takes no frame from
+# its video, so the script takes that away, as in WebKit's page.
 STALLED_RING = (STALL_RING_STREAMS % 2, "delete window.MediaStreamTrackProcessor;")
 
 
