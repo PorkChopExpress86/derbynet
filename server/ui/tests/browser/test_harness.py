@@ -821,6 +821,8 @@ def test_the_barrier_outwaits_a_shortened_drain_timeout(page, event, monkeypatch
     monkeypatch.setattr(Route, "fulfill", late)
     monkeypatch.setattr(InFlight, "TIMEOUT_MS", 300)
     assert _settle(page) == []
+    assert conftest.BARRIER_TIMEOUT_MS / 1000 - LATE_S == pytest.approx(8.7)
+    assert LATE_S - InFlight.TIMEOUT_MS / 1000 == pytest.approx(1.0)
 
 
 def test_the_settle_sends_no_barrier_from_a_blank_page(page):
