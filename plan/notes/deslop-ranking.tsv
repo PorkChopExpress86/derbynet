@@ -1,7 +1,6 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0		
 racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
 racing/services/schedule.py	234	95	5	0	0		1		0		
 core/models.py	289	136	4	22	0		1		0		
@@ -38,6 +37,7 @@ legacy_api/views.py	251	146	8	0	0		0		0
 racing/services/finals.py	504	197	8	1	0		0		0		
 racing/services/playlist.py	933	451	8	2	0		0		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
 racing/engine/scheduling/adjuster.py	542	324	7	1	0		0		0		NodeBudget (server/racing/engine/tests/reschedule_replay.py, server/racing/engine/tests/test_adjuster.py, server/racing/engine/tests/test_close_lanes.py, server/racing/engine/tests/test_reschedule_determinism.py, server/racing/engine/tests/test_reschedule_properties.py, server/racing/engine/tests/test_reschedule_quirks.py, server/racing/services/tests/test_reschedule.py, server/racing/services/tests/test_reschedule_replay.py, server/ui/tests/test_kiosk_pages.py)
+transfer/importer.py	354	178	7	0	0		0		0		
 transfer/snapshot.py	601	168	7	0	0		0		0		
 ui/groups/views.py	741	351	7	0	0		0		0		
 awards/listing.py	306	138	6	0	0		0		0		
