@@ -1058,7 +1058,7 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
     goes once its solicitation's request has ended. A slow solicitation,
     held for `hold_ms`, reaches the camera first, and the camera drops the
     viewer on its bye; when each message was its own request, the bye came
-    first. A request that never ends is given up after SEND_MS, and the bye
+    first. A request that never ends holds the bye for SEND_MS, and the bye
     goes then. The camera, which never got that solicitation, counts only
     the viewer that replaced it. The bye gets SEND_MS plus the 20 s the
     other waits here give."""
@@ -1071,7 +1071,7 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
     camera_log = []
     camera.on("console", lambda message: camera_log.append(message.text))
     # Records each message.send's type, viewer, start and end, and holds the
-    # first solicitation for `hold_ms`, or until the page gives it up.
+    # first solicitation for `hold_ms`, or for good.
     page.evaluate(
         """(hold_ms) => {
           const fetch = window.fetch;
@@ -1087,8 +1087,7 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
             window.__sends.push(send);
             let reply = fetch;
             if (first && hold_ms === null) {
-              reply = () => new Promise((_, reject) => init.signal.addEventListener(
-                'abort', () => reject(init.signal.reason)));
+              reply = () => new Promise(() => {});
             } else if (first) {
               reply = (u, i) => new Promise((resolve) => setTimeout(resolve, hold_ms))
                 .then(() => fetch(u, i));
@@ -1118,7 +1117,6 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
           window.__sends.find((s) => s.type == type && s.viewer == viewer))""",
         viewer,
     )
-    assert bye["start"] >= solicitation["end"]
     camera.wait_for_function(
         "(viewer) => [...document.querySelectorAll('#log p')].some((p) =>"
         " p.textContent.includes('bye from ' + viewer))",
@@ -1129,11 +1127,13 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
     said_bye = f"<= bye from {viewer}"
     received = [line for line in camera_log if line in (solicited, said_bye)]
     if hold_ms is None:
+        assert "end" not in solicitation
         assert bye["start"] - solicitation["start"] >= send_ms
         # one read: the camera got the bye, and the request it gave up never went
         assert received == [said_bye]
     else:
         assert solicitation["end"] - solicitation["start"] >= hold_ms
+        assert bye["start"] >= solicitation["end"]
         # one read: the camera logged both before the bye's line above
         assert len(received) == 2
         assert received[0] == solicited

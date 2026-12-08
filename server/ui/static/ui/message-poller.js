@@ -61,22 +61,22 @@ function php_form_fields(value, prefix, out) {
   return out;
 }
 
-// POST `fields` to action.php, resolving to the parsed reply. `signal`, if
-// given, aborts the request.
-function post_action(fields, signal) {
+// POST `fields` to action.php, resolving to the parsed reply.
+function post_action(fields) {
   var config = window.g_replay_config || {};
   return fetch(config.action || '/action.php', {
     method: 'POST',
     credentials: 'same-origin',
     body: fields instanceof FormData ? fields : php_form_fields(fields),
-    signal: signal,
   }).then(function (response) { return response.json(); });
 }
 
-// A `message.send` with no reply this long is given up, so the next message
-// goes. The server stores a message with one insert, and a viewer still
-// connecting solicits again every 5 s (viewer-signaling.js), so a send held
-// longer waits on signaling that has moved on.
+// A `message.send` with no reply this long no longer holds the next message,
+// which goes then. The slow request is not aborted, so its message still
+// reaches the server if it can. The server stores a message with one insert,
+// and a viewer still connecting solicits again every 5 s
+// (viewer-signaling.js), so a send held longer waits on signaling that has
+// moved on.
 var SEND_MS = 5000;
 
 function MessagePoller(recipient, on_message, topics) {
@@ -149,19 +149,20 @@ function MessagePoller(recipient, on_message, topics) {
     };
   } else {
     // Each message is sent once the server has stored the one before it, or
-    // SEND_MS has passed, so its recipient reads them in the order they were
-    // sent. PHP sends each at once (message-poller.js:115-120), and a loaded
-    // server stored an ICE candidate before the offer or answer sent just
-    // before it; the other side's addIceCandidate then failed, the candidate
-    // was lost, and a camera that opened late never connected (C61,
-    // test_replay.py::test_a_candidate_sent_after_its_offer_comes_after_it).
+    // that one has waited SEND_MS, so its recipient reads them in the order
+    // they were sent. PHP sends each at once (message-poller.js:115-120),
+    // and a loaded server stored an ICE candidate before the offer or answer
+    // sent just before it; the other side's addIceCandidate then failed, the
+    // candidate was lost, and a camera that opened late never connected
+    // (C61, test_replay.py::test_a_candidate_sent_after_its_offer_comes_after_it).
     var sending = Promise.resolve();
     this.send_message = function (message_json) {
       sending = sending.then(function () {
-        var abort = new AbortController();
-        setTimeout(function () { abort.abort(); }, SEND_MS);
-        return post_action({action: 'message.send', message: message_json}, abort.signal);
-      }).catch(function (e) { console.log('message.send failed', e); });
+        var sent = post_action({action: 'message.send', message: message_json})
+          .catch(function (e) { console.log('message.send failed', e); });
+        var waited = new Promise(function (resolve) { setTimeout(resolve, SEND_MS); });
+        return Promise.race([sent, waited]);
+      });
     };
 
     var in_flight = false;
