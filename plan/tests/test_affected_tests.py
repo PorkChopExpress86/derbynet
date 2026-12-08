@@ -1494,6 +1494,20 @@ class BeforeTheHandOff(unittest.TestCase):
                           before_hand_off(out))
         self.assertNotIn('mutate.py', commands(out))
 
+    def test_a_changed_browser_test_file_lists_its_mutants_with_the_browser_mark(self):
+        """mutate.py refuses a browser test's node id run without `-m
+        browser`, which deselects it: #662's first --listed round refused
+        every mutant. A file with browser tests beside others gets no mark, which
+        would deselect its other tests (#662 retro)."""
+        out = run('server/ui/tests/browser/test_timer.py', 'server/ui/tests/test_screens_tool.py',
+                  'server/ui/tests/test_mixed.py', 'server/ui/tests/test_dashboard.py')
+        for path, mark in (('ui/tests/browser/test_timer.py', '-m browser '),
+                           ('ui/tests/test_screens_tool.py', '-m browser '),
+                           ('ui/tests/test_mixed.py', ''), ('ui/tests/test_dashboard.py', '')):
+            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file {path} -- '
+                          f'{mark}<the node ids of the tests that call its helpers>\n',
+                          before_hand_off(out))
+
     def test_a_changed_conftest_lists_its_claims_and_its_helpers_mutants(self):
         """D123 counts a conftest's claims, and mutate.py takes a conftest as
         a test file. #347's diff changed the browser conftest and
