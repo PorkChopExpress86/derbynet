@@ -204,13 +204,24 @@ blank lines above it are not counted: the lead adds that footer after the
 implementer's check, and #670's body passed at 40 and was refused at 42
 (#670 retro). A retro's body, checked with no issue, has no limit.
 
+Given #556 (RANKING_ISSUE), `--check` also refuses a body that leaves out a
+module whose rank in plan/notes/deslop.md's top table, or whose row of
+deslop-ranking.tsv, the branch's commits change, as plan/notes/deslop.md's
+"The PR shows" gives the rule and how a body names a module (#556 module 13
+retro). It reads both files at the head and at its merge base with
+origin/master, in this checkout's git, and asks for `git fetch origin`
+instead when there is no merge base or a merged PR's commit (committed by
+GitHub) lies between, since origin/master is then older than the branch's
+base.
+
 A body the tool cannot open is refused with the folders dev.sh mounts:
 #670's implementer gave one in the session scratchpad and got a traceback.
 
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a line whose result is a run not ended, on a local file the
 prose cites, on a body that names only commits of PR N older than its last
-that is no merge, on a CI load item not
+that is no merge, on a ranking row of #556 it does not name, on a CI load
+item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head, on a placeholder, on a closing
@@ -341,6 +352,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CODE_DIRS = ("server", "testing")
 # The base of the claims check, as plan/bin/affected-tests takes it by default.
 CLAIMS_BASE = "origin/master"
+# The note whose top table ranks #556's modules, the TSV that ranks them
+# all, a row of the note's table (`| 3 | `transfer/importer.py` | 334 |
+# ...`), and a path a body names an app file by (#556 module 13 retro).
+RANKING_NOTE = "plan/notes/deslop.md"
+RANKING_TSV = "plan/notes/deslop-ranking.tsv"
+RANKING_ISSUE = "556"
+# The committer of every merged PR's squash commit on master.
+GITHUB_COMMITTER = "noreply@github.com"
+RANK_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|", re.MULTILINE)
+# A diff line's + or - may lead it.
+APP_PATH = re.compile(r"(?<![\w./])[\w.][\w.-]*(?:/[\w.-]+)*\.(?:py|js|html|css)(?![\w/-])")
 
 
 def fold(text: str) -> str:
@@ -854,6 +876,83 @@ def claims_check(body: str, head: str | None) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+def ranks(note: str) -> dict[str, int]:
+    """Each module of the note's top table, with its rank."""
+    return {row[2]: int(row[1]) for row in RANK_ROW.finditer(note)}
+
+
+def moved_rows(before: str, after: str) -> list[tuple[str, str]]:
+    """Each module whose rank differs between the two notes' top tables, with
+    its move (`4→3`, `in→17`, `3→out`): the after table's order, then the
+    modules that left."""
+    old, new = ranks(before), ranks(after)
+    return [(module, f"{old.get(module, 'in')}→{new.get(module, 'out')}")
+            for module in [*new, *(m for m in old if m not in new)]
+            if old.get(module) != new.get(module)]
+
+
+def changed_rows(before: str, after: str) -> list[tuple[str, str]]:
+    """Each module whose row of the two TSVs differs, with `cells changed`,
+    `added` or `removed`: the after TSV's order, then the removed."""
+    old, new = ({line.split("\t", 1)[0]: line for line in tsv.splitlines()[1:]}
+                for tsv in (before, after))
+    return [(module, "cells changed" if module in old and module in new
+             else "added" if module in new else "removed")
+            for module in [*new, *(m for m in old if m not in new)]
+            if old.get(module) != new.get(module)]
+
+
+def unnamed(body: str, rows: list[tuple[str, str]], modules: set[str]) -> list[str]:
+    """`module how` for each of `rows` whose module the body names by no path.
+    A path names the longest module it is or ends in (`server/ui/awards/
+    __init__.py` names `ui/awards/__init__.py`); a path no module ends in names
+    the one module that ends in it, if only one does (`list.html`)."""
+    named = set()
+    for path in set(APP_PATH.findall(body)):
+        whole = [m for m in modules if path == m or path.endswith("/" + m)]
+        tails = [m for m in modules if m.endswith("/" + path)]
+        named.update([max(whole, key=len)] if whole else tails if len(tails) == 1 else [])
+    return [f"{module} {how}" for module, how in rows if module not in named]
+
+
+def unnamed_rows(body: str, notes: tuple[str, str], tsvs: tuple[str, str]) -> list[str]:
+    """`unnamed` for the top table's `moved_rows` among its modules on both
+    sides, then for the TSV's `changed_rows` among the TSVs' modules."""
+    table = unnamed(body, moved_rows(*notes), {*ranks(notes[0]), *ranks(notes[1])})
+    whole = {line.split("\t", 1)[0] for tsv in tsvs for line in tsv.splitlines()[1:]}
+    return table + unnamed(body, changed_rows(*tsvs), whole)
+
+
+def ranking_check(body: str, head: str | None) -> tuple[int, str]:
+    """`unnamed_rows` for RANKING_NOTE and RANKING_TSV at the head and at its
+    merge base with origin/master, when the commits between change either:
+    1 and a line for each row, or 1 and "git fetch origin" when there is no
+    merge base or a commit GitHub made (a merged PR) lies between, which
+    means origin/master is older than the master the branch holds."""
+    tool, ref = affected_tests(), head or "HEAD"
+    try:
+        base = tool.git(ROOT, "merge-base", CLAIMS_BASE, ref).strip()
+    except subprocess.CalledProcessError:
+        base = None
+    files = (RANKING_NOTE, RANKING_TSV)
+    if base and not tool.git(ROOT, "diff", "--name-only", base, ref, "--", *files).strip():
+        return 0, ""
+    fetch = (f"the ranking check reads {CLAIMS_BASE}...{ref} in {ROOT}, and {CLAIMS_BASE} "
+             "is older than the branch's base: run `git fetch origin` and check again\n")
+    if not base or GITHUB_COMMITTER in tool.git(ROOT, "log", "--format=%ce", f"{base}..{ref}"):
+        return 1, fetch
+    notes, tsvs = ([tool.git(ROOT, "show", f"{at}:{path}") for at in (base, ref)]
+                   for path in files)
+    with open(body, encoding="utf-8") as f:
+        rows = unnamed_rows(f.read(), tuple(notes), tuple(tsvs))
+    if not rows:
+        return 0, ""
+    return 1, "".join(f"a ranking row the diff changes, not named in the body, {row}\n"
+                      for row in rows) + (
+        f"name each row by its path; the names can all go on one line of the body (git diff "
+        f"{CLAIMS_BASE}...{ref} -- plan/notes/; #556 module 13 retro)\n")
+
+
 def main(argv: list[str]) -> int:
     parser = Parser(prog="plan/bin/pr-evidence", allow_abbrev=False, add_help=False)
     parser.add_argument("issue", nargs="?")
@@ -954,8 +1053,13 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
+    ranking_failed, ranking_said = 0, ""
+    if args.issue == RANKING_ISSUE:
+        ranking_failed, ranking_said = ranking_check(args.check, head)
+    print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or local or stale or stale_heads or refused or claims_failed) else 0
+                 or running or local or stale or stale_heads or refused or claims_failed
+                 or ranking_failed) else 0
 
 
 if __name__ == "__main__":
