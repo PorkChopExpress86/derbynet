@@ -1,8 +1,8 @@
 """Repeats plan/tests' unittest methods under pytest-repeat's --count.
 
 pytest-repeat parametrizes test functions, and a unittest.TestCase method
-is none, so `--count 25` ran each test here once and passed: #633's
-hand-off ran 21 tests once with exit 0 (#640).  This hook gives each such
+is none, so `--count 25` ran each test here once and passed (#633's
+hand-off, #640).  This hook gives each such
 item --count copies in a row, each a fresh item with a fresh TestCase
 instance, so a flake ticket's repeats through tools/pytest-under-load.sh
 run every time.  The copies share the method's node id: pytest builds a

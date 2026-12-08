@@ -1,6 +1,6 @@
 """plan/tests/conftest.py makes `tools/pytest-under-load.sh --count N`
-run each of plan/tests' unittest.TestCase methods N times: pytest-repeat
-ran each once, and #633's hand-off ran 21 tests once with exit 0 (#640).
+run each of plan/tests' unittest.TestCase methods N times, where
+pytest-repeat ran each once and the run passed (#633's hand-off, #640).
 These tests copy the conftest beside a stand-in unittest file and run the
 script on it."""
 
@@ -12,7 +12,7 @@ SERVER = Path(__file__).resolve().parents[1]
 SCRIPT = SERVER / "tools" / "pytest-under-load.sh"
 PLAN_CONFTEST = SERVER.parent / "plan" / "tests" / "conftest.py"
 
-# Two unittest methods that each log their name and fail when their
+# Unittest methods that each log their name and fail when their
 # TestCase instance ran a test before, and a plain function and a plain
 # class's method beside them.
 UNITTEST_CASES = """\
@@ -75,7 +75,7 @@ def run_under_count(tmp_path, cases, count):
 def test_count_repeats_each_unittest_method_in_a_row_in_fresh_instances(tmp_path):
     """Each unittest method runs --count times, its copies in a row, each in
     a TestCase instance of its own; the plain function and the plain
-    class's method stay pytest-repeat's, which runs each 3 times."""
+    class's method stay pytest-repeat's, which runs each --count times."""
     result, summary = run_under_count(tmp_path, UNITTEST_CASES, 3)
     assert result.returncode == 0, summary + result.stderr
     assert "12 passed in" in summary
@@ -84,7 +84,7 @@ def test_count_repeats_each_unittest_method_in_a_row_in_fresh_instances(tmp_path
 
 def test_a_repeat_that_fails_fails_the_run(tmp_path):
     """A method that fails on its second run fails the run, as a flake that
-    strikes on one repeat of a flake ticket's run must."""
+    strikes on a single repeat of a flake ticket's run must."""
     cases = (
         "import unittest\n"
         "from pathlib import Path\n\n"
