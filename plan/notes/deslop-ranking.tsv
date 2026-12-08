@@ -1,7 +1,6 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
 legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
 legacy_api/handlers/race_control.py	465	203	11	10	0		1		0		
 racing/services/playlist.py	947	452	8	2	0		1		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
@@ -30,6 +29,7 @@ ui/checkin/views.py	944	455	23	1	0		0		0
 racing/services/polls.py	961	422	19	0	0		0		0		
 ui/dashboard/views.py	859	471	17	0	0		0		0		
 awards/editing.py	584	336	15	0	0		0		0		
+transfer/legacy/raceinfo.py	254	128	14	0	0		0		0		
 ui/css_build.py	180	105	14	0	0		0		0		
 racing/services/timer.py	977	485	12	1	0		0		0		
 transfer/legacy/source.py	210	106	11	1	0		0		0		
