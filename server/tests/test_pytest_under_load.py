@@ -1794,9 +1794,7 @@ COUNTED_DATE = """date() {
 
 
 @SCRIPTS
-def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(
-    tmp_path, script
-):
+def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, script):
     """A run that finds the line empty and the lock free takes the lock in
     line_join and makes no entry. A waiter that joins once that run has
     left the line's mutex names it as the holder, with every line it
