@@ -980,6 +980,9 @@ REPLAY_LINGER_MS = 4000
 # outlasts the landing's linger when the ring kept only part of the clip
 # under load (#662).
 REPLAY_RATE = 25
+# The clip's showing: its recording at `REPLAY_RATE` percent of real time.
+SHOWING_MS = (SKIPBACK_MS + POST_ROLL_MS) * 100 // REPLAY_RATE
+PLAYING_WAIT_MS = 15_000
 # kiosk-now-racing.js `results()` starts the landing's linger after the
 # last place's wait.
 PLACE_WAIT_MS = 400
@@ -1011,6 +1014,13 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
       REPLAY_LINGER_MS`, which must come first: slack the post-roll and
       the clip's showing less `PLACE_WAIT_MS + REPLAY_LINGER_MS`, less the
       part of the clip the ring did not keep, as it is shown.
+    - The replay is awaited `PLAYING_WAIT_MS` after heat 1's result, which
+      the next poll lands, its places `PLACE_WAIT_MS` apart, then the
+      post-roll: slack `PLAYING_WAIT_MS - POST_ROLL_MS`, less the poll,
+      its reply and the places' waits.
+    - `watching` is awaited `2 * SHOWING_MS` from `playing`, the showing
+      taking at most `SHOWING_MS`: slack `SHOWING_MS`, less the lag of
+      the frames drawn last.
     - Heat 2 is awaited `2 * REPLAY_LINGER_MS + 5000` ms from the replay
       page's `watching`: on the rows page it comes `PLACE_WAIT_MS +
       REPLAY_LINGER_MS` after the last place lands again, the places
@@ -1041,10 +1051,10 @@ def replay_inside_the_linger(login, event, kiosk) -> dict:
 
     run_heat(event)
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "playing", timeout=15_000
+        "data-replay-state", "playing", timeout=PLAYING_WAIT_MS
     )
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "watching", timeout=40_000
+        "data-replay-state", "watching", timeout=2 * SHOWING_MS
     )
     expect(title).to_have_text("Heat 2 of 4", timeout=2 * REPLAY_LINGER_MS + 5000)
 
