@@ -34,6 +34,8 @@ Reads every issue labeled django-migration, then checks each body for:
 checked before `gh issue edit N --body-file PATH`. A draft for an issue not
 created yet takes `--file 0=PATH`: it is linted as a new open issue with the
 labels `--labels` names (default kind:ticket). Exits 1 on any finding.
+A draft the tool cannot open is refused with the folders dev.sh mounts:
+#640's lead gave one in the session scratchpad and got a traceback.
 
 A `gh issue list` or `gh pr list` that returns its --limit exits 1 naming
 the limit, since gh drops the oldest past it with no warning (#613).
@@ -75,6 +77,10 @@ while args:
         labels_given = True
     elif a == '--file':
         n, path = args.pop(0).split('=', 1)
+        if not os.path.isfile(path):
+            sys.exit(f"lint-issues: no draft at {path}: the tool runs in server/tools/dev.sh,"
+                     " which mounts the checkout and ~/.cache/derbynet-drafts/ only; draft it"
+                     " there")
         paths[int(n)] = path
         drafts[int(n)] = open(path, encoding='utf-8').read()
     elif a == '--write':
