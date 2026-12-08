@@ -51,7 +51,7 @@ The list ranks by dead names, then duplicate blocks, long functions and one-call
 - An unreached line inside a function that has callers is untested, not dead: removing it changes what the function does on the input that reaches it. The coverage found 668 unreached statements in 21,500 at `51c19f40`, and each one #555 read was a guard or a branch of that kind, such as `heats_percent`'s zero-heats `return 0`.
 - A local that only renames a value used once, and a one-caller wrapper, go inline.
 
-## The top of the ranking at b6a9ef12
+## The top of the ranking at bba7906a
 
 The whole list is `deslop-ranking.tsv`. Its top rows:
 
@@ -59,24 +59,24 @@ The whole list is `deslop-ranking.tsv`. Its top rows:
 |---|---|---|---|---|---|---|---|---|
 | 1 | `racing/models.py` | 400 | 0 | 2 | 0 | 0 | 0 of 173 | 47 |
 | 2 | `ui/static/timer/js/mobile.js` | 188 | 0 | 2 | 0 | 0 | 0 of 0 | 0 |
-| 3 | `awards/editing.py` | 573 | 0 | 0 | import_award (42) | 0 | 15 of 330 | 0 |
-| 4 | `transfer/legacy/raceinfo.py` | 246 | 0 | 0 | apply_raceinfo (44) | 0 | 15 of 123 | 0 |
-| 5 | `legacy_api/handlers/groups.py` | 357 | 0 | 1 | 0 | 0 | 11 of 235 | 13 |
-| 6 | `legacy_api/handlers/race_control.py` | 465 | 0 | 1 | 0 | 0 | 11 of 203 | 10 |
-| 7 | `racing/services/playlist.py` | 947 | 0 | 1 | 0 | 0 | 8 of 452 | 2 |
-| 8 | `transfer/importer.py` | 334 | 0 | 0 | import_derbynet (54) | 0 | 7 of 173 | 0 |
-| 9 | `racing/services/workbook.py` | 321 | 0 | 0 | standings_rows (42) | 0 | 6 of 185 | 0 |
-| 10 | `awards/presentation.py` | 273 | 0 | 1 | 0 | 0 | 5 of 114 | 4 |
-| 11 | `racing/services/schedule.py` | 234 | 0 | 1 | 0 | 0 | 5 of 95 | 0 |
-| 12 | `core/models.py` | 286 | 0 | 1 | 0 | 0 | 4 of 135 | 22 |
-| 13 | `racing/services/heats.py` | 518 | 0 | 0 | 0 | set_racing (1 caller, 12 in tests) | 4 of 255 | 13 |
-| 14 | `ui/dashboard/presenter.py` | 474 | 0 | 0 | present (54) | 0 | 4 of 232 | 9 |
-| 15 | `awards/models.py` | 146 | 0 | 1 | 0 | 0 | 2 of 35 | 4 |
-| 16 | `ui/playlist/state.py` | 317 | 0 | 1 | 0 | 0 | 2 of 128 | 8 |
-| 17 | `racing/services/reschedule.py` | 567 | 0 | 1 | 0 | 0 | 1 of 197 | 0 |
-| 18 | `racing/services/rounds.py` | 453 | 0 | 1 | 0 | 0 | 0 of 183 | 0 |
-| 19 | `racing/services/standings.py` | 296 | 0 | 1 | 0 | 0 | 0 of 84 | 0 |
-| 20 | `roster/services/structure.py` | 188 | 0 | 1 | 0 | 0 | 0 of 58 | 0 |
+| 3 | `legacy_api/handlers/groups.py` | 357 | 0 | 1 | 0 | 0 | 11 of 235 | 13 |
+| 4 | `legacy_api/handlers/race_control.py` | 465 | 0 | 1 | 0 | 0 | 11 of 203 | 10 |
+| 5 | `racing/services/playlist.py` | 947 | 0 | 1 | 0 | 0 | 8 of 452 | 2 |
+| 6 | `transfer/importer.py` | 334 | 0 | 0 | import_derbynet (54) | 0 | 7 of 173 | 0 |
+| 7 | `racing/services/workbook.py` | 321 | 0 | 0 | standings_rows (42) | 0 | 6 of 185 | 0 |
+| 8 | `awards/presentation.py` | 273 | 0 | 1 | 0 | 0 | 5 of 114 | 4 |
+| 9 | `racing/services/schedule.py` | 234 | 0 | 1 | 0 | 0 | 5 of 95 | 0 |
+| 10 | `core/models.py` | 289 | 0 | 1 | 0 | 0 | 4 of 136 | 22 |
+| 11 | `racing/services/heats.py` | 518 | 0 | 0 | 0 | set_racing (1 caller, 12 in tests) | 4 of 255 | 13 |
+| 12 | `ui/dashboard/presenter.py` | 474 | 0 | 0 | present (54) | 0 | 4 of 232 | 9 |
+| 13 | `awards/models.py` | 146 | 0 | 1 | 0 | 0 | 2 of 35 | 4 |
+| 14 | `ui/playlist/state.py` | 317 | 0 | 1 | 0 | 0 | 2 of 128 | 8 |
+| 15 | `racing/services/reschedule.py` | 567 | 0 | 1 | 0 | 0 | 1 of 197 | 0 |
+| 16 | `racing/services/rounds.py` | 453 | 0 | 1 | 0 | 0 | 0 of 183 | 0 |
+| 17 | `racing/services/standings.py` | 296 | 0 | 1 | 0 | 0 | 0 of 84 | 0 |
+| 18 | `roster/services/structure.py` | 188 | 0 | 1 | 0 | 0 | 0 of 58 | 0 |
+| 19 | `ui/static/ui/camera.js` | 88 | 0 | 1 | 0 | 0 | 0 of 0 | 0 |
+| 20 | `ui/static/ui/replay.js` | 713 | 0 | 1 | 0 | 0 | 0 of 0 | 0 |
 
 At `51c19f40`, before #555, `ui/dashboard/presenter.py` ranked first with two dead names (`scheduled_percent` and `_who`, as `deslop_rank.py` gives them on that checkout with its coverage, vulture and pylint outputs), `present()` at 55 statements, 8 unreached statements and no duplicate block. #555 took it over `racing/services/purge.py` and `ui/history/state.py`, which are smaller, because it had the most dead names, and deleting them and one alias was the whole change: a pilot that only deletes tries the procedure on a diff no test can see. `present()`, now 54 statements, stays whole: it builds one template context from one payload, and splitting it would add helpers and mutants for no reader's gain. Presenter stays on #556's list for that function only.
 
@@ -119,10 +119,10 @@ No file outside `tests/` folders and conftests reads these, at `8d4a4015`. D148 
 
 ## The per-module procedure
 
-1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`.
+1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`. Run them in a detached worktree of the base (`git worktree add --detach ../derbynet-wt-N-base origin/master`), not the branch's, so the code change of step 3 can go on beside them: the coverage runs import the module and the report reads its source again at the end, and #556 module 9 edited its module two minutes into a base run in the branch's worktree and had to stop and restart it.
 2. Check each dead name again with the `git grep` above, and read `legacy_api/registry.py`, the URL confs and the templates for it.
 3. Make only these changes: delete dead names, inline a one-use alias or a one-caller wrapper, merge a duplicate block, split a long function. Leave every comment that is not wrong, every test, conftest, migration, golden fixture, parity expectation and deviation, and `server/tools/` (D148). A merge keeps `legacy_api/tests/test_registry.py` (thin handlers) and `ui/tests/test_rules_in_services.py` (rules in services) true.
-4. Commit the code change, and push nothing yet. Rerun the commands at that commit and fill the PR's table. Commit the regenerated `deslop-ranking.tsv` and the note's top rows, the `--top 20` command's output pasted under a heading that names the code commit (`plan/tests/test_deslop_rank.py` checks the table against the TSV), so the list on master names the head it was taken at.
+4. Commit the code change, and push nothing yet. Read its diff first for each docstring and comment it adds against the code, since an amend after the runs below starts them again: #556 module 10's `_decode_key()` docstring said every skipped key gets a report line, which the `CONVERTED` keys do not, and the fix stopped and restarted the code commit's ranking run. Rerun the commands at that commit and fill the PR's table. Commit the regenerated `deslop-ranking.tsv` and the note's top rows, the `--top 20` command's output pasted under a heading that names the code commit (`plan/tests/test_deslop_rank.py` checks the table against the TSV), so the list on master names the head it was taken at.
 5. Push both commits in one push, the PR's first (D85's draft opens there): its hook's `tools/source-checks.sh` run at the tip is the hand-off's (D112, D129). A push of the code commit alone runs the hook twice, about 15 min each, the second on a commit that changes only `plan/notes/`: PR 583 did (#556 retro). Then run what `plan/bin/affected-tests` prints for the head, the ranking commit, the mutant lines first, while CI runs; their logs keep the `cwd ... HEAD <sha>` header, which names that head: a change that adds a condition needs its mutants killed by the tests that exist.
 
 A change that only deletes code skips the coverage runs of steps 1 and 4 (D154). After the code commit, `tools/dev.sh python3 -I ../plan/notes/delete_only.py` decides: it prints `delete-only: yes` and exits 0 when `git diff --numstat --no-renames origin/master...HEAD -- server/` adds no line and deletes at least one, and names each file it deletes from. Such a PR commits nothing under `plan/notes/`: `deslop-ranking.tsv` and the table above stay as measured at the head their heading names, so every row is true as of that one commit. It is one commit in one push, and step 5's `affected-tests` lines run at it. The next module PR that is not delete-only, or the last module's PR, runs the commands and regenerates every row.

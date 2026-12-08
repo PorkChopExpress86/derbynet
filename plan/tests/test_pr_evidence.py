@@ -911,6 +911,32 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
                 self.assertFalse(TOOL.still_open_lists_nothing(f'Part of #61.\n\n{lines}\n'))
 
 
+class BodyLength(IssueStandIn, unittest.TestCase):
+    """A ticket PR's body runs 40 lines at most (plan/implement-all-tickets.md,
+    PR step 1); #556 module 10's draft ran to 42 after its own --check passed."""
+
+    def body(self, lines):
+        """evidence(KEYS)'s 8 lines and filler, to `lines` with check()'s 2."""
+        return evidence(KEYS) + ''.join(f'Line {n}.\n' for n in range(lines - 10))
+
+    def test_40_lines_pass_and_41_are_refused(self):
+        done = self.check(self.body(40))
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+        done = self.check(self.body(41))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:],
+                         ["the body runs 41 lines, over the 40 a ticket PR's body may run "
+                          "(plan/implement-all-tickets.md, PR step 1): cut it"])
+
+    def test_a_body_with_no_issue_has_no_limit(self):
+        (self.tmp / 'body.md').write_text(self.body(60))
+        done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
+                               str(self.tmp / 'body.md')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, NO_ISSUE + '\n', ''))
+
+
 # The line of #421's body draft that pr-merge refused at merge time, since
 # GitHub read it as closing #399 (#415 retro), and the line as it merged.
 LINE_421 = ('- `test_pr_evidence.py::CheckRefuses` "Closes #399." and "## Still open": '

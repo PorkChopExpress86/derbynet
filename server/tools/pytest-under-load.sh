@@ -22,7 +22,8 @@
 # (#54 retro).  --loops sets the number
 # of busy loops (default 8).  Results go to var/load-runs/<time>/ under
 # server/, or DERBYNET_LOAD_RUN_DIR, which must be new or empty: pytest.log
-# and junit.xml.  At the end it prints pytest's summary lines, with -rfE's
+# and junit.xml.  At the end it prints the load averages at the run's start
+# and end, pytest's summary lines, with -rfE's
 # list of failures and errors, and the log's path.  It exits with pytest's
 # status, unless a rerun after net::ERR_NETWORK_CHANGED passes the run
 # (below), or a file git does not ignore, or HEAD, changes while it runs: then it names
@@ -278,8 +279,9 @@ elif [ "$LINE_STATE" != took ] && [ "$LINE_STATE" != held ]; then
 fi
 trap - ERR
 refuse_used_folder
-# One write of the whole text.
-if [ "$LINE_STATE" != held ]; then
+# One write of the whole text, by a waiter: a run that took the lock in
+# line_join wrote its lines there (#658).
+if [ "$LINE_STATE" = queued ]; then
   printf 'pid %s, since %s\ncwd %s\nhead %s\nargs %s\n' \
     "$$" "$(date '+%Y-%m-%d %H:%M:%S')" "$PWD" "$HEAD_SHA" "$ALL_ARGS" >"$LOCK"
 fi
@@ -332,11 +334,19 @@ for _ in $(seq 1 "$LOOPS"); do
   bash -c 'while :; do :; done' 9>&- &
   PIDS+=("$!")
 done
+# The load averages at the start and the end of the run, which a flake
+# ticket's acceptance box asks for beside the summary line: #653 and #661
+# each sampled /proc/loadavg by hand (#661 retro).  /proc/loadavg is the
+# host's in a container too.
+load_average() { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo "unknown"; }
+LOAD_START=$(load_average)
 status=0
 wait "$RUN_PID" || status=$?
 ENDED=$(date +%s)
+LOAD_END=$(load_average)
 RUN_PID=
 stop_loops
+echo "Load average (1, 5, 15 min): $LOAD_START at the start, $LOAD_END at the end"
 
 # The short test summary (-rfE: errors too, such as a teardown's, which -rf
 # left unnamed in the #220 retro's run) and the final line, which names an

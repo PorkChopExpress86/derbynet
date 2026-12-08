@@ -1,8 +1,6 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-awards/editing.py	573	330	15	0	0		0	import_award (42)	0		
-transfer/legacy/raceinfo.py	246	123	15	0	0		0	apply_raceinfo (44)	0		
 legacy_api/handlers/groups.py	357	235	11	13	0		1		0		
 legacy_api/handlers/race_control.py	465	203	11	10	0		1		0		
 racing/services/playlist.py	947	452	8	2	0		1		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
@@ -10,7 +8,7 @@ transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0
 racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
 awards/presentation.py	273	114	5	4	0		1		0		
 racing/services/schedule.py	234	95	5	0	0		1		0		
-core/models.py	286	135	4	22	0		1		0		
+core/models.py	289	136	4	22	0		1		0		
 racing/services/heats.py	518	255	4	13	0		0		1	set_racing (1 caller, 12 in tests)	cancel_running_round (server/racing/services/tests/test_heats.py)
 ui/dashboard/presenter.py	474	232	4	9	0		0	present (54)	0		
 awards/models.py	146	35	2	4	0		1		0		
@@ -19,6 +17,8 @@ racing/services/reschedule.py	567	197	1	0	0		1		0
 racing/services/rounds.py	453	183	0	0	0		1		0		
 racing/services/standings.py	296	84	0	0	0		1		0		
 roster/services/structure.py	188	58	0	0	0		1		0		
+ui/static/ui/camera.js	88	0	0	0	0		1		0		
+ui/static/ui/replay.js	713	0	0	0	0		1		0		
 ui/templates/ui/awards/list.html	31	0	0	0	0		1		0		
 ui/templates/ui/groups/editor.html	161	0	0	0	0		1		0		
 roster/services/preferences.py	573	333	50	12	0		0		0		
@@ -28,6 +28,8 @@ transfer/legacy/tables.py	774	326	27	0	0		0		0
 ui/checkin/views.py	944	455	23	1	0		0		0		
 racing/services/polls.py	961	422	19	0	0		0		0		
 ui/dashboard/views.py	859	471	17	0	0		0		0		
+awards/editing.py	584	336	15	0	0		0		0		
+transfer/legacy/raceinfo.py	254	128	14	0	0		0		0		
 ui/css_build.py	180	105	14	0	0		0		0		
 racing/services/timer.py	977	485	12	1	0		0		0		
 transfer/legacy/source.py	210	106	11	1	0		0		0		
@@ -47,7 +49,7 @@ racing/services/result_import.py	139	76	6	0	0		0		0
 roster/services/racers.py	879	398	6	2	0		0		0		
 ui/judging/views.py	248	123	6	0	0		0		0		
 core/events.py	474	199	5	4	0		0		0		COPIED (server/core/tests/test_event_lifecycle.py); NOT_COPIED (server/core/tests/test_event_lifecycle.py)
-derbynet/settings.py	321	128	5	13	0		0		0		
+derbynet/settings.py	324	128	5	13	0		0		0		
 legacy_api/handlers/awards.py	246	158	5	9	0		0		0		
 legacy_api/handlers/racers.py	306	157	5	6	0		0		0		
 roster/models.py	257	88	5	14	0		0		0		
@@ -56,7 +58,7 @@ transfer/export.py	198	90	5	0	0		0		0
 ui/playlist/views.py	406	176	5	0	0		0		0		
 accounts/config_roles.py	207	123	4	0	0		0		0		
 core/settings_form.py	278	124	4	0	0		0		0		
-core/settings_page.py	609	168	4	1	0		0		0		
+core/settings_page.py	623	168	4	1	0		0		0		
 derbynet/asgi.py	7	4	4	0	0		0		0		
 kiosks/services.py	490	231	4	2	0		0		0		
 legacy_api/handlers/setup.py	108	62	4	4	0		0		0		
@@ -66,13 +68,13 @@ ui/setup/views.py	249	136	4	1	0		0		0
 awards/eligibility.py	103	54	3	0	0		0		0		
 core/race_settings.py	143	69	3	0	0		0		0		
 core/slides.py	63	31	3	0	0		0		0		
-legacy_api/registry.py	846	159	3	9	0		0		0		DEFERRED (server/legacy_api/tests/test_registry.py, server/legacy_api/tests/test_testing_scripts.py); REMOVED (server/legacy_api/tests/test_registry.py); UNDECIDED_DIVERGENCES (server/ui/tests/test_navigation.py); LIKE_PHP (server/ui/tests/test_navigation.py)
+legacy_api/registry.py	888	159	3	9	0		0		0		DEFERRED (server/legacy_api/tests/test_registry.py, server/legacy_api/tests/test_testing_scripts.py); REMOVED (server/legacy_api/tests/test_registry.py); UNDECIDED_DIVERGENCES (server/ui/tests/test_navigation.py); LIKE_PHP (server/ui/tests/test_navigation.py)
 media/faces.py	96	47	3	0	0		0		0		
 racing/services/lanes.py	283	128	3	1	0		0		0		
 racing/services/purge.py	127	90	3	0	0		0		0		
 ui/presenter/state.py	58	31	3	0	0		0		0		
 core/fake_images.py	29	19	2	0	0		0		0		
-core/legacy_keys.py	523	180	2	1	0		0		0		
+core/legacy_keys.py	529	180	2	1	0		0		0		
 core/setup_details.py	170	57	2	0	0		0		0		
 legacy_api/encoding.py	160	94	2	1	0		0		0		is_php_numeric (server/legacy_api/tests/test_encoding.py)
 legacy_api/handlers/testing.py	90	47	2	0	0		0		0		
@@ -211,7 +213,7 @@ racing/services/audit.py	205	86	0	0	0		0		0
 racing/services/lane_bias.py	21	10	0	0	0		0		0		
 racing/services/master.py	125	45	0	0	0		0		0		
 racing/services/racer_results.py	152	47	0	1	0		0		0		
-racing/services/replay.py	254	94	0	0	0		0		0		
+racing/services/replay.py	256	95	0	0	0		0		0		
 racing/services/stats.py	40	13	0	0	0		0		0		
 roster/__init__.py	0	0	0	0	0		0		0		
 roster/apps.py	5	3	0	1	0		0		0		
@@ -280,7 +282,7 @@ ui/presenter/urls.py	16	3	0	0	0		0		0
 ui/presenter/views.py	131	71	0	0	0		0		0		
 ui/redirects.py	76	31	0	0	0		0		0		
 ui/replay/__init__.py	0	0	0	0	0		0		0		
-ui/replay/views.py	89	27	0	1	0		0		0		
+ui/replay/views.py	97	27	0	1	0		0		0		
 ui/results/__init__.py	0	0	0	0	0		0		0		
 ui/results/urls.py	10	3	0	0	0		0		0		
 ui/results/views.py	72	32	0	0	0		0		0		
@@ -306,16 +308,16 @@ ui/static/timer/js/ajax-setup.js	5	0	0	0	0		0		0
 ui/static/timer/js/jquery.js	4	0	0	0	0		0		0		
 ui/static/timer/js/modal.js	143	0	0	0	0		0		0		
 ui/static/ui/app.css	2	0	0	0	0		0		0		
-ui/static/ui/app.js	274	0	0	0	0		0		0		
+ui/static/ui/app.js	457	0	0	0	0		0		0		
 ui/static/ui/awards.js	64	0	0	0	0		0		0		
-ui/static/ui/camera-signaling.js	164	0	0	0	0		0		0		
+ui/static/ui/camera-signaling.js	257	0	0	0	0		0		0		
+ui/static/ui/camera-test.js	310	0	0	0	0		0		0		
 ui/static/ui/camera.css	12	0	0	0	0		0		0		
-ui/static/ui/camera.js	71	0	0	0	0		0		0		
 ui/static/ui/checkin.js	65	0	0	0	0		0		0		
-ui/static/ui/circular-frame-buffer.js	256	0	0	0	0		0		0		
+ui/static/ui/circular-frame-buffer.js	573	0	0	0	0		0		0		
 ui/static/ui/dashboard.js	62	0	0	0	0		0		0		
 ui/static/ui/docs.css	44	0	0	0	0		0		0		
-ui/static/ui/fake-timer.js	159	0	0	0	0		0		0		
+ui/static/ui/fake-timer.js	162	0	0	0	0		0		0		
 ui/static/ui/groups.js	54	0	0	0	0		0		0		
 ui/static/ui/import.js	234	0	0	0	0		0		0		
 ui/static/ui/kiosk-awards.js	110	0	0	0	0		0		0		
@@ -329,18 +331,18 @@ ui/static/ui/kiosk-slideshow.js	90	0	0	0	0		0		0
 ui/static/ui/kiosk-standings.js	71	0	0	0	0		0		0		
 ui/static/ui/kiosk.css	409	0	0	0	0		0		0		
 ui/static/ui/kiosk.js	224	0	0	0	0		0		0		
-ui/static/ui/kiosks.js	320	0	0	0	0		0		0		
-ui/static/ui/message-poller.js	167	0	0	0	0		0		0		
+ui/static/ui/kiosks.js	161	0	0	0	0		0		0		
+ui/static/ui/message-poller.js	168	0	0	0	0		0		0		
 ui/static/ui/photo-sheets.js	183	0	0	0	0		0		0		
-ui/static/ui/photos.js	133	0	0	0	0		0		0		
+ui/static/ui/photos.js	150	0	0	0	0		0		0		
 ui/static/ui/playlist.js	32	0	0	0	0		0		0		
 ui/static/ui/replay.css	49	0	0	0	0		0		0		
-ui/static/ui/replay.js	480	0	0	0	0		0		0		
+ui/static/ui/send-bitrate.js	12	0	0	0	0		0		0		
 ui/static/ui/setup.js	24	0	0	0	0		0		0		
-ui/static/ui/timer.js	78	0	0	0	0		0		0		
-ui/static/ui/video-capture.js	47	0	0	0	0		0		0		
+ui/static/ui/timer.js	83	0	0	0	0		0		0		
+ui/static/ui/video-capture.js	50	0	0	0	0		0		0		
 ui/static/ui/video-device-picker.js	134	0	0	0	0		0		0		
-ui/static/ui/viewer-signaling.js	119	0	0	0	0		0		0		
+ui/static/ui/viewer-signaling.js	166	0	0	0	0		0		0		
 ui/static/ui/vote.js	257	0	0	0	0		0		0		
 ui/tailwind/app.css	80	0	0	0	0		0		0		
 ui/templates/kiosk/base.html	38	0	0	0	0		0		0		
@@ -478,8 +480,8 @@ ui/templates/ui/playlist/sheets/entry.html	47	0	0	0	0		0		0
 ui/templates/ui/playlist/status.html	2	0	0	0	0		0		0		
 ui/templates/ui/presenter/current.html	24	0	0	0	0		0		0		
 ui/templates/ui/presenter/page.html	79	0	0	0	0		0		0		
-ui/templates/ui/replay/camera.html	38	0	0	0	0		0		0		
-ui/templates/ui/replay/page.html	91	0	0	0	0		0		0		
+ui/templates/ui/replay/camera.html	39	0	0	0	0		0		0		
+ui/templates/ui/replay/page.html	113	0	0	0	0		0		0		
 ui/templates/ui/results/page.html	15	0	0	0	0		0		0		
 ui/templates/ui/results/rounds.html	40	0	0	0	0		0		0		
 ui/templates/ui/roles/card.html	24	0	0	0	0		0		0		

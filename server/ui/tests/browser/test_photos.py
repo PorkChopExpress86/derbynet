@@ -5,6 +5,7 @@ photo, and the screenshots for the PR."""
 
 import io
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -72,6 +73,16 @@ def folders(event, tmp_path):
     (tmp_path / "racers").mkdir()
     (tmp_path / "cars").mkdir()
     return tmp_path
+
+
+@pytest.fixture
+def silent_port():
+    """A port that never answers: its socket listens and never accepts, so
+    the kernel takes a request's connection and bytes and no reply comes.
+    WebKit fires an upload's `timeout` on a request sent there, and none
+    on a request a route handler leaves unanswered (#663)."""
+    with socket.create_server(("localhost", 0)) as listener:
+        yield listener.getsockname()[1]
 
 
 def jpeg(path: Path, color=(30, 120, 200), size=(600, 800)) -> Path:
@@ -426,14 +437,16 @@ def test_bulk_upload_retries_a_failed_file(
     ids=["held", "aborted"],
 )
 def test_bulk_upload_fails_a_request_that_never_ends(
-    login, event, folders, tmp_path, page_errors, ending, status, after_ms
+    login, event, folders, tmp_path, page_errors, silent_port, ending, status, after_ms
 ):
     """Acceptance (#619): the server never answers the first file's request
     ("held"), or the test's `ending` aborts it, so it ends with an `abort`
     and no `load` or `error` ("aborted"). The file fails with its Retry and
     `status` no sooner than `after_ms` after its send(), the next file
-    uploads, and Retry succeeds. Chromium reports the ended request as
-    failed, which the test allows for the upload URL alone.
+    uploads, and Retry succeeds. The route sends the first file's first
+    request to `silent_port`, since WebKit times out no request a route
+    handler holds (#663). Chromium reports the ended request as failed,
+    which the test allows for that port's upload URL alone.
 
     The page bounds each upload request at UPLOAD_TIMEOUT_MS, which
     UPLOAD_HOOKS records and cuts to STALL_MS. The held request ends no sooner than
@@ -442,7 +455,8 @@ def test_bulk_upload_fails_a_request_that_never_ends(
     the route after the page downscales the first file; the wait for it also
     allows UPLOAD_WAIT_MS, so its slack is UPLOAD_WAIT_MS minus that
     downscale, as in test_bulk_upload_retries_a_failed_file."""
-    page_errors.allow(r"^request failed: \S+/photos/head/upload/ net::ERR_ABORTED$")
+    silent = f"http://localhost:{silent_port}/photos/head/upload/"
+    page_errors.allow(rf"^request failed: {re.escape(silent)} net::ERR_ABORTED$")
     files = [jpeg(tmp_path / f"stall-{n}.jpg", (40 * n, 90, 160)) for n in range(2)]
     stalled = files[0].name
     page = login("RaceCrew")
@@ -455,7 +469,8 @@ def test_bulk_upload_fails_a_request_that_never_ends(
         name = re.search(rb'filename="([^"]+)"', body).group(1).decode()
         seen.append(name)
         if name == stalled and seen.count(name) == 1:
-            return  # Never answered.
+            route.continue_(url=silent)  # Never answered.
+            return
         route.continue_()
 
     page.route("**/photos/head/upload/", handle)

@@ -843,8 +843,13 @@ def test_the_log_tail_backs_off(login, event):
 
     Each wait is read from the page's own resource timing, from one reply's
     end to the next read's start, so the time a loaded runner takes to
-    answer a read is in no wait (#601). Slack on the capped wait:
-    1400 - 1000 = 400 ms."""
+    answer a read is in no wait (#601). Each wait has a ceiling (#620).
+    Slack on each wait after a read with no data: 400 ms, so 1400 - 1000 =
+    400 ms on the capped wait. The 50 ms wait after data also holds drawing
+    what was read, so its slack is 950 - 50 = 900 ms, which a page that
+    waits 1000 ms after data still fails. A page that waits 1000 ms from the
+    start fails the 100 ms step (1000 >= 500), and one that triples to the
+    cap fails the 400 ms step (1000 >= 800)."""
     page = login("RaceCoordinator")
     seeks = []
     big = "x" * 210_000 + "\n"
@@ -880,10 +885,10 @@ def test_the_log_tail_backs_off(login, event):
     gaps = gaps[1:]
     expected = [50, 100, 200, 400, 800, 1000]
     assert len(gaps) >= len(expected), gaps
-    # A loaded machine only adds delay, so each wait is a floor; the cap
-    # shows as the step after 800 ms staying under its ceiling.
-    for gap, want in zip(gaps, expected, strict=False):
-        assert gap >= want - 10, (gaps, expected)
-    assert gaps[5] < 1400, gaps
+    # Each wait has a floor and a ceiling, since a loaded machine adds delay;
+    # the docstring gives each ceiling's slack.
+    ceilings = [950, 500, 600, 800, 1200, 1400]
+    for gap, want, ceiling in zip(gaps, expected, ceilings, strict=False):
+        assert want - 10 <= gap < ceiling, (gaps, expected)
     text = page.locator("[data-log-text]").text_content()
     assert text == big + "end of log\n"

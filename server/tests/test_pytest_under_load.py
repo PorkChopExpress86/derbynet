@@ -574,11 +574,14 @@ def entry_text(lock, entry):
 def finish(tmp_path, *runs):
     """Ends `runs` at the end of a test: `go` in every folder of `tmp_path`
     lets each stub and each stand-in hand-off end, those still waiting in
-    the line too once they start; a run still going after the wait is
+    the line too once they start, and `go-NAME` beside each `at-NAME` lets
+    each run waiting in a pause go on; a run still going after the wait is
     killed."""
     for folder in tmp_path.iterdir():
         if folder.is_dir():
             (folder / "go").write_text("")
+    for pause in list(tmp_path.glob("at-*")):
+        (tmp_path / f"go-{pause.name[3:]}").write_text("")
     for run in runs:
         try:
             run.wait(timeout=90)
@@ -621,8 +624,10 @@ def test_a_second_load_run_waits_for_the_first_and_names_it(tmp_path):
         started = (tmp_path / "first" / "started").read_text()
         assert started == f"{started.split()[0]} {lock}"
         wait_started(tmp_path, "second")
-        # Out of the line once it holds the lock.
+        # Out of the line once it holds the lock, and its lines written, as
+        # a waiter's (#658).
         assert entries(lock) == []
+        assert lock.read_text().startswith(f"pid {second.pid}, since ")
         (tmp_path / "second" / "go").write_text("")
         assert second.wait(timeout=90) == 0
         assert re.search(r"^Got the load lock after \d+ s$", out.read_text(), re.M)
@@ -1139,6 +1144,18 @@ def test_finish_lets_each_hand_off_end_on_its_go(tmp_path):
     assert (tmp_path / "second" / "started").exists()
 
 
+def test_finish_lets_a_run_waiting_in_a_pause_go_on(tmp_path):
+    """finish() lets a hand-off that waits in `pause_at` go on at once, not
+    at the pause's 30 s limit: #605's serial run spent 35.5 s in
+    test_a_waiting_run_names_a_hand_off_that_wrote_and_is_still_in_line,
+    whose hand-off nothing else lets go."""
+    env = logged_kill(tmp_path)
+    handoff, _ = hand_off_paused(tmp_path, "wrote", env)
+    finish(tmp_path, handoff)
+    assert handoff.returncode == 0
+    assert not (tmp_path / "limit-handoff").exists()
+
+
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
     run = hold(tmp_path, tmp_path / "load.lock", "exit 3")
     assert run.wait(timeout=30) == 3
@@ -1311,15 +1328,27 @@ LOGGED_KILL = """kill() {
 """
 
 # LOGGED_KILL, and a `pause_at NAME` that writes `at-NAME` into PAUSE_DIR
-# and waits there, for at most 30 s, until the test writes `go-NAME`.
+# and waits there, for at most 30 s, until the test writes `go-NAME`; at
+# that limit it writes `limit-NAME` and goes on.
 PAUSE_AT = (
     LOGGED_KILL
     + """pause_at() {
   : > "$PAUSE_DIR/at-$1"
-  for _ in $(seq 300); do [ -e "$PAUSE_DIR/go-$1" ] && break; sleep 0.1; done
+  for _ in $(seq 300); do [ -e "$PAUSE_DIR/go-$1" ] && return; sleep 0.1; done
+  : > "$PAUSE_DIR/limit-$1"
 }
 """
 )
+
+
+@pytest.fixture(autouse=True)
+def no_pause_reaches_its_limit(tmp_path):
+    """Fails a test whose `tmp_path` holds a `limit-NAME` once it ends, as
+    an error at teardown: a pause no step let go, which ran to its 30 s
+    limit, as #655's test did until #605's finish() let it go (#605
+    retro)."""
+    yield
+    assert not sorted(path.name for path in tmp_path.rglob("limit-*"))
 
 
 def logged_kill(tmp_path):
@@ -1778,6 +1807,105 @@ def test_after_a_sigkill_while_it_waits_the_next_run_takes_the_lock(tmp_path, sc
 # A hand-off command that adds its folder's name to `order` beside it, as
 # HOLD does, and ends at once.
 ORDER_HAND_OFF = 'echo "${PWD##*/}" >> ../order'
+
+
+@SCRIPTS
+def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, script):
+    """A run that finds the line empty and the lock free takes the lock in
+    line_join and makes no entry. A waiter that joins once that run has
+    left the line's mutex names it as the holder, with every line it
+    writes, not the record of the run before it (#658, from #652's review).
+    The pause holds the taker right after it left the mutex. The taker
+    writes those lines once: a second write would leave the lock file empty
+    for a moment, and here, where each `date` call gives another time, the
+    lines would differ from the ones the waiter printed."""
+    env = logged_kill(tmp_path)
+    # A `date` that prints `call N` for the holder lines' time, N one more
+    # at each call, so two writes of those lines never print the same time;
+    # any other format goes to the date program.
+    counted_date = """date() {
+  local n
+  if [ "$*" != '+%Y-%m-%d %H:%M:%S' ]; then command date "$@"; return; fi
+  n=$(( $(cat "$PAUSE_DIR/dates" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$PAUSE_DIR/dates"
+  echo "call $n"
+}
+"""
+    with open(tmp_path / "hooks.sh", "a") as hooks:
+        hooks.write(counted_date)
+    lock = tmp_path / "load.lock"
+    lock.write_text("pid 1, since then\n")
+    copy = paused_copy(tmp_path, script, r"    LINE_STATE=took", "took")
+    if script == SCRIPT:
+        taker = start(tmp_path, "taker", lock, env, go=True, script=copy)
+    else:
+        taker = hold(tmp_path, lock, name="taker", extra_env=env, script=copy)
+    runs = [taker]
+    try:
+        wait_until((tmp_path / "at-took").exists, "the run took the lock", 30)
+        assert entries(lock) == []
+        runs.append(start_waiting(tmp_path, script, lock))
+        said = (tmp_path / "waiter.out").read_text()
+        block = holder_block(tmp_path / "waiter.out")
+        assert block[0].startswith(f"  pid {taker.pid}, since "), said
+        assert [line.split()[0] for line in block] == ["pid", "cwd", "head", "args"]
+        (tmp_path / "go-took").write_text("")
+        if script == SCRIPT:
+            # The copy's pytest finds no Django project beside it, and the
+            # line comes after the run's write, if any.
+            taker_out = tmp_path / "taker.out"
+            wait_until(lambda: "Under load" in taker_out.read_text(), "its run", 30)
+        else:
+            wait_started(tmp_path, "taker")
+        assert ["  " + line for line in lock.read_text().splitlines()] == block
+    finally:
+        finish(tmp_path, *runs)
+
+
+@SCRIPTS
+def test_a_run_that_took_the_free_lock_writes_before_a_waiter_reads(tmp_path, script):
+    """The took path writes the holder's lines before it leaves the line's
+    mutex (#658), so a run that joins while the taker is about to write
+    waits on that mutex, and once let in names the taker. The pause holds
+    the taker just before its write; a write after the release let the
+    waiter print the record of the run before."""
+    # PAUSE_AT, and a `printf` that runs `pause_at write` before each printf
+    # line_join makes, the took path's write of the holder's lines, wherever
+    # it stands against the release of the line's mutex.
+    paused_join_write = (
+        PAUSE_AT
+        + """printf() {
+  if [ "${FUNCNAME[1]:-}" = line_join ]; then pause_at write; fi
+  builtin printf "$@"
+}
+"""
+    )
+    (tmp_path / "hooks.sh").write_text(paused_join_write)
+    env = {"BASH_ENV": str(tmp_path / "hooks.sh"), "PAUSE_DIR": str(tmp_path)}
+    lock = tmp_path / "load.lock"
+    lock.write_text("pid 1, since then\n")
+    if script == SCRIPT:
+        taker = start(tmp_path, "taker", lock, env)
+    else:
+        taker = hold(tmp_path, lock, name="taker", extra_env=env)
+    runs = [taker]
+    try:
+        wait_until((tmp_path / "at-write").exists, "the taker before its write", 30)
+        waiter = join(tmp_path, script, "waiter", lock)
+        runs.append(waiter)
+        out = tmp_path / "waiter.out"
+        # It waits on the mutex (its `flock -x 7`), or has read the line.
+        wait_until(
+            lambda: "flock" in children(waiter.pid) or "held by:" in out.read_text(),
+            "the waiter at the mutex",
+            30,
+        )
+        (tmp_path / "go-write").write_text("")
+        wait_until(lambda: first_in_line(out), "the waiter's place", 30)
+        said = out.read_text()
+        assert holder_block(out)[0].startswith(f"  pid {taker.pid}, since "), said
+    finally:
+        finish(tmp_path, *runs)
 
 
 def join(tmp_path, script, name, lock, extra_env=None, copy=None):
@@ -2882,6 +3010,22 @@ def test_no_load_runs_pytest_with_no_busy_loops(tmp_path, loops, options, counte
     assert (tmp_path / "loops").read_text() == str(counted)
     assert ("No load (D138): " in out) == (counted == 0), out
     assert ("Under load (2 loops): " in out) == (counted == 2), out
+
+
+def test_the_run_prints_the_load_averages_at_its_start_and_end(tmp_path):
+    """A flake ticket's acceptance box asks for the load averages beside the
+    summary line (#661 retro): the script prints /proc/loadavg's three at
+    the run's start and end, before pytest's summary."""
+    code, out, _ = load_run_of(tmp_path, "    pass", loops="--loops 1")
+    assert code == 0, out
+    average = r"\d+\.\d\d \d+\.\d\d \d+\.\d\d"
+    shown_line = (
+        rf"Load average \(1, 5, 15 min\): {average} at the start, {average} at the end"
+    )
+    lines = out.splitlines()
+    shown = [n for n, line in enumerate(lines) if re.fullmatch(shown_line, line)]
+    assert len(shown) == 1, out
+    assert shown[0] < next(n for n, line in enumerate(lines) if "2 passed" in line), out
 
 
 def test_a_no_load_step_reruns_a_network_change_alone_and_passes(tmp_path):
