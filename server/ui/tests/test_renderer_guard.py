@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -30,9 +31,6 @@ BOUND_S = 0.5
 IN_TIME_BOUND_S = 3
 IN_TIME_S = IN_TIME_BOUND_S - 1.5
 WATCH_S = IN_TIME_BOUND_S - IN_TIME_S + renderer_guard.POLL_S + 0.5
-# A broken guard, such as one whose thread never stops, fails its test
-# rather than hanging the run.
-pytestmark = pytest.mark.timeout(60)
 
 HOLD = """import sys, time
 held = b"x" * (int(sys.argv[1]) * 1_000_000)
@@ -108,7 +106,23 @@ def guard():
 
     yield make
     for made in found:
-        made.stop()
+        assert stops_in_time(made), "the guard's stop() did not return"
+
+
+def stops_in_time(made) -> bool:
+    """Whether `made.stop()` returns within KILL_WAIT_S. It runs on a thread
+    of its own, so a guard whose thread never ends fails its test rather
+    than hanging the run."""
+    stopping = threading.Thread(target=made.stop, daemon=True)
+    stopping.start()
+    stopping.join(KILL_WAIT_S)
+    return not stopping.is_alive()
+
+
+def test_a_guard_stops_within_a_poll(guard):
+    """stop() ends the guard's thread within KILL_WAIT_S. First in the
+    file, so a guard that never stops fails here before any other test."""
+    assert stops_in_time(guard())
 
 
 def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
