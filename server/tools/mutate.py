@@ -21,6 +21,8 @@ test name, and pytest deselected the test without a word. This refuses:
   `addopts` deselects;
 - an argument whose `[` and `]` don't pair, a node id split at its space,
   as `$(cat FILE)` splits `test[--keep DIR]` (#578 retro);
+- a node id with its `[case]` beside pytest-repeat's `--count`, which
+  renames each case `[case-I-N]`, so the id names no test (#695 retro);
 - xdist (`-n`): its summary leaves out the deselected count, so the run is
   in one process (`-p no:xdist`);
 - a file git doesn't track, or one that differs from the index: a run
@@ -155,6 +157,7 @@ REFUSED = 2
 # pytest's last summary line, such as "1 failed, 3 passed, 2 deselected in 1.2s".
 COUNT = re.compile(r"(\d+) (passed|failed|skipped|deselected|xfailed|xpassed|error)")
 XDIST = re.compile(r"^(-n|--numprocesses|--dist|--tx)")
+REPEAT_COUNT = re.compile(r"^--count(=|$)")
 OUTCOMES = {
     "fail": {1: "KILLED", 0: "SURVIVED"},
     "pass": {0: "PASSED", 1: "BROKE"},
@@ -1063,6 +1066,19 @@ def _main(argv: list[str] | None) -> int:
             "mutate.py: refused: a node id split at a space: "
             + ", ".join(repr(arg) for arg in split)
             + '; read the ids with `mapfile -t IDS <FILE` and pass "${IDS[@]}"',
+            file=sys.stderr,
+        )
+        return REFUSED
+    # #695's hand mutants named `test[desktop-webkit-ring]` with `--count 3`,
+    # which pytest-repeat renames `[desktop-webkit-ring-1-3]`, and each read
+    # ERROR on pytest's `not found` (#695 retro).
+    cased = [arg for arg in args.pytest_args if "[" in arg]
+    if cased and any(REPEAT_COUNT.match(arg) for arg in args.pytest_args):
+        print(
+            "mutate.py: refused: pytest-repeat's --count names each case"
+            " `[case-I-N]`, so these name no test: "
+            + ", ".join(repr(arg) for arg in cased)
+            + "; drop --count, or name the test without its case",
             file=sys.stderr,
         )
         return REFUSED
