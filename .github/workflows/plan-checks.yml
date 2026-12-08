@@ -96,6 +96,7 @@ jobs:
           tests/test_arithmetic_operands.py
           tests/test_lead_rulings.py
           tests/test_docstring_position.py
+          tests/test_plan_tests_count.py
 
       - name: Decide whether to lint the issues
         id: scope
