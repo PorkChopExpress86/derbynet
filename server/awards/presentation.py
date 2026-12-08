@@ -28,11 +28,10 @@ from racing.services.polls import mangled_name
 from racing.services.standings import standings_snapshot
 from roster.models import (
     Group,
-    GroupConstituent,
-    GroupConstituentSubgroup,
     Racer,
     Subgroup,
 )
+from roster.services.groups import aggregate_ids
 
 ALL = "all"
 PACK = "pack"
@@ -107,17 +106,8 @@ class Presentation:
 
 
 def _aggregates(event) -> list[Group]:
-    ids = set(
-        GroupConstituent.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    ) | set(
-        GroupConstituentSubgroup.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    )
     return sorted(
-        Group.objects.filter(event=event, pk__in=ids),
+        Group.objects.filter(event=event, pk__in=aggregate_ids(event)),
         key=lambda g: (g.sort_order, g.name, g.pk),
     )
 
