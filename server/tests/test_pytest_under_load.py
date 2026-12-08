@@ -621,8 +621,10 @@ def test_a_second_load_run_waits_for_the_first_and_names_it(tmp_path):
         started = (tmp_path / "first" / "started").read_text()
         assert started == f"{started.split()[0]} {lock}"
         wait_started(tmp_path, "second")
-        # Out of the line once it holds the lock.
+        # Out of the line once it holds the lock, and its lines written, as
+        # a waiter's (#658).
         assert entries(lock) == []
+        assert lock.read_text().startswith(f"pid {second.pid}, since ")
         (tmp_path / "second" / "go").write_text("")
         assert second.wait(timeout=90) == 0
         assert re.search(r"^Got the load lock after \d+ s$", out.read_text(), re.M)
@@ -1831,6 +1833,54 @@ def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, sc
         else:
             wait_started(tmp_path, "taker")
         assert ["  " + line for line in lock.read_text().splitlines()] == block
+    finally:
+        finish(tmp_path, *runs)
+
+
+# PAUSE_AT, and a `printf` read through BASH_ENV that runs `pause_at write`
+# before each printf line_join makes, the took path's write of the holder's
+# lines, wherever it stands against the release of the line's mutex.
+PAUSED_JOIN_WRITE = (
+    PAUSE_AT
+    + """printf() {
+  if [ "${FUNCNAME[1]:-}" = line_join ]; then pause_at write; fi
+  builtin printf "$@"
+}
+"""
+)
+
+
+@SCRIPTS
+def test_a_run_that_took_the_free_lock_writes_before_a_waiter_reads(tmp_path, script):
+    """The took path writes the holder's lines before it leaves the line's
+    mutex (#658), so a run that joins while the taker is about to write
+    waits on that mutex, and once let in names the taker. The pause holds
+    the taker just before its write; a write after the release let the
+    waiter print the record of the run before."""
+    (tmp_path / "hooks.sh").write_text(PAUSED_JOIN_WRITE)
+    env = {"BASH_ENV": str(tmp_path / "hooks.sh"), "PAUSE_DIR": str(tmp_path)}
+    lock = tmp_path / "load.lock"
+    lock.write_text("pid 1, since then\n")
+    if script == SCRIPT:
+        taker = start(tmp_path, "taker", lock, env)
+    else:
+        taker = hold(tmp_path, lock, name="taker", extra_env=env)
+    runs = [taker]
+    try:
+        wait_until((tmp_path / "at-write").exists, "the taker before its write", 30)
+        waiter = join(tmp_path, script, "waiter", lock)
+        runs.append(waiter)
+        out = tmp_path / "waiter.out"
+        # It waits on the mutex (its `flock -x 7`), or has read the line.
+        wait_until(
+            lambda: "flock" in children(waiter.pid) or "held by:" in out.read_text(),
+            "the waiter at the mutex",
+            30,
+        )
+        (tmp_path / "go-write").write_text("")
+        wait_until(lambda: first_in_line(out), "the waiter's place", 30)
+        said = out.read_text()
+        assert holder_block(out)[0].startswith(f"  pid {taker.pid}, since "), said
     finally:
         finish(tmp_path, *runs)
 
