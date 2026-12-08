@@ -90,28 +90,9 @@ def import_derbynet(
                 before=before,
                 media_from=Path(unpacked),
             )
-    time_zone = time_zone or settings.TIME_ZONE
-    try:
-        zone = ZoneInfo(time_zone)
-    except (ZoneInfoNotFoundError, ValueError) as error:
-        raise ImportFailed(f"unknown time zone {time_zone!r}: {error}") from None
-    source = read_source(path)
-    version = source.version
-    report = Report(
-        source={
-            "path": str(path),
-            "kind": source.kind,
-            "version": version,
-            "tables": sorted(source.tables),
-            "time_zone": time_zone,
-        }
-    )
-    if not 1 <= version <= LATEST_SCHEMA:
-        raise ImportFailed(
-            f"schema version {version} is not 1 to {LATEST_SCHEMA}", report
-        )
+    source, zone, report = _read_legacy(path, time_zone or settings.TIME_ZONE)
     name = event_name or path.resolve().parent.name
-    tables = upgrade(source.tables, version)
+    tables = upgrade(source.tables, source.version)
     recordings = _recordings_to_discard(name, replace, discard_videos, report)
 
     events_root = Path(settings.DATA_DIR) / "events"
@@ -135,14 +116,7 @@ def import_derbynet(
             if before is not None:
                 before()
             event, replaced = _create_event(name, replace, report)
-            ctx = Context(event, tables, report, zone, photos)
-            legacy_ids = load_tables(ctx)
-            apply_raceinfo(ctx)
-            folder.point(event)
-            LegacyId.objects.bulk_create(
-                LegacyId(event=event, model=m, legacy_id=legacy, new_id=new)
-                for m, legacy, new in legacy_ids
-            )
+            _write_event_rows(Context(event, tables, report, zone, photos), folder)
             report.photos = {
                 "folder": str(folder.path),
                 "paths": photos.referenced,
@@ -166,16 +140,7 @@ def import_derbynet(
         raise
     report.photos["replaced_folders_removed"] = [str(p) for p in folder.finish()]
     if media_from is not None:
-        for media in EVENT_MEDIA:
-            _copy_tree(media_from / media, event_dir(report.event["slug"]) / media)
-        # The photos no racer shows, which the import's photo step leaves
-        # behind: a zip carries the whole folders (#212 review).
-        folders = RaceSettings.objects.get(event_id=report.event["id"])
-        for media, field in (
-            ("racers", "photo_directory"),
-            ("cars", "car_photo_directory"),
-        ):
-            _copy_tree(media_from / media, Path(getattr(folders, field)), keep=True)
+        _copy_event_media(media_from, report.event)
     report.outcome = "committed"
     return report
 
@@ -185,6 +150,61 @@ def import_derbynet(
 # imagery and slides into its own folder after it.
 RECORDINGS = ("videos", "logs")
 EVENT_MEDIA = ("imagery", "slides")
+
+
+def _read_legacy(path, time_zone):
+    """The source at `path`, the zone named `time_zone`, and a `Report` that
+    names both. Refuses an unknown zone, and a schema version outside 1 to
+    `LATEST_SCHEMA`."""
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ImportFailed(f"unknown time zone {time_zone!r}: {error}") from None
+    source = read_source(path)
+    version = source.version
+    report = Report(
+        source={
+            "path": str(path),
+            "kind": source.kind,
+            "version": version,
+            "tables": sorted(source.tables),
+            "time_zone": time_zone,
+        }
+    )
+    if not 1 <= version <= LATEST_SCHEMA:
+        raise ImportFailed(
+            f"schema version {version} is not 1 to {LATEST_SCHEMA}", report
+        )
+    return source, zone, report
+
+
+def _write_event_rows(ctx, folder):
+    """Write every table's rows and the `RaceInfo` settings and state into
+    `ctx.event`, point its directories at `folder`, and add a `LegacyId` row
+    per imported row."""
+    legacy_ids = load_tables(ctx)
+    apply_raceinfo(ctx)
+    folder.point(ctx.event)
+    LegacyId.objects.bulk_create(
+        LegacyId(event=ctx.event, model=m, legacy_id=legacy, new_id=new)
+        for m, legacy, new in legacy_ids
+    )
+
+
+def _copy_event_media(media_from, event):
+    """Copy a zip's imagery and slides into `event`'s folder, and its whole
+    photo folders into the event's photo folders, where a file already there
+    stays. The import calls it after the commit."""
+    for media in EVENT_MEDIA:
+        _copy_tree(media_from / media, event_dir(event["slug"]) / media)
+    # The photos no racer shows, which the import's photo step leaves
+    # behind: a zip carries the whole folders (#212 review).
+    folders = RaceSettings.objects.get(event_id=event["id"])
+    for media, field in (
+        ("racers", "photo_directory"),
+        ("cars", "car_photo_directory"),
+    ):
+        _copy_tree(media_from / media, Path(getattr(folders, field)), keep=True)
 
 
 def _unpack(path: Path, into: Path) -> Path:
