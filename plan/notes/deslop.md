@@ -119,7 +119,7 @@ No file outside `tests/` folders and conftests reads these, at `8d4a4015`. D148 
 
 ## The per-module procedure
 
-1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`.
+1. Rerun the commands above on the PR's base, and take the module's row from `deslop-ranking.tsv`. Run them in a detached worktree of the base (`git worktree add --detach ../derbynet-wt-N-base origin/master`), not the branch's, so the code change of step 3 can go on beside them: the coverage runs import the module and the report reads its source again at the end, and #556 module 9 edited its module two minutes into a base run in the branch's worktree and had to stop and restart it.
 2. Check each dead name again with the `git grep` above, and read `legacy_api/registry.py`, the URL confs and the templates for it.
 3. Make only these changes: delete dead names, inline a one-use alias or a one-caller wrapper, merge a duplicate block, split a long function. Leave every comment that is not wrong, every test, conftest, migration, golden fixture, parity expectation and deviation, and `server/tools/` (D148). A merge keeps `legacy_api/tests/test_registry.py` (thin handlers) and `ui/tests/test_rules_in_services.py` (rules in services) true.
 4. Commit the code change, and push nothing yet. Rerun the commands at that commit and fill the PR's table. Commit the regenerated `deslop-ranking.tsv` and the note's top rows, the `--top 20` command's output pasted under a heading that names the code commit (`plan/tests/test_deslop_rank.py` checks the table against the TSV), so the list on master names the head it was taken at.
