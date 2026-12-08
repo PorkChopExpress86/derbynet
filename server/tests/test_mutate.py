@@ -1046,7 +1046,7 @@ def test_a_mutant_that_keeps_its_placeholder_runs(project):
     [
         (b'S = "x < %d"\nS % 1\n', b"< %d", b"true", "take 0 arguments"),
         (b'"100%%%d" % 1\n', b"%d", b"1", "take 0"),  # after a literal %
-        (b'"%*d" % (2, 1)\n', b"%*d", b"%d", "take 1"),  # a * takes one too
+        (b'"%*d" % (2, 1)\n', b"%*d", b"%d", "take 1"),  # a * is an argument too
         (b'"%d" % 1\n', b"%d", b"%", "no valid format"),
         (b'B = b"%d"\nB % 1\n', b"%d", b"1", "take 0"),  # a bytes format
     ],
@@ -1059,8 +1059,8 @@ def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new, ta
     assert f" {takes}" in why, why
 
 
-# Each % that is no string's format, and each binding of no string, beside
-# the one the mutant changes.
+# Each % that is no format, and each binding of no string, beside
+# the format the mutant changes.
 OTHER_MODS = b'X = f()\na, b = "xy"\nf() % 1\ny % 2\n5 % 2\n'
 
 
