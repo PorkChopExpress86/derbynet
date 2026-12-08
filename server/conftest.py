@@ -126,13 +126,38 @@ def _restore_seeded_rows_after_a_flush():
     TransactionTestCase._fixture_teardown = flush_and_restore
 
 
-def pytest_configure():
+class FailedIds:
+    """Appends each failed test's node id to a file as its report comes in,
+    so a run stopped before its summary and junit still names them:
+    #653's stopped load run kept its F and E results with no names (#556
+    retro). Under xdist the controller gets every worker's reports."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            kind = "FAILED" if report.when == "call" else f"ERROR at {report.when}"
+            with open(self.path, "a") as f:
+                f.write(f"{kind} {report.nodeid}\n")
+
+
+def pytest_configure(config):
     """SIGINT and SIGQUIT get a terminal run's handling, though pytest may
     have started ignoring them, as a `&` job of a non-interactive bash does
     under pytest-under-load.sh and hold-load-lock.sh: the commands a test
     starts inherit an ignore, and bash cannot trap one (#311, #407;
-    tests/test_signals_at_default.py)."""
+    tests/test_signals_at_default.py).
+
+    DERBYNET_FAILED_IDS_FILE, which pytest-under-load.sh sets, turns on
+    FailedIds. It is taken out of the environment here, before xdist starts
+    its workers, so only this process writes, and no pytest a test starts
+    writes its own failures there."""
     import signal
+
+    failed_ids = os.environ.pop("DERBYNET_FAILED_IDS_FILE", None)
+    if failed_ids:
+        config.pluginmanager.register(FailedIds(failed_ids), "derbynet-failed-ids")
 
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGQUIT, signal.SIG_DFL)

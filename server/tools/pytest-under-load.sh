@@ -22,7 +22,10 @@
 # (#54 retro).  --loops sets the number
 # of busy loops (default 8).  Results go to var/load-runs/<time>/ under
 # server/, or DERBYNET_LOAD_RUN_DIR, which must be new or empty: pytest.log
-# and junit.xml.  At the end it prints the load averages at the run's start
+# and junit.xml, and failed-ids.txt, where conftest.py appends each failed
+# test's node id as it fails, so a run stopped before pytest's summary and
+# junit still names them: #653's stopped run kept its F and E results
+# unnamed (#556 retro).  At the end it prints the load averages at the run's start
 # and end, pytest's summary lines, with -rfE's
 # list of failures and errors, and the log's path.  It exits with pytest's
 # status, unless a rerun after net::ERR_NETWORK_CHANGED passes the run
@@ -298,6 +301,7 @@ else
   echo "Under load ($LOOPS loops): ${RUNNER[*]} $*"
 fi
 echo "Log: $OUT/pytest.log"
+echo "Failed tests as they fail: $OUT/failed-ids.txt"
 echo "Load lock: $LOCK"
 # Each tracked file that differs from HEAD and each untracked file git does
 # not ignore, with its content's hash, and HEAD itself, so an edit, a new
@@ -324,6 +328,7 @@ READY="$OUT/postgres-ready"
 rm -f "$READY"
 # `9>&-`: no child keeps the lock, so it ends with this script.
 DERBYNET_PG_READY_FILE="$READY" DERBYNET_LOAD_LOCK_HELD="$LOCK" \
+  DERBYNET_FAILED_IDS_FILE="$OUT/failed-ids.txt" \
   "${RUNNER[@]}" -rfE --junitxml="$OUT/junit.xml" "$@" >"$OUT/pytest.log" 2>&1 9>&- &
 RUN_PID=$!
 STARTED=$(date +%s)
