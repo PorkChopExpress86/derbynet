@@ -87,9 +87,10 @@ def after_the_stop(tab, script: str):
 
 # Makes the first `clearTimeout` call, which the harness's STOP_TIMERS makes
 # first in each frame, run `window.atTheStop()` before it clears, in
-# STOP_TIMERS's own task. A send in the task after can come after the
-# settle's barrier stops the page's fetch, and then never leaves: under
-# load WebKit ran that evaluate first (#661).
+# STOP_TIMERS's own task. A send in the task after can run after the
+# settle's barrier has replaced fetch with STOP_SENDING's stub, and then
+# never leaves: forced into that order, the camera's post never reached the
+# server (#661's probe, c3b6a426).
 AT_THE_STOP = """() => {
   const clear = window.clearTimeout;
   window.clearTimeout = (id) => {

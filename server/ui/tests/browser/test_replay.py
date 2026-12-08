@@ -1700,9 +1700,9 @@ def test_closing_the_camera_tab_waits_for_a_post_sent_as_its_timers_stop(login, 
     then reached Python inside `tab.close()`, with the POST out, and the
     harness failed the test (#409). Here the camera posts in the task that
     stops its timers, and again on each reply: posted in the task after,
-    under load in WebKit the post came after the settle's barrier had
-    stopped fetch, and never left (#661). When `close_tab` returns, the
-    server has no POST in hand, and none arrives after."""
+    it could run after the settle's barrier had stopped fetch, and never
+    leave (#661). When `close_tab` returns, the server has no POST in hand,
+    and none arrives after."""
     page = login("RaceCoordinator")
     camera = page.context.new_page()
     camera.goto("/replay/camera/")
