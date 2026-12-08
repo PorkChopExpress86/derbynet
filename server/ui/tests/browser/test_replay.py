@@ -1359,7 +1359,16 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
     returns. The hold is 900 ms because that bound gives a late timer as
     much slack as the hold, and a hold under 10500 ms still ends before the
     timer is due. The upper bound, 1000 ms past the timer, is the slack
-    #236's version gave."""
+    #236's version gave.
+
+    The showing is then awaited a step at a time, as the heat replay test
+    above awaits its own: `playing` 5000 ms from the clip, after the 500 ms
+    post-roll, so slack `5000 - 500 = 4500 ms`; then `setup` 10000 ms from
+    `playing`, the showing taking the 3000 ms clip at 100%, so slack
+    `10000 - 3000 = 7000 ms`. A single 5000 ms wait for `setup` left
+    `5000 - (500 + 3000) = 1500 ms` for the post-roll's timer, the decoder's
+    start and its lag together, and under load a WebKit showing ran longer
+    than its clip (#694)."""
     fast_replays(
         event,
         replay_skipback_ms=3000,
@@ -1390,7 +1399,10 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
         # Only a timer that started before the hold can end this soon after it.
         assert timed_out["finish"] - returned < 10500, (before, returned, timed_out)
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "setup", timeout=5000
+        "data-replay-state", "playing", timeout=5000
+    )
+    expect(replay_state(page)).to_have_attribute(
+        "data-replay-state", "setup", timeout=10000
     )
 
     # Each command is read at once, so the state after it is its answer.
