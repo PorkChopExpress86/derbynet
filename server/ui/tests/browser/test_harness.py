@@ -809,8 +809,7 @@ def test_the_barrier_outwaits_a_shortened_drain_timeout(page, event, monkeypatch
     answers LATE_S late; the page's own route, which turns interception on,
     answers nothing, so only the barrier's is late. The slack is
     BARRIER_TIMEOUT_MS / 1000 - LATE_S, 8.7 s; with the fix reverted the
-    barrier's wait ends LATE_S - 0.3, 1.0 s, before the answer. Each is at
-    least the 1 s of FAKE_CLOCK_SETTLE_S, the settle's other bound."""
+    barrier's wait ends LATE_S - 0.3, 1.0 s, before the answer."""
     fulfill = Route.fulfill
 
     def late(route, **kwargs):
@@ -850,27 +849,48 @@ def test_the_settle_stops_the_polls_of_a_page_on_a_fake_clock(page, event):
     assert sent == []
 
 
-# The settle's bound on a fake-clock page (#347).
-FAKE_CLOCK_SETTLE_S = 1.0
+# The renderer main thread's CPU time the settle on a fake-clock page may
+# take (#347, #659).
+FAKE_CLOCK_SETTLE_CPU_S = 0.25
 
 
-def test_the_settle_on_a_fake_clock_takes_under_a_second(page, event):
+def renderer_cpu_time(session) -> float:
+    """The CPU time, in seconds, the main thread of the renderer `session`
+    is attached to has spent so far: CDP's `ThreadTime`, which needs
+    `Performance.enable` first."""
+    metrics = session.send("Performance.getMetrics")["metrics"]
+    return {m["name"]: m["value"] for m in metrics}["ThreadTime"]
+
+
+@pytest.mark.chromium_only(
+    reason="CDP's Performance.getMetrics, the renderer main thread's CPU time"
+)
+def test_the_settle_on_a_fake_clock_spends_little_renderer_time(page, event):
     """STOP_TIMERS cleared the native id range through the fake clock's
     `clearTimeout`, which builds an Error for each id below its own, and
-    blocked the renderer for seconds, during which a resumed fake clock ran
-    on toward kiosk.js's give-up (#347). Under the fake clock it now
-    clears only the clock's own ids. The slack is FAKE_CLOCK_SETTLE_S less
-    the settle's own time (`slack`), which the PR body measures beside a
-    should-pass mutation that makes the stop late."""
+    blocked the renderer, during which a resumed fake clock ran on toward
+    kiosk.js's give-up (#347). Under the fake clock it now clears only the
+    clock's own ids. The bound is on the CPU time the renderer's main thread
+    spends over the settle, not on the wall clock: on a loaded host the
+    settle's round trips to the browser and the server took longer than
+    #347's blocked renderer with no renderer time spent (#659). The slack is
+    FAKE_CLOCK_SETTLE_CPU_S less that CPU time (`slack`), which the PR body
+    measures beside #347's clear and a should-pass mutation that clears a
+    tenth of its ids."""
     page.clock.install()
     page.route("**/held-request", answer_the_poll)
     page.goto("/login/")
     start_a_fast_poll(page)
-    started = time.monotonic()
+    session = page.context.new_cdp_session(page)
+    session.send("Performance.enable")
+    started = renderer_cpu_time(session)
     assert _settle(page) == []
-    took = time.monotonic() - started
-    slack = FAKE_CLOCK_SETTLE_S - took
-    assert slack > 0, f"the settle took {took:.3f} s, over FAKE_CLOCK_SETTLE_S"
+    took = renderer_cpu_time(session) - started
+    slack = FAKE_CLOCK_SETTLE_CPU_S - took
+    assert slack > 0, (
+        f"the settle took {took:.3f} s of the renderer's main thread, "
+        "over FAKE_CLOCK_SETTLE_CPU_S"
+    )
 
 
 def test_stop_timers_stops_a_poll_set_after_a_pending_animation_frame(page, event):
@@ -1856,8 +1876,7 @@ def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
     review). It is now by the clock. Here the wait is SHORT_BARRIER_MS, each
     send takes SEND_MS, and the page has nothing else to load. The barrier
     gives up no sooner than the wait, and at most a pass after it:
-    BARRIER_SLACK_S less that pass is the slack, and BARRIER_SLACK_S is
-    twice FAKE_CLOCK_SETTLE_S, the settle's other bound. Counting sleeps,
+    BARRIER_SLACK_S less that pass is the slack. Counting sleeps,
     the wait took the sends of all its passes longer, which is more."""
     bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
     page.route(
@@ -1875,7 +1894,6 @@ def test_the_webkit_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
             conftest._webkit_barrier(page)
         took = time.monotonic() - start
     assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
-    assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
     passes = SHORT_BARRIER_MS // 20
     assert passes * SEND_MS / 1000 > BARRIER_SLACK_S
 
@@ -1933,8 +1951,7 @@ def test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
     barrier gives up with the commit's error no sooner than
     SHORT_BARRIER_MS, and at most a pass after it, a pass being a send:
     SEND_MS, then the reload. So BARRIER_SLACK_S less that pass is the
-    slack, and BARRIER_SLACK_S is twice FAKE_CLOCK_SETTLE_S, the settle's
-    other bound, as for the WebKit barrier."""
+    slack, as for the WebKit barrier."""
     bare = '<meta name="viewport" content="width=device-width"><title>Bare</title>'
     page.route(
         "**/bare-page",
@@ -1949,7 +1966,6 @@ def test_the_chromium_barrier_gives_up_on_time_when_every_send_ends_in_a_commit(
             conftest._barrier(page)
         took = time.monotonic() - start
     assert SHORT_BARRIER_MS / 1000 <= took < SHORT_BARRIER_MS / 1000 + BARRIER_SLACK_S
-    assert BARRIER_SLACK_S == 2 * FAKE_CLOCK_SETTLE_S
 
 
 # ----- WebKit's failure texts (#553) -----------------------------------------
