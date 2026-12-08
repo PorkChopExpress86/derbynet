@@ -32,7 +32,7 @@ in flight before any fixture tears down (#45 and
 #53 retros), so a late reply or a late poll never meets a flushed database
 or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
-In WebKit, a page's renderer that passes 1 GB, or that leaves the settle
+In WebKit, a page's renderer that passes 900 MB, or that leaves the settle
 or the teardown's read waiting past its bound, is killed and fails its test
 with a message naming #702, a deadlock of Playwright's WebKit in GStreamer
 (`renderer_guard.py`).
