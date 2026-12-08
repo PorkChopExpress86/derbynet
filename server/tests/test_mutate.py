@@ -1808,7 +1808,16 @@ def test_a_mutant_runs_past_a_stale_pyc_of_its_file(project):
     assert run.stdout.splitlines()[-1].startswith("KILLED  mod.py")
 
 
-LOADS_TOOL = """\
+def test_a_mutant_runs_past_a_stale_pyc_of_its_extensionless_script(project):
+    """test_a_mutant_runs_past_a_stale_pyc_of_its_file for a script with no
+    extension that its test loads through SourceFileLoader, as plan/tests
+    loads plan/bin's tools. Python names its .pyc with no dot after the
+    name, which mutate.py's glob for `tool.*.pyc` missed: the mutant ran the
+    original and survived (#709)."""
+    import importlib.util
+    import py_compile
+
+    loads = """\
 import importlib.machinery
 import importlib.util
 from pathlib import Path
@@ -1822,20 +1831,9 @@ def test_the_bound():
     assert tool.bound(1, 2)
     assert not tool.bound(2, 2)
 """
-
-
-def test_a_mutant_runs_past_a_stale_pyc_of_its_extensionless_script(project):
-    """test_a_mutant_runs_past_a_stale_pyc_of_its_file for a script with no
-    extension that its test loads through SourceFileLoader, as plan/tests
-    loads plan/bin's tools. Python names its .pyc with no dot after the
-    name, which mutate.py's glob for `tool.*.pyc` missed: the mutant ran the
-    original and survived (#709)."""
-    import importlib.util
-    import py_compile
-
     script = project / "tool"
     script.write_text("#!/usr/bin/env python3\n" + MODULE)
-    (project / "test_tool.py").write_text(LOADS_TOOL)
+    (project / "test_tool.py").write_text(loads)
     subprocess.run([*GIT, "add", "."], cwd=project, check=True)
     subprocess.run([*GIT, "commit", "-qm", "tool"], cwd=project, check=True)
     pyc = Path(importlib.util.cache_from_source(str(script)))
