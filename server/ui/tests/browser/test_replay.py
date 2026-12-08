@@ -911,23 +911,37 @@ def test_an_encoder_that_fails_says_so_in_the_camera_error_line(login, event):
 
 # The now-racing frame logs, on its own clock, each replay message, a
 # snapshot of every animation's name and play state once kiosk-now-racing.js
-# has heard the message, each animation that starts, each change of its
-# banner title's text, each place that lands, with how many places show a
-# number then, and each lane that takes the winner's glow.
+# has heard the message, each change of its banner title's text, each place
+# that lands, with how many places show a number then, each lane that takes
+# the winner's glow, and each animation the page makes, when it makes it:
+# the frame looks for new animations after each change to the page, not
+# for `animationstart` events, which WebKit sent seconds late under load,
+# past `replay-started` (#693). An animation the page cancels before the
+# frame's next task never runs, and is left out: kiosk-now-racing.js `results()`
+# takes `k-p1` off the winner's lane and puts it back in one task as the
+# places land again, which makes the lane's `k-new` slide-in for that
+# moment.
 # A place lands, and a lane glows, when it takes the class it lacked, so a
 # landing is logged once however often the poll writes it again. Its
 # `query=poll` requests are read from the frame's resource timings on the
 # same clock.
 RECORD_NOW_RACING = """window.__log = [];
 performance.setResourceTimingBufferSize(10000);
+const made = new WeakSet();
+const note = () => {
+  const at = performance.now();
+  const fresh = document.getAnimations().filter((a) => !made.has(a));
+  fresh.forEach((a) => made.add(a));
+  setTimeout(() => fresh.forEach((a) => {
+    if (a.playState !== 'idle') window.__log.push({at, made: a.animationName || ''});
+  }), 0);
+};
 window.addEventListener('message', (e) => {
   window.__log.push({at: performance.now(), message: e.data});
   setTimeout(() => window.__log.push({after: e.data,
     animations: document.getAnimations().map((a) =>
       ({name: a.animationName || '', state: a.playState}))}), 0);
 });
-document.addEventListener('animationstart', (e) =>
-  window.__log.push({at: performance.now(), start: e.animationName}), true);
 document.addEventListener('DOMContentLoaded', () => {
   const title = document.querySelector('[data-banner-title]');
   if (!title) return;
@@ -949,6 +963,8 @@ document.addEventListener('DOMContentLoaded', () => {
   })).observe(document.body,
     {attributes: true, attributeFilter: ['class'], attributeOldValue: true,
      subtree: true});
+  new MutationObserver(note).observe(document.body,
+    {attributes: true, childList: true, subtree: true});
 });"""
 
 # Right-clicks the replay page's click shield from inside the kiosk frame
@@ -1088,18 +1104,19 @@ def snapshot(log, message) -> list:
 def assert_no_animation_paused_or_restarted(seen, entry, again):
     """D137: no animation pauses during a replay, every animation is
     finished when it ends, and from `replay-started` to the next lineup
-    only `again` starts. The snapshot after `replay-started` holds `entry`,
-    the page's entry animations, so the checks below are not run on an
-    empty page."""
+    the page makes only `again`, counted by when the page made each
+    animation (`RECORD_NOW_RACING`). The snapshot after `replay-started`
+    holds `entry`, the page's entry animations, so the checks below are
+    not run on an empty page."""
     during = snapshot(seen["log"], "replay-started")
     assert ENTRY_ANIMATIONS & {a["name"] for a in during} == entry, during
     assert "paused" not in {a["state"] for a in during}, during
     after = snapshot(seen["log"], "replay-ended")
     assert {a["state"] for a in after} == {"finished"}, after
     restarted = [
-        e["start"]
+        e["made"]
         for e in seen["log"]
-        if "start" in e and seen["started"] < e["at"] < seen["heat_2"]
+        if "made" in e and seen["started"] < e["at"] < seen["heat_2"]
     ]
     assert sorted(restarted) == again, restarted
 
