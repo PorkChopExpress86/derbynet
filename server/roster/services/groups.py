@@ -206,6 +206,18 @@ def is_aggregate(group_id) -> bool:
     )
 
 
+def aggregate_ids(event) -> set[int]:
+    return set(
+        GroupConstituent.objects.filter(event=event).values_list(
+            "aggregate_id", flat=True
+        )
+    ) | set(
+        GroupConstituentSubgroup.objects.filter(event=event).values_list(
+            "aggregate_id", flat=True
+        )
+    )
+
+
 def _group_name_taken(event_id, name: str, exclude: Group | None = None) -> bool:
     groups = _named(Group.objects.filter(event_id=event_id), name)
     if exclude is not None:
@@ -1255,15 +1267,7 @@ def reorder_groups(event, ids: Sequence[int]) -> None:
     with transaction.atomic():
         lock_race_state(event.id)
         rows = list(Group.objects.filter(event=event))
-        aggregates = set(
-            GroupConstituent.objects.filter(event=event).values_list(
-                "aggregate_id", flat=True
-            )
-        ) | set(
-            GroupConstituentSubgroup.objects.filter(event=event).values_list(
-                "aggregate_id", flat=True
-            )
-        )
+        aggregates = aggregate_ids(event)
         organic = [g for g in _in_order(rows) if g.pk not in aggregates]
         rolled = [g for g in _in_order(rows) if g.pk in aggregates]
         posted = list(dict.fromkeys(ids))

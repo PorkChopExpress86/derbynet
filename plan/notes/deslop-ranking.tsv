@@ -1,18 +1,14 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-racing/services/playlist.py	947	452	8	2	0		1		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
 transfer/importer.py	334	173	7	0	0		0	import_derbynet (54)	0		
 racing/services/workbook.py	321	185	6	0	0		0	standings_rows (42)	0		
-awards/presentation.py	273	114	5	4	0		1		0		
 racing/services/schedule.py	234	95	5	0	0		1		0		
 core/models.py	289	136	4	22	0		1		0		
 racing/services/heats.py	518	255	4	13	0		0		1	set_racing (1 caller, 12 in tests)	cancel_running_round (server/racing/services/tests/test_heats.py)
 ui/dashboard/presenter.py	474	232	4	9	0		0	present (54)	0		
 awards/models.py	146	35	2	4	0		1		0		
-ui/playlist/state.py	317	128	2	8	0		1		0		
 racing/services/reschedule.py	567	197	1	0	0		1		0		
-racing/services/rounds.py	453	183	0	0	0		1		0		
 racing/services/standings.py	296	84	0	0	0		1		0		
 roster/services/structure.py	188	58	0	0	0		1		0		
 ui/static/ui/camera.js	88	0	0	0	0		1		0		
@@ -40,6 +36,7 @@ ui/docs/build.py	243	126	10	2	0		0		0
 transfer/legacy/folders.py	443	214	9	0	0		0		0		
 legacy_api/views.py	251	146	8	0	0		0		0		
 racing/services/finals.py	504	197	8	1	0		0		0		
+racing/services/playlist.py	933	451	8	2	0		0		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
 racing/engine/scheduling/adjuster.py	542	324	7	1	0		0		0		NodeBudget (server/racing/engine/tests/reschedule_replay.py, server/racing/engine/tests/test_adjuster.py, server/racing/engine/tests/test_close_lanes.py, server/racing/engine/tests/test_reschedule_determinism.py, server/racing/engine/tests/test_reschedule_properties.py, server/racing/engine/tests/test_reschedule_quirks.py, server/racing/services/tests/test_reschedule.py, server/racing/services/tests/test_reschedule_replay.py, server/ui/tests/test_kiosk_pages.py)
 transfer/snapshot.py	601	168	7	0	0		0		0		
 ui/groups/views.py	741	351	7	0	0		0		0		
@@ -48,6 +45,7 @@ core/diagnostics.py	286	120	6	0	0		0		0
 racing/services/result_import.py	139	76	6	0	0		0		0		
 roster/services/racers.py	879	398	6	2	0		0		0		
 ui/judging/views.py	248	123	6	0	0		0		0		
+awards/presentation.py	263	114	5	4	0		0		0		
 core/events.py	474	199	5	4	0		0		0		COPIED (server/core/tests/test_event_lifecycle.py); NOT_COPIED (server/core/tests/test_event_lifecycle.py)
 derbynet/settings.py	324	128	5	13	0		0		0		
 legacy_api/handlers/awards.py	246	158	5	9	0		0		0		
@@ -83,7 +81,7 @@ racing/engine/standings/finalists.py	225	67	2	0	0		0		0
 racing/engine/standings/scoring.py	90	40	2	0	0		0		0		
 racing/services/results.py	378	175	2	1	0		0		0		record_timer_result (server/legacy_api/tests/test_race_control.py, server/racing/services/tests/test_audit.py, server/racing/services/tests/test_heat_concurrency.py, server/racing/services/tests/test_heat_state_parity.py, server/racing/services/tests/test_heats.py, server/racing/services/tests/test_lanes.py, server/racing/services/tests/test_master.py, server/racing/services/tests/test_points_rerun.py, server/racing/services/tests/test_timer_transcripts.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_all_zero_lanes.py, server/racing/tests/test_did_not_finish.py, server/racing/tests/test_playlist_script.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/ui/tests/race.py, server/ui/tests/test_dashboard.py)
 racing/services/workbook_files.py	137	63	2	0	0		0		0		
-roster/services/groups.py	1360	647	2	1	0		0		0		
+roster/services/groups.py	1364	649	2	1	0		0		0		
 transfer/legacy/embedded.py	165	95	2	0	0		0		0		
 transfer/legacy/photos.py	291	146	2	0	0		0		0		
 transfer/legacy/upgrade.py	254	74	2	0	0		0		0		
@@ -97,6 +95,7 @@ ui/management/commands/build_docs.py	27	15	2	3	0		0		0
 ui/management/commands/build_timer.py	41	21	2	3	0		0		0		
 ui/navigation.py	600	77	2	2	0		0		0		
 ui/photos/views.py	476	219	2	0	0		0		0		
+ui/playlist/state.py	305	126	2	8	0		0		0		
 ui/responses.py	169	67	2	0	0		0		0		
 ui/server_urls.py	60	30	2	1	0		0		0		preferred_urls (server/ui/tests/test_server_urls.py)
 ui/timer/views.py	424	193	2	2	0		0		0		
@@ -214,6 +213,7 @@ racing/services/lane_bias.py	21	10	0	0	0		0		0
 racing/services/master.py	125	45	0	0	0		0		0		
 racing/services/racer_results.py	152	47	0	1	0		0		0		
 racing/services/replay.py	256	95	0	0	0		0		0		
+racing/services/rounds.py	445	183	0	0	0		0		0		
 racing/services/stats.py	40	13	0	0	0		0		0		
 roster/__init__.py	0	0	0	0	0		0		0		
 roster/apps.py	5	3	0	1	0		0		0		

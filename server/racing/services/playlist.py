@@ -40,7 +40,8 @@ from racing.services.rounds import (
     write_roster,
 )
 from racing.services.schedule import ScheduleFailure, generate_schedule, unschedule
-from roster.models import Group, GroupConstituent, GroupConstituentSubgroup
+from roster.models import Group, GroupConstituent
+from roster.services.groups import aggregate_ids, is_aggregate
 
 FinalistsFor = Callable[[PlaylistEntry, Round], Entrants]
 """The racers of a step's round, in roster order, when it has no roster
@@ -637,13 +638,6 @@ class RemovedStep:
         )
 
 
-def is_aggregate(group_id: int) -> bool:
-    return (
-        GroupConstituent.objects.filter(aggregate_id=group_id).exists()
-        or GroupConstituentSubgroup.objects.filter(aggregate_id=group_id).exists()
-    )
-
-
 def _cut_rule(round_number: int, aggregate: bool, built: bool) -> bool:
     return (round_number >= 2 or aggregate) and not built
 
@@ -661,15 +655,7 @@ def needs_cut(group_id: int, round_number: int) -> bool:
 
 def cuts_needed(event) -> Callable[[int, int], bool]:
     """`needs_cut` for every step of a page, from three queries."""
-    aggregates = set(
-        GroupConstituent.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    ) | set(
-        GroupConstituentSubgroup.objects.filter(event=event).values_list(
-            "aggregate_id", flat=True
-        )
-    )
+    aggregates = aggregate_ids(event)
     built = set(
         RosterEntry.objects.filter(event=event)
         .values_list("round__group_id", "round__number")
