@@ -819,13 +819,49 @@ CORRUPT_THE_CHUNKS = """(() => {
 })()"""
 
 
+# Holds back the encoder's config 5000 ms, so the ring keeps its first
+# chunk that much later: a ring slow to fill under load, which #695 traced
+# its WebKit failures to. Sets `window.encoder_config_held` once it has
+# held a config back.
+SLOW_ENCODER_CONFIG = """(() => {
+  const real = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+  VideoEncoder.isConfigSupported = (config) => {
+    window.encoder_config_held = true;
+    return new Promise((resolve) => setTimeout(resolve, 5000))
+      .then(() => real(config));
+  };
+})()"""
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_a_clip_that_fails_to_decode_ends_its_replay(login, event):
+@pytest.mark.parametrize(
+    ("init_scripts", "config_held"),
+    [((), None), ((SLOW_ENCODER_CONFIG,), True)],
+    ids=["ring", "slow-encoder"],
+)
+def test_a_clip_that_fails_to_decode_ends_its_replay(
+    login, event, init_scripts, config_held
+):
     """#665: a decoder that fails partway through a clip ends the showing,
-    so the replay ends and the setup comes back."""
+    so the replay ends and the setup comes back.
+
+    The TEST waits until the ring's oldest chunk is 4500 ms old, not a
+    fixed time after the page opens: WebKit's ring under load kept its
+    first chunk late, and a clip from an empty ring has no frame (#695).
+    `slow-encoder` keeps it 5000 ms late, past 4500 ms of page time, so a
+    wait that took an empty ring for an old one would send the TEST to an
+    empty ring. The clip's start, 3000 ms before the TEST, then falls
+    `slack = 4500 - 3000 = 1500 ms` or more after the oldest chunk. The wait
+    allows `15000 - (5000 + 4500) = 5500 ms` for the camera and the
+    encoder's setup. The 3000 ms clip holds the eleventh
+    chunk, the one CORRUPT_THE_CHUNKS spoils, at any ring rate above
+    `11 / (3000 - 300) ms = 4.1 fps`, so its decode, 300 ms late, comes
+    before the showing ends."""
     fast_replays(event, replay_post_roll_ms=0)
     page = login("RaceCoordinator")
     page.add_init_script(CORRUPT_THE_CHUNKS)
+    for script in init_scripts:
+        page.add_init_script(script)
     failures = []
     page.on(
         "console",
@@ -836,13 +872,19 @@ def test_a_clip_that_fails_to_decode_ends_its_replay(login, event):
         ),
     )
     open_replay(page)
-    page.wait_for_timeout(2000)
-    page.evaluate("handle_replay_message('TEST 1000 1 100')")
+    page.wait_for_function(
+        "g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= 4500",
+        timeout=15000,
+    )
+    page.evaluate("handle_replay_message('TEST 3000 1 100')")
     page.wait_for_function("g_last_clip !== null && g_last_clip.frames > 0")
     expect(replay_state(page)).to_have_attribute(
         "data-replay-state", "setup", timeout=5000
     )
     assert len(failures) == 1, failures
+    # one read: the script has held its config back by now, or never will
+    assert page.evaluate("window.encoder_config_held ?? null") == config_held
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
