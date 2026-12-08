@@ -20,9 +20,9 @@
 # a command that writes it, such as `git commit` or tools/mutate.py, whose
 # lock lives there.  The cache folder (XDG_CACHE_HOME: uv's cache and, since
 # #627, the venv UV_PROJECT_ENVIRONMENT names) is the volume PREFIX-dev-cache,
-# PREFIX being DERBYNET_TEST_PREFIX or derbynet; the run takes its network and container
-# names from PREFIX and this script's pid, and removes both when it exits
-# (D115).  Every DERBYNET_ variable of the
+# PREFIX being DERBYNET_TEST_PREFIX or derbynet; the run takes its network
+# and container names from PREFIX and this script's pid, and removes both
+# when it exits (D115).  Every DERBYNET_ variable of the
 # host is passed on, except DERBYNET_LOAD_LOCK, which names a host path.
 # The drafts folder, ${XDG_CACHE_HOME:-~/.cache}/derbynet-drafts, is
 # mounted read-only at its host path when it exists, so a tool reads a PR
@@ -63,8 +63,8 @@
 #                would carry no prefix (D115).
 #   --label KEY=VALUE  labels the containers, the network dev.sh makes, and
 #                the cache volume, which it then creates with the label when
-#                it is new, so a caller removes its own
-#                objects by label, not by a name another prefix may share.
+#                it is new, so a caller removes its own objects by label,
+#                not by a name another prefix may share.
 #   -e VAR=VALUE passes one more variable to COMMAND.
 #
 # It exits with COMMAND's status, or 2 with a message when it cannot start

@@ -4,8 +4,8 @@
 # the host's uid and gid (DEV_UID, DEV_GID, which server/tools/dev.sh sets)
 # a passwd and group entry, since git, ssh and getpwuid need one, makes
 # HOME and the cache volume that holds the venv theirs, and runs the
-# command as that uid and gid with no supplementary groups.  /etc/passwd and /etc/group stay root's and
-# 644, so the command cannot write them.
+# command as that uid and gid with no supplementary groups.  /etc/passwd
+# and /etc/group stay root's and 644, so the command cannot write them.
 
 set -eu
 
