@@ -1134,6 +1134,8 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
     else:
         assert solicitation["end"] - solicitation["start"] >= hold_ms
         assert bye["start"] >= solicitation["end"]
+        # The bye goes as the solicitation ends, not SEND_MS later.
+        assert bye["start"] - solicitation["end"] < send_ms
         # one read: the camera logged both before the bye's line above
         assert len(received) == 2
         assert received[0] == solicited
