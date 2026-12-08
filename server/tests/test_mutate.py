@@ -530,6 +530,39 @@ def test_a_node_id_split_at_a_space_is_refused(project):
     assert run.stdout == ""
 
 
+@pytest.mark.parametrize("count", [["--count", "2"], ["--count=2"]])
+def test_a_case_with_count_is_refused(project, count):
+    """#695's `test[desktop-webkit-ring]` with `--count 3` read ERROR on
+    pytest's `not found`: pytest-repeat renames the case `[...-1-3]`."""
+    run = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound[a]", *count)
+    assert run.returncode == 2
+    assert "'test_mod.py::test_the_bound[a]'" in run.stderr
+    assert "--count" in run.stderr
+    assert run.stdout == ""
+    assert (project / "mod.py").read_text() == MODULE
+
+
+def test_a_test_without_its_case_runs_with_count(project):
+    run = mutate(
+        project, "a < b", "a <= b", "test_mod.py::test_the_bound", "--count", "2"
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.splitlines()[-1].startswith("KILLED")
+
+
+def test_a_case_without_count_is_not_refused_for_it(project):
+    run = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound[a]")
+    assert "pytest-repeat" not in run.stderr
+
+
+def test_listed_refuses_a_case_with_count(project):
+    commit(project, MODULE + PICK, PICK_TESTS)
+    run = listed(project, "test_mod.py::test_the_bound[a]", "--count", "2")
+    assert run.returncode == 2
+    assert "--count" in run.stderr
+    assert run.stdout == ""
+
+
 def test_listed_refuses_a_node_id_split_at_a_space(project):
     commit(project, MODULE + PICK, PICK_TESTS)
     run = listed(project, *SPLIT_ID)

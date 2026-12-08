@@ -869,13 +869,49 @@ CORRUPT_THE_CHUNKS = """(() => {
 })()"""
 
 
+# Holds back the encoder's config 5000 ms, so the ring keeps its first
+# chunk that much later: a ring slow to fill under load, which #695 traced
+# its WebKit failures to. Sets `window.encoder_config_held` once it has
+# held a config back.
+SLOW_ENCODER_CONFIG = """(() => {
+  const real = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+  VideoEncoder.isConfigSupported = (config) => {
+    window.encoder_config_held = true;
+    return new Promise((resolve) => setTimeout(resolve, 5000))
+      .then(() => real(config));
+  };
+})()"""
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_a_clip_that_fails_to_decode_ends_its_replay(login, event):
+@pytest.mark.parametrize(
+    ("init_scripts", "config_held"),
+    [((), None), ((SLOW_ENCODER_CONFIG,), True)],
+    ids=["ring", "slow-encoder"],
+)
+def test_a_clip_that_fails_to_decode_ends_its_replay(
+    login, event, init_scripts, config_held
+):
     """#665: a decoder that fails partway through a clip ends the showing,
-    so the replay ends and the setup comes back."""
+    so the replay ends and the setup comes back.
+
+    The TEST waits until the ring's oldest chunk is 4500 ms old, not a
+    fixed time after the page opens: WebKit's ring under load kept its
+    first chunk late, and a clip from an empty ring has no frame (#695).
+    `slow-encoder` keeps it 5000 ms late, past 4500 ms of page time, so a
+    wait that took an empty ring for an old one would send the TEST to an
+    empty ring. The clip's start, 3000 ms before the TEST, then falls
+    `slack = 4500 - 3000 = 1500 ms` or more after the oldest chunk. The wait
+    allows `15000 - (5000 + 4500) = 5500 ms` for the camera and the
+    encoder's setup. The 3000 ms clip holds the eleventh
+    chunk, the one CORRUPT_THE_CHUNKS spoils, at any ring rate above
+    `11 / (3000 - 300) ms = 4.1 fps`, so its decode, 300 ms late, comes
+    before the showing ends."""
     fast_replays(event, replay_post_roll_ms=0)
     page = login("RaceCoordinator")
     page.add_init_script(CORRUPT_THE_CHUNKS)
+    for script in init_scripts:
+        page.add_init_script(script)
     failures = []
     page.on(
         "console",
@@ -886,13 +922,19 @@ def test_a_clip_that_fails_to_decode_ends_its_replay(login, event):
         ),
     )
     open_replay(page)
-    page.wait_for_timeout(2000)
-    page.evaluate("handle_replay_message('TEST 1000 1 100')")
+    page.wait_for_function(
+        "g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= 4500",
+        timeout=15000,
+    )
+    page.evaluate("handle_replay_message('TEST 3000 1 100')")
     page.wait_for_function("g_last_clip !== null && g_last_clip.frames > 0")
     expect(replay_state(page)).to_have_attribute(
         "data-replay-state", "setup", timeout=5000
     )
     assert len(failures) == 1, failures
+    # one read: the script has held its config back by now, or never will
+    assert page.evaluate("window.encoder_config_held ?? null") == config_held
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -961,23 +1003,37 @@ def test_an_encoder_that_fails_says_so_in_the_camera_error_line(login, event):
 
 # The now-racing frame logs, on its own clock, each replay message, a
 # snapshot of every animation's name and play state once kiosk-now-racing.js
-# has heard the message, each animation that starts, each change of its
-# banner title's text, each place that lands, with how many places show a
-# number then, and each lane that takes the winner's glow.
+# has heard the message, each change of its banner title's text, each place
+# that lands, with how many places show a number then, each lane that takes
+# the winner's glow, and each animation the page makes, when it makes it:
+# the frame looks for new animations after each change to the page, not
+# for `animationstart` events, which WebKit sent seconds late under load,
+# past `replay-started` (#693). An animation the page cancels before the
+# frame's next task never runs, and is left out: kiosk-now-racing.js `results()`
+# takes `k-p1` off the winner's lane and puts it back in one task as the
+# places land again, which makes the lane's `k-new` slide-in for that
+# moment.
 # A place lands, and a lane glows, when it takes the class it lacked, so a
 # landing is logged once however often the poll writes it again. Its
 # `query=poll` requests are read from the frame's resource timings on the
 # same clock.
 RECORD_NOW_RACING = """window.__log = [];
 performance.setResourceTimingBufferSize(10000);
+const made = new WeakSet();
+const note = () => {
+  const at = performance.now();
+  const fresh = document.getAnimations().filter((a) => !made.has(a));
+  fresh.forEach((a) => made.add(a));
+  setTimeout(() => fresh.forEach((a) => {
+    if (a.playState !== 'idle') window.__log.push({at, made: a.animationName || ''});
+  }), 0);
+};
 window.addEventListener('message', (e) => {
   window.__log.push({at: performance.now(), message: e.data});
   setTimeout(() => window.__log.push({after: e.data,
     animations: document.getAnimations().map((a) =>
       ({name: a.animationName || '', state: a.playState}))}), 0);
 });
-document.addEventListener('animationstart', (e) =>
-  window.__log.push({at: performance.now(), start: e.animationName}), true);
 document.addEventListener('DOMContentLoaded', () => {
   const title = document.querySelector('[data-banner-title]');
   if (!title) return;
@@ -999,6 +1055,8 @@ document.addEventListener('DOMContentLoaded', () => {
   })).observe(document.body,
     {attributes: true, attributeFilter: ['class'], attributeOldValue: true,
      subtree: true});
+  new MutationObserver(note).observe(document.body,
+    {attributes: true, childList: true, subtree: true});
 });"""
 
 # Right-clicks the replay page's click shield from inside the kiosk frame
@@ -1138,18 +1196,19 @@ def snapshot(log, message) -> list:
 def assert_no_animation_paused_or_restarted(seen, entry, again):
     """D137: no animation pauses during a replay, every animation is
     finished when it ends, and from `replay-started` to the next lineup
-    only `again` starts. The snapshot after `replay-started` holds `entry`,
-    the page's entry animations, so the checks below are not run on an
-    empty page."""
+    the page makes only `again`, counted by when the page made each
+    animation (`RECORD_NOW_RACING`). The snapshot after `replay-started`
+    holds `entry`, the page's entry animations, so the checks below are
+    not run on an empty page."""
     during = snapshot(seen["log"], "replay-started")
     assert ENTRY_ANIMATIONS & {a["name"] for a in during} == entry, during
     assert "paused" not in {a["state"] for a in during}, during
     after = snapshot(seen["log"], "replay-ended")
     assert {a["state"] for a in after} == {"finished"}, after
     restarted = [
-        e["start"]
+        e["made"]
         for e in seen["log"]
-        if "start" in e and seen["started"] < e["at"] < seen["heat_2"]
+        if "made" in e and seen["started"] < e["at"] < seen["heat_2"]
     ]
     assert sorted(restarted) == again, restarted
 
@@ -1370,7 +1429,16 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
     returns. The hold is 900 ms because that bound gives a late timer as
     much slack as the hold, and a hold under 10500 ms still ends before the
     timer is due. The upper bound, 1000 ms past the timer, is the slack
-    #236's version gave."""
+    #236's version gave.
+
+    The showing is then awaited a step at a time, as the heat replay test
+    above awaits its own: `playing` 5000 ms from the clip, after the 500 ms
+    post-roll, so slack `5000 - 500 = 4500 ms`; then `setup` 10000 ms from
+    `playing`, the showing taking the 3000 ms clip at 100%, so slack
+    `10000 - 3000 = 7000 ms`. A single 5000 ms wait for `setup` left
+    `5000 - (500 + 3000) = 1500 ms` for the post-roll's timer, the decoder's
+    start and its lag together, and under load a WebKit showing ran longer
+    than its clip (#694)."""
     fast_replays(
         event,
         replay_skipback_ms=3000,
@@ -1401,7 +1469,10 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
         # Only a timer that started before the hold can end this soon after it.
         assert timed_out["finish"] - returned < 10500, (before, returned, timed_out)
     expect(replay_state(page)).to_have_attribute(
-        "data-replay-state", "setup", timeout=5000
+        "data-replay-state", "playing", timeout=5000
+    )
+    expect(replay_state(page)).to_have_attribute(
+        "data-replay-state", "setup", timeout=10000
     )
 
     # Each command is read at once, so the state after it is its answer.
