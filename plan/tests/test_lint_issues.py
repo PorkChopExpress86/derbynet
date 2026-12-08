@@ -287,6 +287,19 @@ class Write(Lint):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('--write takes a --file N=PATH to write', done.stderr)
 
+    def test_a_draft_the_container_cannot_see_names_the_drafts_folder(self):
+        """#640's lead gave a draft in the session scratchpad, which dev.sh
+        does not mount, and got a FileNotFoundError traceback (#640 retro)."""
+        self.env['GH'] = str(self.tmp / 'no-gh')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file',
+                               f'7={self.tmp / "nowhere.md"}'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertEqual(done.stderr,
+                         f"lint-issues: no draft at {self.tmp / 'nowhere.md'}: the tool runs in"
+                         " server/tools/dev.sh, which mounts the checkout and"
+                         " ~/.cache/derbynet-drafts/ only; draft it there\n")
+
     def test_a_title_with_only_an_edit_is_refused(self):
         seven = self.tmp / 'seven.md'
         seven.write_text(TICKET)
