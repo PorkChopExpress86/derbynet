@@ -321,12 +321,15 @@ def teardown_junit(tmp_path, items):
     (tmp_path / "pytest.ini").write_text("")
     (browser / "conftest.py").write_text(
         "import pytest\n\n\n"
+        "def _raise_kill(page, guard):\n"
+        "    pass\n\n\n"
         "class PageErrors:\n"
         "    def final(self):\n"
         f"        return {items!r}\n\n\n"
         "@pytest.fixture\n"
         "def page():\n"
         "    page_errors = PageErrors()\n"
+        "    tab = guard = None\n"
         "    yield None\n"
         + "".join(f"    {line}\n" for node in teardown for line in node.splitlines())
     )
