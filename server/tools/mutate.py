@@ -98,7 +98,9 @@ functions, for a guard that lives beside its tests, such as #345's scanner
 in `tests/test_docker_checks.py` (#345 retro). A mutant whose text occurs
 more than once on its line is refused, to be run by hand, and so is one
 that no longer parses where its file did, with the line Python stops at:
-its tests would fail at collection, an ERROR that names no line (#449).
+its tests would fail at collection, an ERROR that names no line (#449),
+and one that changes the arguments a %-formatted string takes, such as
+one that drops its `%d` (#692 retro).
 A stop restores each
 file and names the mutants not run. The cases the listing reads past are
 still mutated by hand, one per call.
@@ -604,7 +606,7 @@ def spared(output: str) -> str:
     parts = []
     failed = found.get("failed", 0)
     # pytest-repeat names each of --count's runs `[I-N]` or `[case-I-N]`.
-    if passed and failed and all(re.search(r"[[-]\d+-\d+\]$", p) for p in passed):
+    if passed and failed and all(re.search(r"[\[-]\d+-\d+\]$", p) for p in passed):
         parts.append(f"failed in {failed} of {failed + len(passed)} runs")
     elif passed:
         parts.append(f"{len(passed)} passed with the mutant in: {', '.join(passed)}")
@@ -767,6 +769,70 @@ def _unbound(path: Path, saved: bytes, mutated: bytes) -> str | None:
     )
 
 
+def _format_arguments(text: object) -> int | None:
+    """How many arguments Python's `%` takes for `text`, or None for a
+    mapping format or no valid one: `%` itself reads the format."""
+    for n in range(64):
+        try:
+            text % ((0,) * n)
+        except TypeError:  # too few arguments, or a mapping format
+            continue
+        except ValueError:
+            return None
+        return n
+    return None
+
+
+def _formatted(tree: ast.Module) -> list[tuple[int, int | None]]:
+    """Each `%` whose left side is a literal, or a name a module-level
+    assignment binds to one: its line and the arguments that value takes,
+    None for a number. A bytes format counts as a string's does."""
+    names = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
+            continue
+        left = node.left
+        if isinstance(left, ast.Constant):
+            found.append((node.lineno, _format_arguments(left.value)))
+        elif isinstance(left, ast.Name) and left.id in names:
+            found.append((node.lineno, _format_arguments(names[left.id])))
+    return found
+
+
+def _dropped_placeholder(path: Path, saved: bytes, mutated: bytes) -> str | None:
+    """Why a mutant of a Python file changes the arguments a %-formatted
+    string takes, or None. The string's `%` then raises at import, which
+    reads as ERROR with a traceback: #692's listed mutants made the
+    JavaScript condition `window.ring_streams < %d` in a test helper true
+    and false (#692 retro)."""
+    if not _listing().is_python(Path.cwd(), str(path)):
+        return None
+    try:
+        old, new = _formatted(ast.parse(saved)), _formatted(ast.parse(mutated))
+    except SyntaxError:
+        return None
+    if len(old) != len(new):
+        # The mutant took a `%` away or made one, so the pairs would not line up.
+        return None
+    for (line, before), (_, after) in zip(old, new, strict=True):
+        if before is not None and after != before:
+            takes = "no valid format" if after is None else f"take {after} arguments"
+            return (
+                f"the mutant makes the string `%` formats at line {line} {takes},"
+                f" where it took {before}, so the `%` raises at import, not an"
+                " assert: run it by hand with each placeholder kept, such as"
+                " `true || %d` in JavaScript"
+            )
+    return None
+
+
 def _unparsed_shell(saved: bytes, mutated: bytes) -> str | None:
     def bash_n(text: bytes) -> str | None:
         done = subprocess.run(["bash", "-n"], input=text, capture_output=True)
@@ -811,7 +877,11 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
     mutated = (text[:start] + m.new + text[end:]).encode()
     # A mutant that does not parse fails at collection, which reads as ERROR
     # with no line named (#449).
-    if why := _unparsed(path, data, mutated) or _unbound(path, data, mutated):
+    if why := (
+        _unparsed(path, data, mutated)
+        or _unbound(path, data, mutated)
+        or _dropped_placeholder(path, data, mutated)
+    ):
         return "REFUSED", why, ""
     try:
         _swap(path, data, mutated)
@@ -1109,7 +1179,9 @@ def _main(argv: list[str] | None) -> int:
                 f"{why}; build --old and --new from a file or a heredoc, since"
                 " $(...) drops trailing newlines"
             )
-        if why := _unbound(path, saved, mutated):
+        if why := _unbound(path, saved, mutated) or _dropped_placeholder(
+            path, saved, mutated
+        ):
             raise Refused(why)
         try:
             _swap(path, saved, mutated)
