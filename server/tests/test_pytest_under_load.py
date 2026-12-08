@@ -1782,19 +1782,6 @@ def test_after_a_sigkill_while_it_waits_the_next_run_takes_the_lock(tmp_path, sc
 ORDER_HAND_OFF = 'echo "${PWD##*/}" >> ../order'
 
 
-# A `date` read through BASH_ENV that prints `call N` for the holder lines'
-# time, N one more at each call, so two writes of those lines never print
-# the same time; any other format goes to date(1).
-COUNTED_DATE = """date() {
-  local n
-  if [ "$*" != '+%Y-%m-%d %H:%M:%S' ]; then command date "$@"; return; fi
-  n=$(( $(cat "$PAUSE_DIR/dates" 2>/dev/null || echo 0) + 1 ))
-  echo "$n" > "$PAUSE_DIR/dates"
-  echo "call $n"
-}
-"""
-
-
 @SCRIPTS
 def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, script):
     """A run that finds the line empty and the lock free takes the lock in
@@ -1806,8 +1793,19 @@ def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, sc
     for a moment, and here, where each `date` call gives another time, the
     lines would differ from the ones the waiter printed."""
     env = logged_kill(tmp_path)
+    # A `date` that prints `call N` for the holder lines' time, N one more
+    # at each call, so two writes of those lines never print the same time;
+    # any other format goes to the date program.
+    counted_date = """date() {
+  local n
+  if [ "$*" != '+%Y-%m-%d %H:%M:%S' ]; then command date "$@"; return; fi
+  n=$(( $(cat "$PAUSE_DIR/dates" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$PAUSE_DIR/dates"
+  echo "call $n"
+}
+"""
     with open(tmp_path / "hooks.sh", "a") as hooks:
-        hooks.write(COUNTED_DATE)
+        hooks.write(counted_date)
     lock = tmp_path / "load.lock"
     lock.write_text("pid 1, since then\n")
     copy = paused_copy(tmp_path, script, r"    LINE_STATE=took", "took")
@@ -1837,19 +1835,6 @@ def test_a_waiter_names_a_run_that_took_the_free_lock_with_no_entry(tmp_path, sc
         finish(tmp_path, *runs)
 
 
-# PAUSE_AT, and a `printf` read through BASH_ENV that runs `pause_at write`
-# before each printf line_join makes, the took path's write of the holder's
-# lines, wherever it stands against the release of the line's mutex.
-PAUSED_JOIN_WRITE = (
-    PAUSE_AT
-    + """printf() {
-  if [ "${FUNCNAME[1]:-}" = line_join ]; then pause_at write; fi
-  builtin printf "$@"
-}
-"""
-)
-
-
 @SCRIPTS
 def test_a_run_that_took_the_free_lock_writes_before_a_waiter_reads(tmp_path, script):
     """The took path writes the holder's lines before it leaves the line's
@@ -1857,7 +1842,18 @@ def test_a_run_that_took_the_free_lock_writes_before_a_waiter_reads(tmp_path, sc
     waits on that mutex, and once let in names the taker. The pause holds
     the taker just before its write; a write after the release let the
     waiter print the record of the run before."""
-    (tmp_path / "hooks.sh").write_text(PAUSED_JOIN_WRITE)
+    # PAUSE_AT, and a `printf` that runs `pause_at write` before each printf
+    # line_join makes, the took path's write of the holder's lines, wherever
+    # it stands against the release of the line's mutex.
+    paused_join_write = (
+        PAUSE_AT
+        + """printf() {
+  if [ "${FUNCNAME[1]:-}" = line_join ]; then pause_at write; fi
+  builtin printf "$@"
+}
+"""
+    )
+    (tmp_path / "hooks.sh").write_text(paused_join_write)
     env = {"BASH_ENV": str(tmp_path / "hooks.sh"), "PAUSE_DIR": str(tmp_path)}
     lock = tmp_path / "load.lock"
     lock.write_text("pid 1, since then\n")
