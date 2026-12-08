@@ -1808,6 +1808,51 @@ def test_a_mutant_runs_past_a_stale_pyc_of_its_file(project):
     assert run.stdout.splitlines()[-1].startswith("KILLED  mod.py")
 
 
+LOADS_TOOL = """\
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+
+
+def test_the_bound():
+    loader = importlib.machinery.SourceFileLoader("tool", str(Path("tool").resolve()))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    tool = importlib.util.module_from_spec(spec)
+    loader.exec_module(tool)
+    assert tool.bound(1, 2)
+    assert not tool.bound(2, 2)
+"""
+
+
+def test_a_mutant_runs_past_a_stale_pyc_of_its_extensionless_script(project):
+    """test_a_mutant_runs_past_a_stale_pyc_of_its_file for a script with no
+    extension that its test loads through SourceFileLoader, as plan/tests
+    loads plan/bin's tools. Python names its .pyc with no dot after the
+    name, which mutate.py's glob for `tool.*.pyc` missed: the mutant ran the
+    original and survived (#709)."""
+    import importlib.util
+    import py_compile
+
+    script = project / "tool"
+    script.write_text("#!/usr/bin/env python3\n" + MODULE)
+    (project / "test_tool.py").write_text(LOADS_TOOL)
+    subprocess.run([*GIT, "add", "."], cwd=project, check=True)
+    subprocess.run([*GIT, "commit", "-qm", "tool"], cwd=project, check=True)
+    pyc = Path(importlib.util.cache_from_source(str(script)))
+    assert pyc.name == f"tool{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(
+        str(script),
+        cfile=str(pyc),
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    run = mutate(
+        project, "a < b", "a <= b", "test_tool.py::test_the_bound", file="tool"
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines()[-1].startswith("KILLED  tool")
+    assert script.read_text() == "#!/usr/bin/env python3\n" + MODULE
+
+
 # kill_guard (#448): every pytest run mutate.py starts refuses a signal to a
 # process outside its tree.
 VICTIM = """\
