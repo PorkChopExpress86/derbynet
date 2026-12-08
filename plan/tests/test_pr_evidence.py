@@ -108,12 +108,14 @@ class IssueStandIn:
                       f'print("https://github.com/o/r/issues/61")\n'
                       f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
         gh.chmod(0o755)
-        # The claims check reads this checkout's diff (ClaimsCheck tests it):
-        # a stand-in that passes keeps these tests on the checks they name.
+        # The claims and ranking checks read this checkout's diff (ClaimsCheck
+        # and RankingCheck test them): a stand-in that passes keeps these
+        # tests on the checks they name.
         claims = self.tmp / 'claims'
         claims.write_text('#!/bin/sh\nexit 0\n')
         claims.chmod(0o755)
-        self.env = {**os.environ, 'GH': str(gh), 'CLAIMS_CHECK': str(claims)}
+        self.env = {**os.environ, 'GH': str(gh), 'CLAIMS_CHECK': str(claims),
+                    'RANKING_CHECK': str(claims)}
 
     def run_tool(self, *argv):
         return subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '61', *argv],
@@ -1598,6 +1600,199 @@ class HandOffHeads(IssueStandIn, unittest.TestCase):
                          '--head', at], capture_output=True, text=True, env=self.env)
                     self.assertEqual(done.returncode, 1 if refused else 0,
                                      done.stdout + done.stderr)
+
+class RankingRows(unittest.TestCase):
+    """A body names each module whose top-table rank or TSV row the diff
+    changes (#556 module 13 retro): PR 707's draft said no row outside its
+    files moved, as module 11's left a moved row out."""
+
+    @staticmethod
+    def top(modules):
+        """plan/notes/deslop.md's top table of `modules`, ranked in that order."""
+        return ('| # | Module | Lines |\n|---|---|---|\n'
+                + ''.join(f'| {rank} | `{module}` | 1 |\n'
+                          for rank, module in enumerate(modules, 1)))
+
+    @staticmethod
+    def tsv(rows):
+        """deslop-ranking.tsv of `rows`, each `module` or (`module`, its lines)."""
+        return 'module\tlines\n' + ''.join(
+            f'{row}\t1\n' if isinstance(row, str) else f'{row[0]}\t{row[1]}\n' for row in rows)
+
+    def test_pr_707s_draft_is_refused_for_each_row_it_left_out_and_its_merged_body_passes(self):
+        # PR 707's top table at its base, c212441a, and at its code commit,
+        # 7c8d9046: its four modules leave, 14 rows move up and 4 enter.
+        stays = ['racing/models.py', 'ui/static/timer/js/mobile.js', 'transfer/importer.py',
+                 'racing/services/workbook.py', 'racing/services/schedule.py', 'core/models.py',
+                 'racing/services/heats.py', 'ui/dashboard/presenter.py', 'awards/models.py',
+                 'racing/services/reschedule.py', 'racing/services/standings.py',
+                 'roster/services/structure.py', 'ui/static/ui/camera.js',
+                 'ui/static/ui/replay.js', 'ui/templates/ui/awards/list.html',
+                 'ui/templates/ui/groups/editor.html']
+        before = (stays[:2] + ['racing/services/playlist.py'] + stays[2:4]
+                  + ['awards/presentation.py'] + stays[4:9] + ['ui/playlist/state.py', stays[9],
+                                                               'racing/services/rounds.py']
+                  + stays[10:])
+        after = stays + ['roster/services/preferences.py', 'legacy_api/history_formatter.py',
+                         'media/photos.py', 'transfer/legacy/tables.py']
+        # Its TSV: the rows of the PR's five files change, and the rest do not.
+        files = {'racing/services/playlist.py', 'awards/presentation.py', 'ui/playlist/state.py',
+                 'racing/services/rounds.py', 'roster/services/groups.py'}
+        rows = before + after[16:] + ['roster/services/groups.py']
+        tsvs = (self.tsv(rows), self.tsv([(m, 2) if m in files else m for m in rows]))
+        # The lines of PR 707's first draft that name modules, and the
+        # merged body's sentence in place of the draft's.
+        draft = textwrap.dedent("""\
+            ```diff
+            +roster/services/groups.py      aggregate_ids(event) -> set[int]
+            -roster/services/groups.py      reorder_groups()  copy -> aggregate_ids(event)
+            -racing/services/playlist.py    cuts_needed()     copy -> aggregate_ids(event)
+            -racing/services/rounds.py      round_counts()    copy -> aggregate_ids(event)
+            -awards/presentation.py         _aggregates()     copy -> pk__in=aggregate_ids(event)
+            -ui/playlist/state.py           _aggregates()     one-caller wrapper of the copy
+            ```
+
+            - Only the five rows below move: the four modules leave the top 20, and `racing/services/schedule.py` and the rows after it move up. No row outside this PR's files moves.
+            """)
+        merged = draft.replace(
+            "Only the five rows below move: the four modules leave the top 20, and `racing/services/schedule.py` and the rows after it move up. No row outside this PR's files moves.",
+            "In the note's top 20, the four modules (3, 6, 12, 14) leave. 14 of the 16 rows that stay move up: `transfer/importer.py` 4→3, `workbook.py` 5→4, `schedule.py` 7→5, `core/models.py` 8→6, `heats.py` 9→7, `presenter.py` 10→8, `awards/models.py` 11→9, `reschedule.py` 13→10, `standings.py` 15→11, `structure.py` 16→12, `camera.js` 17→13, `replay.js` 18→14, `awards/list.html` 19→15, `groups/editor.html` 20→16. Four rows enter at 17 to 20: `roster/services/preferences.py`, `legacy_api/history_formatter.py`, `media/photos.py` and `transfer/legacy/tables.py`.")
+        notes = (self.top(before), self.top(after))
+        self.assertEqual(TOOL.unnamed_rows(draft, notes, tsvs), [
+            'transfer/importer.py 4→3', 'racing/services/workbook.py 5→4', 'core/models.py 8→6',
+            'racing/services/heats.py 9→7', 'ui/dashboard/presenter.py 10→8',
+            'awards/models.py 11→9', 'racing/services/reschedule.py 13→10',
+            'racing/services/standings.py 15→11', 'roster/services/structure.py 16→12',
+            'ui/static/ui/camera.js 17→13', 'ui/static/ui/replay.js 18→14',
+            'ui/templates/ui/awards/list.html 19→15', 'ui/templates/ui/groups/editor.html 20→16',
+            'roster/services/preferences.py in→17', 'legacy_api/history_formatter.py in→18',
+            'media/photos.py in→19', 'transfer/legacy/tables.py in→20'])
+        self.assertEqual(TOOL.unnamed_rows(merged, notes, tsvs), [])
+
+    def test_a_row_that_leaves_is_named_with_out(self):
+        notes = (self.top(['a/one.py', 'a/two.py']), self.top(['a/two.py']))
+        self.assertEqual(TOOL.unnamed_rows('No module.', notes, ('', '')),
+                         ['a/two.py 2→1', 'a/one.py 1→out'])
+
+    def test_a_path_that_names_two_modules_names_neither(self):
+        notes = (self.top(['core/models.py', 'awards/models.py']),
+                 self.top(['awards/models.py', 'core/models.py']))
+        self.assertEqual(TOOL.unnamed_rows('`models.py` swap.', notes, ('', '')),
+                         ['awards/models.py 2→1', 'core/models.py 1→2'])
+        self.assertEqual(
+            TOOL.unnamed_rows('`server/core/models.py` and awards/models.py swap.', notes, ('', '')),
+            [])
+
+    def test_a_tsv_row_the_drift_changed_is_refused_until_named(self):
+        """PR 703's TSV row for message-poller.js changed by master's drift,
+        and its body named it only after review."""
+        tsvs = (self.tsv(['ui/static/ui/message-poller.js', 'ui/static/ui/poller.js']),
+                self.tsv([('ui/static/ui/message-poller.js', 188), 'ui/static/ui/poller.js',
+                     'ui/new.js']))
+        self.assertEqual(TOOL.unnamed_rows('`poller.js`.', ('', ''), tsvs),
+                         ['ui/static/ui/message-poller.js cells changed', 'ui/new.js added'])
+        self.assertEqual(TOOL.unnamed_rows('`message-poller.js`, ui/new.js.', ('', ''), tsvs), [])
+        self.assertEqual(TOOL.unnamed_rows('`message-poller.js`.', ('', ''), tsvs[::-1]),
+                         ['ui/new.js removed'])
+
+    def test_rows_that_keep_their_rank_and_cells_need_no_name(self):
+        notes, tsvs = (self.top(['a/one.py', 'a/two.py']),) * 2, (self.tsv(['a/one.py']),) * 2
+        self.assertEqual(TOOL.unnamed_rows('Nothing named.', notes, tsvs), [])
+
+
+class RankingCheck(unittest.TestCase):
+    """Given an issue, main() reads the note and the TSV at the head and at
+    its merge base with origin/master, from the git of the checkout it sits
+    in. The issue is #1, with no line that asks for evidence."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / 'repo'
+        self.write(RankingRows.top(['a/one.py', 'a/two.py']), RankingRows.tsv(['a/one.py', 'a/two.py']))
+        self.git('init', '-q', '-b', 'master')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'base')
+        self.git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+        self.git('checkout', '-q', '-b', 'issue-1-one')
+        self.write(RankingRows.top(['a/two.py']), RankingRows.tsv([('a/one.py', 2), 'a/two.py']))
+        self.git('commit', '-q', '-am', 'One (#1)')
+        self.head = self.git('rev-parse', 'HEAD')
+        claims = self.tmp / 'claims'
+        claims.write_text('#!/bin/sh\nexit 0\n')
+        claims.chmod(0o755)
+        patched = unittest.mock.patch.dict(os.environ, {'CLAIMS_CHECK': str(claims),
+                                                        'GIT_DIR': str(self.tmp / 'hook.git')})
+        patched.start()
+        self.addCleanup(patched.stop)
+        issue = unittest.mock.patch.object(TOOL, 'issue_body', lambda number: '')
+        issue.start()
+        self.addCleanup(issue.stop)
+
+    def write(self, note, rows):
+        (self.repo / 'plan' / 'notes').mkdir(parents=True, exist_ok=True)
+        (self.repo / 'plan' / 'notes' / 'deslop.md').write_text(note)
+        (self.repo / 'plan' / 'notes' / 'deslop-ranking.tsv').write_text(rows)
+
+    def git(self, *argv):
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.tmp)}
+        return subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c',
+                               'user.email=t@example.com', '-c', 'commit.gpgsign=false', *argv],
+                              check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+    def check(self, text, *argv, issue=('1',)):
+        body = self.tmp / 'body.md'
+        body.write_text(f'{text}\n\nPart of #1.\n')
+        out = io.StringIO()
+        with unittest.mock.patch.object(TOOL, 'ROOT', str(self.repo)), \
+                contextlib.redirect_stdout(out):
+            code = TOOL.main([*issue, '--check', str(body), *argv])
+        return code, out.getvalue()
+
+    def test_a_body_missing_a_moved_row_fails_and_one_naming_each_passes(self):
+        for argv in ([], ['--head', self.head]):
+            with self.subTest(argv=argv):
+                code, out = self.check('`a/two.py` moves up.', *argv)
+                self.assertEqual(code, 1, out)
+                self.assertIn('a ranking row the diff changes, not named in the body, '
+                              'a/one.py 1→out\n', out)
+                self.assertIn('not named in the body, a/one.py cells changed\n', out)
+                self.assertIn('name each row by its path (git diff origin/master...'
+                              f'{argv[-1] if argv else "HEAD"} -- plan/notes/', out)
+                code, out = self.check('`a/one.py` leaves, `two.py` moves up.', *argv)
+                self.assertEqual(code, 0, out)
+
+    def test_a_retro_s_body_checked_with_no_issue_is_not_read(self):
+        """A change to the ranking tool reranks hundreds of rows."""
+        code, out = self.check('No module.', issue=())
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('ranking row', out)
+        stand_in = self.tmp / 'ranking'
+        stand_in.write_text('#!/bin/sh\necho refused\nexit 1\n')
+        stand_in.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {'RANKING_CHECK': str(stand_in)}):
+            code, out = self.check('No module.', issue=())
+        self.assertEqual((code, 'refused' in out), (0, False), out)
+
+    def test_a_head_on_master_changes_no_row(self):
+        self.git('checkout', '-q', 'master')
+        code, out = self.check('No module.')
+        self.assertEqual(code, 0, out)
+
+    def test_a_checkout_with_no_origin_master_is_refused(self):
+        self.git('update-ref', '-d', 'refs/remotes/origin/master')
+        code, out = self.check('`a/one.py`, `a/two.py`.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('the ranking check cannot read origin/master...HEAD in', out)
+
+    def test_the_stand_in_s_failure_fails_the_check_with_its_output(self):
+        stand_in = self.tmp / 'ranking'
+        stand_in.write_text('#!/bin/sh\necho "body $1 head $2"\nexit 1\n')
+        stand_in.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {'RANKING_CHECK': str(stand_in)}):
+            code, out = self.check('`a/one.py`, `a/two.py`.', '--head', self.head)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'body {self.tmp / "body.md"} head {self.head}\n', out)
 
 
 if __name__ == '__main__':

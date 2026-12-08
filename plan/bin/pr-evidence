@@ -204,13 +204,36 @@ blank lines above it are not counted: the lead adds that footer after the
 implementer's check, and #670's body passed at 40 and was refused at 42
 (#670 retro). A retro's body, checked with no issue, has no limit.
 
+Given <issue>, `--check` also refuses a body that leaves out a ranking row
+the diff from origin/master changes: a module whose rank in plan/notes/deslop.md's top
+table moves, or that enters or leaves it (RANKING_NOTE, `moved_rows`), and a
+module whose row of deslop-ranking.tsv changes, appears or goes
+(RANKING_TSV, `changed_rows`). The body names a module by its path, a tail
+of it from a / on (`awards/list.html`), or a longer path ending in it, so
+long as that path names no other module of the same table, or of the TSV
+(`models.py` names neither `core/models.py` nor `awards/models.py`). #556
+module 11's body (PR 703) left out the TSV row master's drift changed,
+`message-poller.js`, until review, and the 16 top-table rows that moved up;
+module 13's draft (PR 707) said "No row outside this PR's files moves" when
+14 rows had moved up and 4 had entered, though its brief asked for every
+moved row (#556 module 13 retro). The two files are read at the head
+(`--head`, `--pr`, else HEAD) and at its merge base with origin/master, from
+the git of this checkout. The tests stand a command in for the check with
+`RANKING_CHECK`, as for `CLAIMS_CHECK`. A retro's body, checked with no
+issue, is not read: a retro that changes the ranking tool can rewrite every
+row, as PR 621's did all 539. Of the eight merged #556 module bodies that
+rerank, from PR 583 to PR 703, it refuses each, since each left out rows
+that moved up; PR 707's passes. The limit left: a module named anywhere in
+the body passes, in a sentence that gets its move wrong too.
+
 A body the tool cannot open is refused with the folders dev.sh mounts:
 #670's implementer gave one in the session scratchpad and got a traceback.
 
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a line whose result is a run not ended, on a local file the
 prose cites, on a body that names only commits of PR N older than its last
-that is no merge, on a CI load item not
+that is no merge, on a moved ranking row it does not name, on a CI load
+item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head, on a placeholder, on a closing
@@ -341,6 +364,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CODE_DIRS = ("server", "testing")
 # The base of the claims check, as plan/bin/affected-tests takes it by default.
 CLAIMS_BASE = "origin/master"
+# The note whose top table ranks #556's modules, the TSV that ranks them
+# all, a row of the note's table (`| 3 | `transfer/importer.py` | 334 |
+# ...`), and a path a body names an app file by (#556 module 13 retro).
+RANKING_NOTE = "plan/notes/deslop.md"
+RANKING_TSV = "plan/notes/deslop-ranking.tsv"
+RANK_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|", re.MULTILINE)
+# A diff line's + or - may lead it.
+APP_PATH = re.compile(r"(?<![\w./])[\w.][\w.-]*(?:/[\w.-]+)*\.(?:py|js|html|css)(?![\w/-])")
 
 
 def fold(text: str) -> str:
@@ -854,6 +885,79 @@ def claims_check(body: str, head: str | None) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+def ranks(note: str) -> dict[str, int]:
+    """Each module of the note's top table, with its rank."""
+    return {row[2]: int(row[1]) for row in RANK_ROW.finditer(note)}
+
+
+def moved_rows(before: str, after: str) -> list[tuple[str, str]]:
+    """Each module whose rank differs between the two notes' top tables, with
+    its move (`4→3`, `in→17`, `3→out`): the after table's order, then the
+    modules that left."""
+    old, new = ranks(before), ranks(after)
+    return [(module, f"{old.get(module, 'in')}→{new.get(module, 'out')}")
+            for module in [*new, *(m for m in old if m not in new)]
+            if old.get(module) != new.get(module)]
+
+
+def changed_rows(before: str, after: str) -> list[tuple[str, str]]:
+    """Each module whose row of the two TSVs differs, with `cells changed`,
+    `added` or `removed`: the after TSV's order, then the removed."""
+    old, new = ({line.split("\t", 1)[0]: line for line in tsv.splitlines()[1:]}
+                for tsv in (before, after))
+    return [(module, "cells changed" if module in old and module in new
+             else "added" if module in new else "removed")
+            for module in [*new, *(m for m in old if m not in new)]
+            if old.get(module) != new.get(module)]
+
+
+def unnamed(body: str, rows: list[tuple[str, str]], modules: set[str]) -> list[str]:
+    """`module how` for each of `rows` whose module the body names by no path
+    that names it alone among `modules`."""
+    def fits(path: str, module: str) -> bool:
+        return path == module or module.endswith("/" + path) or path.endswith("/" + module)
+
+    paths = [path for path in set(APP_PATH.findall(body))
+             if sum(fits(path, module) for module in modules) == 1]
+    return [f"{module} {how}" for module, how in rows
+            if not any(fits(path, module) for path in paths)]
+
+
+def unnamed_rows(body: str, notes: tuple[str, str], tsvs: tuple[str, str]) -> list[str]:
+    """`unnamed` for the top table's `moved_rows` among its modules on both
+    sides, then for the TSV's `changed_rows` among the TSVs' modules."""
+    table = unnamed(body, moved_rows(*notes), {*ranks(notes[0]), *ranks(notes[1])})
+    whole = {line.split("\t", 1)[0] for tsv in tsvs for line in tsv.splitlines()[1:]}
+    return table + unnamed(body, changed_rows(*tsvs), whole)
+
+
+def ranking_check(body: str, head: str | None) -> tuple[int, str]:
+    """`unnamed_rows` for RANKING_NOTE and RANKING_TSV at the head and at its
+    merge base with origin/master, in this checkout's git: 1 and a line for
+    each, or 1 and why git cannot read them."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    ref = head or "HEAD"
+
+    def git(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", ROOT, *argv], capture_output=True, text=True,
+                              env=env)
+
+    base = git("merge-base", CLAIMS_BASE, ref)
+    if base.returncode:
+        return 1, (f"the ranking check cannot read {CLAIMS_BASE}...{ref} in {ROOT}: "
+                   f"{base.stderr.strip()}\n")
+    notes, tsvs = ([git("show", f"{at}:{path}").stdout for at in (base.stdout.strip(), ref)]
+                   for path in (RANKING_NOTE, RANKING_TSV))
+    with open(body, encoding="utf-8") as f:
+        rows = unnamed_rows(f.read(), tuple(notes), tuple(tsvs))
+    if not rows:
+        return 0, ""
+    return 1, "".join(f"a ranking row the diff changes, not named in the body, {row}\n"
+                      for row in rows) + (
+        f"name each row by its path (git diff {CLAIMS_BASE}...{ref} -- plan/notes/; "
+        "#556 module 13 retro)\n")
+
+
 def main(argv: list[str]) -> int:
     parser = Parser(prog="plan/bin/pr-evidence", allow_abbrev=False, add_help=False)
     parser.add_argument("issue", nargs="?")
@@ -954,8 +1058,17 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
+    ranking_failed, ranking_said = 0, ""
+    stand_in = os.environ.get("RANKING_CHECK")
+    if args.issue and stand_in:
+        done = subprocess.run([stand_in, args.check, head or ""], capture_output=True, text=True)
+        ranking_failed, ranking_said = done.returncode, done.stdout + done.stderr
+    elif args.issue:
+        ranking_failed, ranking_said = ranking_check(args.check, head)
+    print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or local or stale or stale_heads or refused or claims_failed) else 0
+                 or running or local or stale or stale_heads or refused or claims_failed
+                 or ranking_failed) else 0
 
 
 if __name__ == "__main__":
