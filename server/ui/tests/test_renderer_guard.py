@@ -3,6 +3,7 @@
 hung piles up camera frames. The browser harness's own use of it is in
 `ui/tests/browser/test_harness.py`."""
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -56,25 +57,22 @@ def stand_in(tmp_path):
             command = ["sh", "-c", '"$@" & echo $!', "sh", *command]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
         if orphan:
-            pid = int(process.stdout.readline())
+            # The shell's line, its child's pid, and the child's ready line,
+            # which shares the pipe, in either order.
+            lines = {process.stdout.readline(), process.stdout.readline()}
+            assert "ready\n" in lines
             process.wait()
+            (pid,) = (int(line) for line in lines - {"ready\n"})
             started.append(pid)
-            deadline = time.monotonic() + KILL_WAIT_S
-            while rss_mb(pid) < mb and time.monotonic() < deadline:
-                time.sleep(0.05)
             return pid
         assert process.stdout.readline() == "ready\n"
-        started.append(process)
+        started.append(process.pid)
         return process
 
     yield start
-    for p in started:
-        try:
-            os.kill(p if isinstance(p, int) else p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        if not isinstance(p, int):
-            p.wait()
+    for pid in started:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def rss_mb(pid) -> int:

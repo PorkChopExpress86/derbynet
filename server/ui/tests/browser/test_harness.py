@@ -2474,9 +2474,12 @@ def test_the_teardown_reads_nothing_from_a_page_whose_test_timed_out(
 def test_the_renderer_guard_stops_when_the_close_raises(
     browser, live_server, page_errors, event
 ):
-    """A guard left running would kill a later test's renderer."""
+    """A guard left running would kill a later test's renderer. A WebKit
+    page's own guard runs while the page is open, and stops though the
+    close raises."""
     opened = open_page(browser, live_server, page_errors)
     page = next(opened)
+    assert len(guards_running()) == (browser.browser_type.name == "webkit")
     close = page.context.close
 
     def close_then_raise():
