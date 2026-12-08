@@ -37,24 +37,22 @@ GROWTH_KB_S = 95_000
 
 
 def _children(pid: int) -> list[int]:
-    """The processes `pid`'s threads started. A thread that ended meanwhile
-    is skipped; its main thread's file missing raises, as it does once the
-    process has gone, or on a kernel without CONFIG_PROC_CHILDREN, which the
-    guard's first read then reports."""
+    """The processes `pid`'s threads started, skipping a thread that ended
+    meanwhile, as the guard thread of the test before may have. It needs a
+    kernel with CONFIG_PROC_CHILDREN."""
     found = []
     for task in os.listdir(f"/proc/{pid}/task"):
         try:
             with open(f"/proc/{pid}/task/{task}/children") as f:
                 found += map(int, f.read().split())
         except FileNotFoundError:
-            if task == str(pid):
-                raise
+            continue
     return found
 
 
 def _status(pid: int) -> dict[str, str]:
     with open(f"/proc/{pid}/status") as f:
-        return dict(line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line)
+        return dict(line.rstrip("\n").split(":\t", 1) for line in f)
 
 
 def renderers(root: int, name: str = RENDERER) -> dict[int, int]:

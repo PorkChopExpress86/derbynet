@@ -22,11 +22,17 @@ UNDER_MB = 5
 # How long a kill may take: the guard's poll, POLL_S, with 4.5 s to spare
 # for a loaded machine.
 KILL_WAIT_S = renderer_guard.POLL_S + 4.5
-# A bounded block's time in these tests, and how long a block that ended in
-# time is watched after it: its deadline and a poll past it, with 0.5 s to
-# spare.
+# A bounded block's time in these tests.
 BOUND_S = 0.5
-WATCH_S = BOUND_S + renderer_guard.POLL_S + 0.5
+# A block that ends in time: it spans IN_TIME_S, over two of the guard's
+# polls, and ends 1.5 s before its bound; it is then watched for WATCH_S,
+# past its deadline by a poll and 0.5 s to spare.
+IN_TIME_BOUND_S = 3
+IN_TIME_S = IN_TIME_BOUND_S - 1.5
+WATCH_S = IN_TIME_BOUND_S - IN_TIME_S + renderer_guard.POLL_S + 0.5
+# A broken guard, such as one whose thread never stops, fails its test
+# rather than hanging the run.
+pytestmark = pytest.mark.timeout(60)
 
 HOLD = """import sys, time
 held = b"x" * (int(sys.argv[1]) * 1_000_000)
@@ -191,12 +197,12 @@ def test_a_bounded_block_that_outlasts_its_time_kills_the_tests_renderers(
 
 
 def test_a_bounded_block_that_ends_in_time_kills_nothing(guard, stand_in):
-    """A block that ends before its BOUND_S kills nothing later, watched
-    for WATCH_S, past its deadline."""
+    """A block that ends before its bound kills nothing while it runs, nor
+    once its deadline has passed."""
     watching = guard()
     renderer = stand_in(UNDER_MB)
-    with watching.bounded(BOUND_S, "a quick read"):
-        pass
+    with watching.bounded(IN_TIME_BOUND_S, "a quick read"):
+        time.sleep(IN_TIME_S)
     time.sleep(WATCH_S)
     watching.check()
     assert renderer.poll() is None
