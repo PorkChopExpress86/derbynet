@@ -93,7 +93,8 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
     plan/'s scripts through shell_files() and name no literal. The #470
     retro added test_lead_rulings.py and test_docstring_position.py, which
     read plan/ through `git ls-files`, and the #537 retro
-    test_silent_curl.py, through shell_files()."""
+    test_silent_curl.py, through shell_files(). #640 added
+    test_plan_tests_count.py, which runs plan/tests/conftest.py."""
     assert plan_checks() == {
         "legacy_api/tests/test_registry.py",
         "tests/test_deviations.py",
@@ -105,6 +106,7 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
         "tests/test_arithmetic_operands.py",
         "tests/test_lead_rulings.py",
         "tests/test_docstring_position.py",
+        "tests/test_plan_tests_count.py",
     }
 
 
