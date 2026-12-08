@@ -204,8 +204,8 @@ issue, has no limit.
 
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a line whose result is a run not ended, on a local file the
-prose cites, on a body that names only
-commits of PR N older than its last that is no merge, on a CI load item not
+prose cites, on a body that names only commits of PR N older than its last
+that is no merge, on a CI load item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head, on a placeholder, on a closing
@@ -943,8 +943,8 @@ def main(argv: list[str]) -> int:
         print(f"the docstring claims check failed (D151), docstring_claims.py --check "
               f"--base {CLAIMS_BASE}:")
     print(claims_said, end="")
-    return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of or running or local
-                 or stale or stale_heads or refused or claims_failed) else 0
+    return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
+                 or running or local or stale or stale_heads or refused or claims_failed) else 0
 
 
 if __name__ == "__main__":
