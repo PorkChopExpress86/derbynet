@@ -769,7 +769,7 @@ def _unbound(path: Path, saved: bytes, mutated: bytes) -> str | None:
     )
 
 
-def _format_arguments(text: str) -> int | None:
+def _format_arguments(text: object) -> int | None:
     """How many arguments Python's `%` takes for `text`, or None for a
     mapping format or no valid one: `%` itself reads the format."""
     for n in range(64):
@@ -784,14 +784,13 @@ def _format_arguments(text: str) -> int | None:
 
 
 def _formatted(tree: ast.Module) -> list[tuple[int, int | None]]:
-    """Each `%` whose left side is a string literal, or a name a module-level
-    assignment binds to one: its line and the arguments the string takes."""
+    """Each `%` whose left side is a literal, or a name a module-level
+    assignment binds to one: its line and the arguments that value takes,
+    None for a number. A bytes format counts as a string's does."""
     names = {
         target.id: node.value.value
         for node in tree.body
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
         for target in node.targets
         if isinstance(target, ast.Name)
     }
@@ -800,7 +799,7 @@ def _formatted(tree: ast.Module) -> list[tuple[int, int | None]]:
         if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
             continue
         left = node.left
-        if isinstance(left, ast.Constant) and isinstance(left.value, str):
+        if isinstance(left, ast.Constant):
             found.append((node.lineno, _format_arguments(left.value)))
         elif isinstance(left, ast.Name) and left.id in names:
             found.append((node.lineno, _format_arguments(names[left.id])))

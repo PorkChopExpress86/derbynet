@@ -1048,6 +1048,7 @@ def test_a_mutant_that_keeps_its_placeholder_runs(project):
         (b'"100%%%d" % 1\n', b"%d", b"1", "take 0"),  # after a literal %
         (b'"%*d" % (2, 1)\n', b"%*d", b"%d", "take 1"),  # a * takes one too
         (b'"%d" % 1\n', b"%d", b"%", "no valid format"),
+        (b'B = b"%d"\nB % 1\n', b"%d", b"1", "take 0"),  # a bytes format
     ],
 )
 def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new, takes):
