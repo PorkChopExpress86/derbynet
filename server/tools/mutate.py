@@ -98,7 +98,9 @@ functions, for a guard that lives beside its tests, such as #345's scanner
 in `tests/test_docker_checks.py` (#345 retro). A mutant whose text occurs
 more than once on its line is refused, to be run by hand, and so is one
 that no longer parses where its file did, with the line Python stops at:
-its tests would fail at collection, an ERROR that names no line (#449).
+its tests would fail at collection, an ERROR that names no line (#449),
+and one that drops a `%d` placeholder from a %-formatted string (#692
+retro).
 A stop restores each
 file and names the mutants not run. The cases the listing reads past are
 still mutated by hand, one per call.
@@ -138,6 +140,7 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+import collections
 import contextlib
 import errno
 import hashlib
@@ -604,7 +607,7 @@ def spared(output: str) -> str:
     parts = []
     failed = found.get("failed", 0)
     # pytest-repeat names each of --count's runs `[I-N]` or `[case-I-N]`.
-    if passed and failed and all(re.search(r"[[-]\d+-\d+\]$", p) for p in passed):
+    if passed and failed and all(re.search(r"[\[-]\d+-\d+\]$", p) for p in passed):
         parts.append(f"failed in {failed} of {failed + len(passed)} runs")
     elif passed:
         parts.append(f"{len(passed)} passed with the mutant in: {', '.join(passed)}")
@@ -767,6 +770,33 @@ def _unbound(path: Path, saved: bytes, mutated: bytes) -> str | None:
     )
 
 
+# A positional %-format placeholder, `%d` or `%-5.2f`; written without a space
+# after the `%`, which ruff format puts after the `%` operator, so it is read
+# only in a string.
+PLACEHOLDER = re.compile(rb"(?<!%)%[-#0+]*\d*(?:\.\d+)?[diouxXeEfFgGcrsa]")
+
+
+def _dropped_placeholder(path: Path, saved: bytes, mutated: bytes) -> str | None:
+    """Why a mutant of a Python file drops a %-format placeholder, or None.
+    The string's `%` then raises a TypeError at import, which reads as
+    ERROR with a traceback: #692's listed mutants made the JavaScript
+    condition `window.ring_streams < %d` in a test helper true and false
+    (#692 retro)."""
+    if not _listing().is_python(Path.cwd(), str(path)):
+        return None
+    before = PLACEHOLDER.findall(saved)
+    after = PLACEHOLDER.findall(mutated)
+    if len(after) >= len(before):
+        return None
+    # Fewer in all, so at least one placeholder is fewer.
+    gone = sorted(collections.Counter(before) - collections.Counter(after))
+    return (
+        f"the mutant drops the %-format placeholder {b' '.join(gone).decode()},"
+        " so the string's % raises a TypeError at import, not an assert: run it"
+        " by hand with the placeholder kept, such as `true || %d` in JavaScript"
+    )
+
+
 def _unparsed_shell(saved: bytes, mutated: bytes) -> str | None:
     def bash_n(text: bytes) -> str | None:
         done = subprocess.run(["bash", "-n"], input=text, capture_output=True)
@@ -811,7 +841,11 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
     mutated = (text[:start] + m.new + text[end:]).encode()
     # A mutant that does not parse fails at collection, which reads as ERROR
     # with no line named (#449).
-    if why := _unparsed(path, data, mutated) or _unbound(path, data, mutated):
+    if why := (
+        _unparsed(path, data, mutated)
+        or _unbound(path, data, mutated)
+        or _dropped_placeholder(path, data, mutated)
+    ):
         return "REFUSED", why, ""
     try:
         _swap(path, data, mutated)
@@ -1109,7 +1143,9 @@ def _main(argv: list[str] | None) -> int:
                 f"{why}; build --old and --new from a file or a heredoc, since"
                 " $(...) drops trailing newlines"
             )
-        if why := _unbound(path, saved, mutated):
+        if why := _unbound(path, saved, mutated) or _dropped_placeholder(
+            path, saved, mutated
+        ):
             raise Refused(why)
         try:
             _swap(path, saved, mutated)

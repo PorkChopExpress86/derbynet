@@ -1002,6 +1002,60 @@ def test_listed_refuses_a_text_twice_on_its_line(project):
     assert run.returncode == 2
 
 
+STOP_SCRIPT = """
+
+STOP = "if (window.streams < %d) stop();"
+
+
+def stop_script(n):
+    return STOP % n
+"""
+
+
+def test_listed_refuses_a_mutant_that_drops_a_placeholder(project):
+    """#692's listing made the JavaScript condition `window.ring_streams <
+    %d` in a test helper true and false; the helper's `%` raised a
+    TypeError at import, and both read as ERROR with a traceback (#692
+    retro)."""
+    tests = "\n\ndef test_stop():\n    from mod import stop_script\n"
+    tests += "    assert '< 2)' in stop_script(2)\n"
+    commit(project, MODULE + STOP_SCRIPT, tests)
+    run = listed(project, "test_mod.py::test_stop")
+    rows = [r for r in run.stdout.splitlines() if r.startswith(("REFUSED", "ERROR"))]
+    assert len(rows) == 2, run.stdout
+    for row in rows:
+        assert row.startswith("REFUSED   mod.py:9  condition"), row
+        assert "drops the %-format placeholder %d" in row, row
+    assert "rootdir" not in run.stdout, "no test runs"
+    assert run.returncode == 2
+    assert (project / "mod.py").read_text() == MODULE + STOP_SCRIPT
+
+
+def test_a_mutant_that_keeps_its_placeholder_runs(project):
+    commit(project, MODULE + STOP_SCRIPT)
+    run = mutate(project, "< %d)", "<= %d)", "test_mod.py::test_the_bound")
+    assert "placeholder" not in run.stderr, run.stderr
+    run = mutate(project, "< %d)", "< 2)", "test_mod.py::test_the_bound")
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "drops the %-format placeholder %d" in run.stderr
+    assert (project / "mod.py").read_text() == MODULE + STOP_SCRIPT
+
+
+def test_a_dropped_placeholder_is_named():
+    from tools.mutate import _dropped_placeholder
+
+    saved = b'S = "%s at %d, %d"\n'
+    why = _dropped_placeholder(Path("m.py"), saved, b'S = "%s at %d, 1"\n')
+    assert why.startswith("the mutant drops the %-format placeholder %d,"), why
+    why = _dropped_placeholder(Path("m.py"), saved, b'S = "x at 1, 1"\n')
+    assert why.startswith("the mutant drops the %-format placeholder %d %s,"), why
+    assert (
+        _dropped_placeholder(Path("m.py"), saved, saved.replace(b"%s", b"%r")) is None
+    )
+    # A JavaScript file's `%d` is no Python format.
+    assert _dropped_placeholder(Path("m.js"), saved, b'S = "x at 1, 1"\n') is None
+
+
 def test_listed_refuses_a_diff_with_no_mutant(project):
     """A Markdown file's `min(a, b)` is prose, not a mutant, and a test
     file's own condition is no code under test."""
