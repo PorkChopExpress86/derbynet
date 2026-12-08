@@ -1133,6 +1133,7 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
         # one read: the camera got the bye, and the request it gave up never went
         assert received == [said_bye]
     else:
+        assert solicitation["end"] - solicitation["start"] >= hold_ms
         # one read: the camera logged both before the bye's line above
         assert len(received) == 2
         assert received[0] == solicited
