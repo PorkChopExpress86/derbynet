@@ -1025,7 +1025,7 @@ def test_listed_refuses_a_mutant_that_drops_a_placeholder(project):
     assert len(rows) == 2, run.stdout
     for row in rows:
         assert row.startswith("REFUSED   mod.py:9  condition"), row
-        assert "drops the %-format placeholder %d" in row, row
+        assert "`%` formats at line 13 take 0 arguments, where it took 1" in row, row
     assert "rootdir" not in run.stdout, "no test runs"
     assert run.returncode == 2
     assert (project / "mod.py").read_text() == MODULE + STOP_SCRIPT
@@ -1037,23 +1037,42 @@ def test_a_mutant_that_keeps_its_placeholder_runs(project):
     assert "placeholder" not in run.stderr, run.stderr
     run = mutate(project, "< %d)", "< 2)", "test_mod.py::test_the_bound")
     assert run.returncode == 2, run.stdout + run.stderr
-    assert "drops the %-format placeholder %d" in run.stderr
+    assert "take 0 arguments, where it took 1" in run.stderr
     assert (project / "mod.py").read_text() == MODULE + STOP_SCRIPT
 
 
-def test_a_dropped_placeholder_is_named():
+@pytest.mark.parametrize(
+    ("saved", "old", "new"),
+    [
+        (b'S = "x < %d"\nS % 1\n', b"< %d", b"true"),
+        (b'"100%%%d" % 1\n', b"%d", b"1"),  # after a literal %
+        (b'"%*d" % (2, 1)\n', b"%*d", b"%d"),  # a * takes an argument too
+        (b'"%d" % 1\n', b"%d", b"%"),  # no valid format left
+    ],
+)
+def test_a_mutant_that_changes_a_format_s_arguments_is_named(saved, old, new):
     from tools.mutate import _dropped_placeholder
 
-    saved = b'S = "%s at %d, %d"\n'
-    why = _dropped_placeholder(Path("m.py"), saved, b'S = "%s at %d, 1"\n')
-    assert why.startswith("the mutant drops the %-format placeholder %d,"), why
-    why = _dropped_placeholder(Path("m.py"), saved, b'S = "x at 1, 1"\n')
-    assert why.startswith("the mutant drops the %-format placeholder %d %s,"), why
-    assert (
-        _dropped_placeholder(Path("m.py"), saved, saved.replace(b"%s", b"%r")) is None
-    )
+    why = _dropped_placeholder(Path("m.py"), saved, saved.replace(old, new))
+    assert why.startswith("the mutant makes the string `%` formats at line"), why
+
+
+@pytest.mark.parametrize(
+    ("saved", "old", "new"),
+    [
+        (b'URL = "a%2fb"\n', b"%2f", b"/"),  # never %-formatted
+        (b'"%(n)d" % {"n": 1}\n', b"%(n)d", b"1"),  # a mapping takes any keys
+        (b'"%d" % 1\n', b"%d", b"%i"),  # as many arguments
+    ],
+)
+def test_a_mutant_that_keeps_a_format_s_arguments_is_not_named(saved, old, new):
+    from tools.mutate import _dropped_placeholder
+
+    mutated = saved.replace(old, new)
+    assert mutated != saved
+    assert _dropped_placeholder(Path("m.py"), saved, mutated) is None
     # A JavaScript file's `%d` is no Python format.
-    assert _dropped_placeholder(Path("m.js"), saved, b'S = "x at 1, 1"\n') is None
+    assert _dropped_placeholder(Path("m.js"), b'"%d" % 1\n', b'"1" % 1\n') is None
 
 
 def test_listed_refuses_a_diff_with_no_mutant(project):

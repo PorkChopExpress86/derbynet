@@ -99,8 +99,8 @@ in `tests/test_docker_checks.py` (#345 retro). A mutant whose text occurs
 more than once on its line is refused, to be run by hand, and so is one
 that no longer parses where its file did, with the line Python stops at:
 its tests would fail at collection, an ERROR that names no line (#449),
-and one that drops a `%d` placeholder from a %-formatted string (#692
-retro).
+and one that changes the arguments a %-formatted string takes, such as
+one that drops its `%d` (#692 retro).
 A stop restores each
 file and names the mutants not run. The cases the listing reads past are
 still mutated by hand, one per call.
@@ -140,7 +140,6 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
-import collections
 import contextlib
 import errno
 import hashlib
@@ -770,31 +769,71 @@ def _unbound(path: Path, saved: bytes, mutated: bytes) -> str | None:
     )
 
 
-# A positional %-format placeholder, `%d` or `%-5.2f`; written without a space
-# after the `%`, which ruff format puts after the `%` operator, so it is read
-# only in a string.
-PLACEHOLDER = re.compile(rb"(?<!%)%[-#0+]*\d*(?:\.\d+)?[diouxXeEfFgGcrsa]")
+def _format_arguments(text: str) -> int | None:
+    """How many arguments Python's `%` takes for `text`, or None for a
+    mapping format or no valid one: `%` itself reads the format."""
+    for n in range(64):
+        try:
+            text % ((0,) * n)
+        except TypeError as err:
+            if "not enough arguments" in str(err):
+                continue
+            return None
+        except ValueError:
+            return None
+        return n
+    return None
+
+
+def _formatted(tree: ast.Module) -> list[tuple[int, int | None]]:
+    """Each `%` whose left side is a string literal, or a name a module-level
+    assignment binds to one: its line and the arguments the string takes."""
+    names = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
+            continue
+        left = node.left
+        if isinstance(left, ast.Constant) and isinstance(left.value, str):
+            found.append((node.lineno, _format_arguments(left.value)))
+        elif isinstance(left, ast.Name) and left.id in names:
+            found.append((node.lineno, _format_arguments(names[left.id])))
+    return found
 
 
 def _dropped_placeholder(path: Path, saved: bytes, mutated: bytes) -> str | None:
-    """Why a mutant of a Python file drops a %-format placeholder, or None.
-    The string's `%` then raises a TypeError at import, which reads as
-    ERROR with a traceback: #692's listed mutants made the JavaScript
-    condition `window.ring_streams < %d` in a test helper true and false
-    (#692 retro)."""
+    """Why a mutant of a Python file changes the arguments a %-formatted
+    string takes, or None. The string's `%` then raises at import, which
+    reads as ERROR with a traceback: #692's listed mutants made the
+    JavaScript condition `window.ring_streams < %d` in a test helper true
+    and false (#692 retro)."""
     if not _listing().is_python(Path.cwd(), str(path)):
         return None
-    before = PLACEHOLDER.findall(saved)
-    after = PLACEHOLDER.findall(mutated)
-    if len(after) >= len(before):
+    try:
+        old, new = _formatted(ast.parse(saved)), _formatted(ast.parse(mutated))
+    except SyntaxError:
         return None
-    # Fewer in all, so at least one placeholder is fewer.
-    gone = sorted(collections.Counter(before) - collections.Counter(after))
-    return (
-        f"the mutant drops the %-format placeholder {b' '.join(gone).decode()},"
-        " so the string's % raises a TypeError at import, not an assert: run it"
-        " by hand with the placeholder kept, such as `true || %d` in JavaScript"
-    )
+    if len(old) != len(new):
+        # The mutant took a `%` away or made one, so the pairs would not line up.
+        return None
+    for (line, before), (_, after) in zip(old, new, strict=True):
+        if before is not None and after != before:
+            takes = "no valid format" if after is None else f"take {after} arguments"
+            return (
+                f"the mutant makes the string `%` formats at line {line} {takes},"
+                f" where it took {before}, so the `%` raises at import, not an"
+                " assert: run it by hand with each placeholder kept, such as"
+                " `true || %d` in JavaScript"
+            )
+    return None
 
 
 def _unparsed_shell(saved: bytes, mutated: bytes) -> str | None:
