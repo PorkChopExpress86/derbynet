@@ -397,6 +397,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         for fields, why in (
                 ({'display_title': f'CI load at {"0" * 40} (flake ticket)'}, "is not at the PR's head"),
                 ({'display_title': trial}, "is not at the PR's head"),
+                ({'display_title': None}, "None is not at the PR's head"),
                 ({'display_title': flake + ' '}, "is not at the PR's head"),
                 ({'display_title': flake, 'run_attempt': 2}, 'attempt 2, not the first'),
                 ({'display_title': flake, 'conclusion': 'failure'}, 'completed, failure: not passed'),
@@ -804,10 +805,11 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
                 self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
 
     def test_a_line_indented_under_a_list_item_is_read(self):
-        # `gh api markdown` draws each line of the first three bodies inside
+        # `gh api markdown` draws each line of the first four bodies inside
         # the item, and the indented line after a paragraph and a blank as code.
         for body, n in (("- Outer item:\n    - the lead chose option A for the split.\n", 2),
                         ("- Outer item.\n\n    the lead chose this split.\n", 3),
+                        ("- Outer item.\n\n\n    the lead chose this split.\n", 4),
                         ("- Outer item\nlazy line\n\tthe lead chose this split.\n", 3)):
             with self.subTest(body=body):
                 self.assertEqual([found.split(':')[0] for found in TOOL.lead_choices(body)],
