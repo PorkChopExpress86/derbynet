@@ -64,7 +64,7 @@ Hand the implementer's PR body draft path to both reviewers in Code review, sinc
 
 ## 5. Reset
 
-Run `git worktree remove ../derbynet-wt-N`, `git branch -D issue-N-<slug>`, and `git worktree prune`. Run `git fetch origin`, and confirm origin/master holds the merge commit.
+Run `git worktree remove ../derbynet-wt-N`, `git branch -D issue-N-<slug>`, and `git worktree prune`. Then, after every `dev.sh` call of the ticket, `pr-evidence --check`'s included, run `server/tools/remove-prefix.sh P` for each prefix the ticket used: #709's implementer cleaned up before its last call, which built the image again, and its second, hand-rolled cleanup removed a sibling prefix's (#709 retro). Run `git fetch origin`, and confirm origin/master holds the merge commit.
 
 ## 6. Retro
 

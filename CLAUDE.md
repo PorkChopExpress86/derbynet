@@ -18,7 +18,7 @@ The PHP server under `website/` is frozen: fix every defect in the Django port (
 - Builds and tests run in containers through `testing/docker/run-suite.sh`; the host has no PHP, Java, or Ant. Run it from a regular clone, not a git worktree.
 - To see what PHP does with one script, from a worktree too: `testing/docker/php-scratch.sh` (usage in `testing/README.md`).
 - Tests that pass on SQLite can fail on Postgres, which CI also runs. Check with `server/tools/pytest-postgres.sh`.
-- Give each concurrent run its own `DERBYNET_TEST_PREFIX`, and remove that prefix's containers, images, and volumes afterwards. Every `docker run` names its volumes with the prefix, or passes `--rm` (D115).
+- Give each concurrent run its own `DERBYNET_TEST_PREFIX`, and remove that prefix's containers, images, and volumes afterwards. Every `docker run` names its volumes with the prefix, or passes `--rm` (D115). `server/tools/remove-prefix.sh P` removes what `server/tools/dev.sh` made under P, and only that.
 - Write plan issue bodies with `server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file N=PATH --write` (`--file 0=PATH --write --title TITLE --labels L,...` for a new one); steps in `plan/README.md`.
 - Wait for and merge PRs with `plan/bin/pr-wait` and `plan/bin/pr-merge`, which pin the merge to the head SHA that passed.
 
