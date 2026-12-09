@@ -211,8 +211,8 @@ line marked `[before run]` as a hand-off header is, on the line or its caption,
 or on the nearest header above it in its fence: a run kept at another head on
 purpose, such as a reproduction on the base, #556's ranking runs at the code
 commit or a race's runs D122 keeps. A caption that holds a header or a result
-marks only itself, so a line that mixes results at the head and elsewhere is
-split. The limits left: a quote that leaves out a count passes (`3 passed` of
+marks only itself, and so does a list item for the item after it, so a line
+that mixes results at the head and elsewhere is split. The limits left: a quote that leaves out a count passes (`3 passed` of
 `9 failed, 3 passed`), a log's later headers are not read, so a log appended at
 two heads counts at its first, and a figure in other words, such as `Ran 137
 tests`, a rate or `1 in 1,850`, is not read.
@@ -784,8 +784,10 @@ def caption_of(lines: list[str], openers: dict[int, int], i: int) -> str:
 def quoted_results(body: str) -> list[tuple[int, Result]]:
     """Each result the body quotes, with its line, but in the claims
     `<details>` block and on a line marked `[before run]`: on the line, on its
-    caption (`caption_of`) unless the caption holds a header or a result, or
-    on the nearest header above it in its fence."""
+    caption (`caption_of`) unless the caption holds a header or a result or
+    the line outside a fence starts a list item, or on the nearest header
+    above it in its fence. PR 708's "Red first `[before run]`" item would
+    otherwise mark the next item's tally."""
     lines = body.splitlines()
     openers = read_lines(body, strict=True)[1]
     headers = {h.number: h for h in handoff_headers(body)}
@@ -799,7 +801,7 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
         if not quoted:
             continue
         caption = caption_of(lines, openers, i)
-        if HEADER.match(caption) or results(caption):
+        if HEADER.match(caption) or results(caption) or (i not in openers and LIST_ITEM.match(line)):
             caption = ""
         above = [h for n, h in headers.items()
                  if n < i and i in openers and openers.get(n) == openers[i]]

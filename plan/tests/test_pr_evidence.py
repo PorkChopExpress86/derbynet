@@ -2096,19 +2096,23 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 f'Red first:\n\n```\ncwd /x HEAD {OLDER} [before run]\n...\n3 failed, 5 passed\n```\n',
                 f'[before run] on master:\n\n~~~\nHEAD {OLDER}\n3 failed, 5 passed\n~~~\n',
                 '**Reproduction** [before run]:\n3 failed, 5 passed\n',
+                '- Red first [before run]:\n  `3 failed, 5 passed`\n',
+                f'- Red first [before run]:\n\n  ```\n  HEAD {OLDER}\n  3 failed, 5 passed\n  ```\n',
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.unlogged(body, logs), [])
 
     def test_a_marker_elsewhere_does_not_pass_it(self):
         """Below the line, two captions up, on a caption that holds a result
-        or a header of its own, on a header of another fence or above another
-        header in the fence, or the words alone."""
+        or a header of its own, on the list item before the line's own (PR
+        708's "Red first `[before run]`" item), on a header of another fence
+        or above another header in the fence, or the words alone."""
         logs = [log_at(OLDER, '3 failed, 5 passed')]
         for body in (
                 '`3 failed, 5 passed`\n[before run]\n',
                 '[before run]\nAt the head:\n`3 failed, 5 passed`\n',
                 '- At the base `[before run]`: `1 failed`\n- At the head: `3 failed, 5 passed`\n',
+                '- Red first `[before run]`: on master.\n- At the head: `3 failed, 5 passed`\n',
                 f'HEAD {OLDER} [before run]\n`3 failed, 5 passed`\n',
                 f'```\nHEAD {OLDER} [before run]\n```\n```\n3 failed, 5 passed\n```\n',
                 f'```\nHEAD {OLDER} [before run]\nHEAD {CURRENT}\n3 failed, 5 passed\n```\n',
