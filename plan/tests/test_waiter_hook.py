@@ -165,9 +165,22 @@ class WaitPastTheCall(unittest.TestCase):
         self.assertEqual(decision(self.TYPED, timeout=120000), 'deny')
         self.assertEqual(decision('tools/detach.sh --wait LOG', timeout=165000), 'deny')
 
+    def test_a_redirect_s_number_is_no_seconds(self):
+        """PR 725's review: the 2 of `2>&1` read as SECONDS, so detach.sh's
+        160 s default passed in a call of the default 120 s."""
+        for command in ('tools/detach.sh --wait LOG 2>&1 | tail -n 5',
+                        'tools/detach.sh --wait LOG 1>&2',
+                        'tools/detach.sh --wait LOG 2>/dev/null'):
+            with self.subTest(command=command):
+                self.assertEqual(decision(command), 'deny')
+
     def test_a_wait_inside_the_call_runs(self):
         for command, timeout in (('timeout 110 tail -F log | grep -m1 x', None),
                                  ('tools/detach.sh --wait LOG 100', None),
+                                 ('tools/detach.sh --wait LOG 100 2>&1 | tail -n 5', None),
+                                 ('tools/detach.sh --wait LOG 100|tail -n 5', None),
+                                 ('(tools/detach.sh --wait LOG 100)', None),
+                                 ('tools/detach.sh --wait LOG 100&>/dev/null', None),
                                  (self.TYPED, 180000),
                                  ('tools/detach.sh --wait LOG', 170000),
                                  ('tools/detach.sh LOG uv run pytest', None),

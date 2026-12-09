@@ -83,7 +83,10 @@ MAX_WAIT = 170
 DEFAULT_CALL_S = 120
 MARGIN_S = 10
 # `detach.sh --wait LOG [SECONDS]`, and its default (server/tools/detach.sh).
-DETACH_WAIT = re.compile(r"(?<![\w-])(?:\S*/)?detach\.sh\s+--wait\s+\S+(?:\s+(\d+))?")
+# SECONDS is a whole word, so the 2 of `2>&1` is a redirect (PR 725's review).
+DETACH_WAIT = re.compile(
+    r"(?<![\w-])(?:\S*/)?detach\.sh\s+--wait\s+\S+(?:\s+(\d+)(?=[\s|&)]|$))?"
+)
 DETACH_DEFAULT = 160
 
 
