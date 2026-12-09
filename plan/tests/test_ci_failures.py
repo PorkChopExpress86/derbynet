@@ -89,6 +89,22 @@ APT_LOG = (
 )
 
 
+# The RUNNER FAULT lines of server/docker/ci/host-ports.sh, as the guide
+# job (pid and process, from sudo ss) and the checks job (uid and inode,
+# from /proc) print them, and the lines around them.
+GUIDE_STEP = "The install and database guides' commands, run as written"
+FAULT_443 = ('RUNNER FAULT: host port 443 was taken before this job started anything, by '
+             'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("holder",pid=4242,fd=3)). '
+             'The runner failed, not the PR: rerun the job (#715).')
+FAULT_UID = ('RUNNER FAULT: host port 443 was taken before this job started anything, by '
+             'uid 0, socket inode 31337. The runner failed, not the PR: rerun the job (#715).')
+GUIDE_FAULT = apt('guide commands (amd64)', GUIDE_STEP,
+                  '== stage compose-env', FAULT_443,
+                  '##[error]Process completed with exit code 1.', bom='\ufeff')
+CHECKS_FAULT = apt('checks (amd64)', 'HTTP only, secret key',
+                   FAULT_UID, '##[error]Process completed with exit code 1.')
+
+
 MASTER = [{'databaseId': 1, 'headSha': '0141fa3b6ae9c6fac7092f31a2f129a7761349f5'}]
 
 
@@ -284,11 +300,42 @@ class CiFailures(unittest.TestCase):
         result = run([{'bucket': 'fail', 'name': 'external', 'link': 'https://example.com/x'}],
                      {}, [])
         self.assertNotIn('outage', result.stdout)
+        self.assertNotIn('runner fault', result.stdout)
 
     def test_a_run_with_an_empty_log_is_no_outage(self):
         result = run([check('fail', 14, 'ui (sqlite)')], {'14': ''}, [])
         self.assertIn('its log is empty', result.stdout)
         self.assertNotIn('outage', result.stdout)
+
+    def test_jobs_that_each_printed_a_runner_fault_are_no_code_failure(self):
+        """#715: image.yml's guide job (run 48198537117) and checks job (run
+        48065406344) failed on a westus2 runner whose port 443 was taken
+        before the job started anything; each job's line quotes RUNNER
+        FAULT, its last error line."""
+        result = run([check('fail', 20, 'guide commands (amd64)'),
+                      check('fail', 21, 'checks (amd64)')],
+                     {'20': GUIDE_FAULT, '21': CHECKS_FAULT}, [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, (
+            'no test id  run 20: 1 job\n'
+            f'  guide commands (amd64)  step "{GUIDE_STEP}": {FAULT_443}\n'
+            'no test id  run 21: 1 job\n'
+            f'  checks (amd64)  step "HTTP only, secret key": {FAULT_UID}\n'
+            'runner fault: every failed job printed RUNNER FAULT, a port the runner '
+            'held before the job started anything; no code failed: rerun the failed jobs (#715)\n'))
+
+    def test_a_failed_job_with_no_runner_fault_beside_one_is_a_code_failure(self):
+        lint = 'lint\tRun ruff\t2026-11-11T16:41:34.3875028Z Found 1 error.\n'
+        result = run([check('fail', 22, 'lint'), check('fail', 22, 'guide commands (amd64)')],
+                     {'22': lint + GUIDE_FAULT}, [])
+        self.assertIn(f'step "{GUIDE_STEP}": {FAULT_443}', result.stdout)
+        self.assertNotIn('runner fault', result.stdout)
+
+    def test_a_runner_fault_beside_a_failed_test_is_a_code_failure(self):
+        result = run([check('fail', 23, 'guide commands (amd64)'), check('fail', 23)],
+                     {'23': GUIDE_FAULT + line(EVENTS)}, [])
+        self.assertIn(f'new    {EVENTS}', result.stdout)
+        self.assertNotIn('runner fault', result.stdout)
 
     def test_no_failed_check(self):
         result = run([check('pass', 2)], {}, [])

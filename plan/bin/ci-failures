@@ -46,6 +46,18 @@ failure:
 
     outage: every failure is in a setup step, before any test; ...
 
+and when every failed job of every failed run printed the RUNNER FAULT
+line of server/docker/ci/host-ports.sh, which names a host port the runner
+held before the job started anything, its job line quotes that line and a
+last line says no code failed:
+
+    no test id  run 48198537117: 1 job
+      guide commands (amd64)  step "The install ...": RUNNER FAULT: host port 443 ...
+    runner fault: every failed job printed RUNNER FAULT, a port the runner ...
+
+#715's guide and checks jobs failed so on 5 of 25 westus2 runners, and a
+rerun on another runner passed each time.
+
 A setup step is one whose name starts with Set up, Install, Fetch, Start,
 Build, Initialize, Checkout or Run actions/, and names no check or
 comparison ("Build the CSS offline, with no Node, and compare it" is a
@@ -131,6 +143,11 @@ NETWORK = re.compile(
     r"|service unavailable|bad gateway|rate limit|tls handshake"
     r"|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN"
 )
+RUNNER_FAULT = re.compile(r"^RUNNER FAULT: ")
+RUNNER = (
+    "runner fault: every failed job printed RUNNER FAULT, a port the runner "
+    "held before the job started anything; no code failed: rerun the failed jobs (#715)"
+)
 OUTAGE = (
     "outage: every failure is in a setup step, before any test; probe the "
     "dependency the shared line names, and work around it in a PR of its own "
@@ -138,30 +155,33 @@ OUTAGE = (
 )
 
 
-def no_test_id(run_id: str, log: str, names: str) -> tuple[list[str], bool]:
-    """The report for the jobs of `log` that name no test id, and whether
-    the run is an outage: no test id in the log, every failed job stopped in
-    a setup step, and every one printed the shared line, a network or
-    service failure."""
+def no_test_id(run_id: str, log: str, names: str) -> tuple[list[str], bool, bool]:
+    """The report for the jobs of `log` that name no test id; whether the
+    run is an outage: no test id in the log, every failed job stopped in a
+    setup step, and every one printed the shared line, a network or service
+    failure; and whether it is a runner fault: no test id in the log, and
+    every failed job printed a RUNNER FAULT line."""
     if not log.strip():
         return [
             f"no test id  run {run_id} ({names}): its log is empty; read it on GitHub"
-        ], False
+        ], False, False
     jobs = {
         job: lines
         for job, lines in jobs_of(log).items()
         if not any(TEST_ID.search(text) for _, text in lines)
     }
     if not jobs:
-        return [], False
+        return [], False, False
     out = [f"no test id  run {run_id}: {len(jobs)} job{'s' * (len(jobs) > 1)}"]
     # Each error line's (jobs that printed it, times printed), so the cause
     # the jobs share outranks each job's own last line.
     shared: dict[str, tuple[int, int]] = {}
     setup = True
+    runner = True
     for job, lines in jobs.items():
         step, errors = failed_step(lines)
         setup = setup and SETUP_STEP.match(step) is not None
+        runner = runner and any(RUNNER_FAULT.match(text) for _, text in lines)
         last = errors[-1] if errors else "no error line; read its log"
         out.append(f'  {job or names}  step "{step}": {last}')
         for text in set(errors):
@@ -180,7 +200,7 @@ def no_test_id(run_id: str, log: str, names: str) -> tuple[list[str], bool]:
             and NETWORK.search(text) is not None
             and not TEST_ID.search(log)
         )
-    return out, outage
+    return out, outage, runner and not TEST_ID.search(log)
 
 
 def repro(test: str, count: int = 180) -> str:
@@ -218,12 +238,14 @@ def main(argv: list[str]) -> int:
     tests: set[str] = set()
     status = 0
     outages = []
+    runners = []
     for run_id in sorted({m.group(1) for c in failed if (m := RUN.search(c["link"]))}):
         log = failed_log(run_id, repo)
         tests |= set(TEST_ID.findall(log))
         names = ", ".join(c["name"] for c in failed if f"/runs/{run_id}/" in c["link"])
-        report, outage = no_test_id(run_id, log, names)
+        report, outage, runner = no_test_id(run_id, log, names)
         outages.append(outage)
+        runners.append(runner)
         if report:
             print("\n".join(report))
             status = 1
@@ -258,6 +280,8 @@ def main(argv: list[str]) -> int:
             status = 1
     if outages and all(outages):
         print(OUTAGE)
+    if runners and all(runners):
+        print(RUNNER)
     return status
 
 
