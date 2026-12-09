@@ -209,12 +209,19 @@ of such a log that is a whole summary to its end, at the first column or
 after a hand-off script's label such as `sqlite exit 0: ` (SUMMARY_LINE,
 read with pytest's colour codes taken out: ANSI), gives each count it
 gives, and its time if it gives one: `9 failed, 3 passed` is printed by
-`====== 9 failed, 3 passed, 2 warnings in 4.10s (0:00:04) ======`. A count
+`====== 9 failed, 3 passed, 2 warnings in 4.10s (0:00:04) ======`. A label
+that holds a sha puts its line at that commit in place of the log's, so
+#627's pair runner's base run, `old 1 exit 0 head S ... | 196 passed in
+22.75s` under a `head` header at the PR's head, vouches only at S. A count
 a line only echoes is not, as mutate.py's indented pytest output for a
-mutant, a refusal that quotes the body or a source line. Every line of the
-body is read, code too, but for a claims block (CLAIMS_BLOCK: a `<details>`
-whose `<summary>` ends in claims, to its `</details>`; one that never closes
-is read), whose rows quote a test's expected strings, and a line marked
+mutant, a refusal that quotes the body or a source line, and neither is a
+summary in parentheses, as a hand-off script's `[7] exit 0 : CMD (2334
+passed in 75.51s (0:01:15) )`: print each summary whole at the end of its
+line. Every line of the body is read, code too, but for a claims block
+(CLAIMS_BLOCK: a `<details>` whose `<summary>` ends in claims, or goes on
+from it only after a parenthesis or a colon, as `Docstring claims (D123):
+every claim of the file`, to its `</details>`; one that never closes is
+read), whose rows quote a test's expected strings, and a line marked
 `[before run]`, on the line, on its caption, or on the nearest header above
 it in its fence: a run kept at another head on purpose, such as a
 reproduction on the base, #556's ranking runs at the code commit or a race's
@@ -223,7 +230,8 @@ above it when that is not blank, so a mark does not cross a blank line, and
 no table row captions the line below it; a line in a fence takes its fence's
 caption, as a hand-off header does. A caption that holds a header or a
 result marks only itself, and so does a list item for the item after it, so
-a line that mixes results at the head and elsewhere is split. The limits
+a line that mixes results at the head and elsewhere is split; a paragraph or
+a heading above a list item is its caption. The limits
 left: a quote that leaves out a count passes (`3 passed` of `9 failed, 3
 passed`), a log's later headers are not read, so a log appended at two heads
 counts at its first, and a figure in other words, such as `Ran 137 tests`, a
@@ -443,16 +451,21 @@ TALLY = re.compile(rf"(?<![\w.,/-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
 # 18:09:32 exit 1 load 29.74 40.00 42.61: `, `pytest exit=0 `, `pg: `). A
 # mutant's pytest output that mutate.py indents, pytest's own `E ` lines, a
 # refusal that quotes a count and a source line holding one are no run's
-# result (#719).
-SUMMARY_LINE = re.compile(r"^(?:[^\s`'\"][^`'\"]*?(?:[:|]|\bexit[ =]\d+:?) )?(?:=+ )?"
+# result (#719). A summary in parentheses is none either, as a hand-off
+# script's `[7] exit 0 : CMD (2334 passed in 75.51s (0:01:15) )`.
+SUMMARY_LINE = re.compile(r"^(?P<label>[^\s`'\"][^`'\"]*?(?:[:|]|\bexit[ =]\d+:?) )?(?:=+ )?"
                           rf"(?:{RESULT.pattern}(?: \(\d+:\d\d:\d\d\))?|{TALLY.pattern})"
                           r"(?: =+)?\s*$")
 # A terminal colour code, as pytest writes them with --color=yes.
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-# A claims `<details>` block that closes, whose `<summary>` ends in "claims":
-# its rows quote a test's expected strings, not a run's results (#719).
-CLAIMS_BLOCK = re.compile(r"<details>\s*<summary>[^<]*\bclaims\s*</summary>.*?</details>",
-                          re.IGNORECASE | re.DOTALL)
+# A claims `<details>` block that closes, whose `<summary>` ends in "claims",
+# or goes on from it only after a parenthesis or a colon, as PR 683's
+# `Docstring claims (D123): every claim of the file, ...`: its rows quote a
+# test's expected strings, not a run's results (#719). A summary with
+# "claims" mid-sentence, such as `Probe results; the claims are below`, is
+# read.
+CLAIMS_BLOCK = re.compile(r"<details>\s*<summary>[^<]*\bclaims(?:\s*\([^)<]*\))?(?::[^<]*)?\s*"
+                          r"</summary>.*?</details>", re.IGNORECASE | re.DOTALL)
 # A Markdown table row, which captions no line below it (#719): GitHub draws
 # a line right under a row as one more row.
 TABLE_ROW = re.compile(r"^\s*\|")
@@ -845,7 +858,8 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
     blank and not a table row; in a fence it is the fence's
     (`caption_of`). A caption that holds a header or a result marks nothing,
     and neither does a list item for the item after it: PR 708's "Red first
-    `[before run]`" item would otherwise mark the next item's tally."""
+    `[before run]`" item would otherwise mark the next item's tally. A
+    paragraph or a heading above a list item does caption it."""
     lines = body.splitlines()
     openers = read_lines(body, strict=True)[1]
     headers = {h.number: h for h in handoff_headers(body)}
@@ -862,7 +876,8 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
             caption = lines[i - 2] if i > 1 else ""
             if TABLE_ROW.match(caption):
                 caption = ""
-        if HEADER.match(caption) or results(caption) or (i not in openers and LIST_ITEM.match(line)):
+        if HEADER.match(caption) or results(caption) or (
+                i not in openers and LIST_ITEM.match(line) and LIST_ITEM.match(caption)):
             caption = ""
         above = [h for n, h in headers.items()
                  if n < i and i in openers and openers.get(n) == openers[i]]
@@ -888,9 +903,18 @@ def log_head(log: str) -> str | None:
     return None
 
 
-def log_results(log: str) -> list[Result]:
-    """The results of `log`'s lines that are a whole summary (SUMMARY_LINE)."""
-    return [r for line in log.splitlines() if SUMMARY_LINE.match(line) for r in results(line)]
+def log_results(log: str) -> list[tuple[str | None, Result]]:
+    """The results of `log`'s lines that are a whole summary (SUMMARY_LINE),
+    each with the commit it is at: the first sha its label holds (SHA_TOKEN),
+    as a pair runner's `old 1 exit 0 head S ... | ` names the base run's
+    commit, else the log's (`log_head`)."""
+    head, found = log_head(log), []
+    for line in log.splitlines():
+        summary = SUMMARY_LINE.match(line)
+        if summary:
+            named = SHA_TOKEN.search(summary["label"] or "")
+            found += [(named[0] if named else head, r) for r in results(line)]
+    return found
 
 
 def read_logs(folder: str) -> list[str]:
@@ -903,30 +927,30 @@ def read_logs(folder: str) -> list[str]:
 def unlogged_results(body: str, logs: list[str], head: str | None,
                      chain=merge_chain) -> list[str]:
     """A line for each result `quoted_results` finds that no log of `logs`
-    at `head` printed (`printed`, on a line `log_results` reads), `line N:
+    printed at `head` (`printed`, on a line `log_results` reads), `line N:
     `<result>`: ` and why. A log is read with its colour codes (ANSI) taken
-    out. It is at `head` when `log_head` names it, or a commit before a merge
-    at it (`chain`), as a hand-off header is; with no head, each result is
-    refused."""
+    out. A result is at `head` when the commit `log_results` gives it is, or
+    is a commit before a merge at it (`chain`), as a hand-off header is; with
+    no head, each result is refused."""
     quoted = quoted_results(body)
     if not head:
         return [f"line {n}: `{r.text}`: no --head or --pr to check it at" for n, r in quoted]
     head, before = head.casefold(), None
-    seen = []
-    for log in logs:
-        log = ANSI.sub("", log)
-        sha = log_head(log)
-        if not sha:
-            continue
-        if not (head.startswith(sha) or sha.startswith(head)):
-            if before is None:
-                before = [c.casefold() for c in chain(head)]
-            if not any(c.startswith(sha) for c in before):
-                continue
-        seen += log_results(log)
+
+    def at_head(sha: str) -> bool:
+        nonlocal before
+        if head.startswith(sha) or sha.startswith(head):
+            return True
+        if before is None:
+            before = [c.casefold() for c in chain(head)]
+        return any(c.startswith(sha) for c in before)
+
+    seen = [r for log in logs for sha, r in log_results(ANSI.sub("", log)) if sha and at_head(sha)]
     return [f"line {n}: `{r.text}`: no log at the head {head[:8]} printed it; quote the count "
             "from a log at the head (start the log with the hand-off header, or run pytest "
-            f"without -q), or mark the line {BEFORE_RUN} if it is at another head on purpose"
+            "without -q; print each summary whole at the end of its line, after a label ending "
+            f"in `:` if any, never in parentheses), or mark the line {BEFORE_RUN} if it is at "
+            "another head on purpose"
             for n, r in quoted if not any(printed(r, p) for p in seen)]
 
 

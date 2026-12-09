@@ -1973,6 +1973,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertIn('a log at the head', found[0])
         self.assertIn('start the log with the hand-off header', found[0])
         self.assertIn('[before run]', found[0])
+        self.assertIn('never in parentheses', found[0])
         self.assertEqual(self.unlogged(body.replace('7 passed', '3 passed'), logs), [])
 
     def test_a_result_printed_only_at_an_earlier_head_is_refused(self):
@@ -2076,7 +2077,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                      '5 passed in 132.36s (0:02:12)', '5 passed  \r',
                      'sqlite exit 0: ===== 5 passed in 1.00s =====', 'pytest exit=0 5 passed',
                      'end a-webkit 18:09:32 exit 1 load 29.74 40.00 42.61: ===== 5 passed =====',
-                     'pg: 5 passed in 1.00s', 'new 1 exit 0 head 08af152c wall 29.5 | 5 passed',
+                     'pg: 5 passed in 1.00s', f'new 1 exit 0 head {CURRENT[:8]} wall 29.5 | 5 passed',
                      '5 passed, 1 deselected, 63 subtests passed in 29.42s'):
             with self.subTest(line=line):
                 self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)]), [])
@@ -2086,7 +2087,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                      "        log = log_at(CURRENT, '5 passed')", 'RESULT = "5 passed"',
                      "it = '5 passed'", 'E         ===== 5 passed in 1.00s =====',
                      'drive: ok, 5 passed', '5 passed (on master)',
-                     '========== 5 passed in 1.00s ========== x'):
+                     '========== 5 passed in 1.00s ========== x',
+                     '[7] exit 0 : tools/source-checks.sh (5 passed in 1.00s (0:00:01) )'):
             with self.subTest(line=line):
                 self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)])), 1)
         tally = '4 listed: 4 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR'
@@ -2096,6 +2098,28 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         for line in (f'  {tally}', f'mutate.py {tally}'):
             with self.subTest(line=line):
                 self.assertEqual(len(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, line)])), 1)
+
+    def test_a_label_that_holds_a_sha_puts_its_line_at_that_commit(self):
+        """A pair runner labels each run with its commit (the drafts folder's
+        pairs.log): its base run's summary, under a header at the head,
+        vouches only at the base. The label's first sha counts, so the
+        runner's container names after it do not; a label's sha before a
+        merge at the head counts, and so does a labelled line in a log with
+        no header."""
+        base = f'head {CURRENT}\nold 1 exit 0 head {OLDER} wall 32.3 | 196 passed in 22.75s\n'
+        self.assertEqual(len(self.unlogged('`196 passed in 22.75s`\n', [base])), 1)
+        self.assertEqual(self.unlogged('`196 passed in 22.75s`\n', [base], head=OLDER), [])
+        named = base.replace(f'old 1 exit 0 head {OLDER}', f'new 1 exit 0 head {CURRENT}')
+        self.assertEqual(self.unlogged('`196 passed in 22.75s`\n', [named]), [])
+        for line in (f'new 1 exit 0 head {CURRENT[:8]} others t1-dev-4047285 | 5 passed',
+                     f'new 1 exit 0 head {OLDER[:8]} | 5 passed'):
+            with self.subTest(line=line):
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(OLDER, line)],
+                                               chain=lambda head: [OLDER]), [])
+                self.assertEqual(self.unlogged('`5 passed`\n', [f'bringing up nodes...\n{line}\n'],
+                                               chain=lambda head: [OLDER]), [])
+        self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(
+            CURRENT, f'new 1 exit 0 head {OLDER[:8]} others t1-dev-{CURRENT[:7]} | 5 passed')])), 1)
 
     def test_a_logs_colour_codes_are_taken_out(self):
         """pytest's summary as `--color=yes` writes it."""
@@ -2146,6 +2170,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 '- Red first [before run]:\n  `3 failed, 5 passed`\n',
                 f'- Red first [before run]:\n\n  ```\n  HEAD {OLDER}\n  3 failed, 5 passed\n  ```\n',
                 'A diff [before run]:\n\n```diff\n- 3 failed, 5 passed\n```\n',
+                'Red first, on master [before run]:\n- `9 failed, 7 passed`\n',
+                '### Reproduction on the base [before run]\n- `3 failed, 5 passed`\n',
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.unlogged(body, logs), [])
@@ -2183,7 +2209,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
     def test_the_claims_block_is_not_read_and_other_details_are(self):
         """A claims row quotes a test's expected string (PR 701's "asserts `6
         listed: 6 KILLED`"), not a run's result. Only a block that closes,
-        whose summary ends in claims, is left out."""
+        whose summary ends in claims or goes on from it only after a
+        parenthesis or a colon, as PR 683's merged one does, is left out."""
         claims = ('<details><summary>Docstring claims</summary>\n\n'
                   '- `test_listed` asserts `6 listed: 6 KILLED`\n</details>\n')
         self.assertEqual(self.unlogged(claims + 'After.\n', []), [])
@@ -2195,9 +2222,15 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(len(self.unlogged(output, [])), 1)
         unclosed = '<details><summary>Docstring claims</summary>\n\n- `2 failed`\n\nAfter: `5 passed`.\n'
         self.assertEqual(len(self.unlogged(unclosed, [])), 2)
-        mentions = ('<details><summary>The claims each run makes</summary>\n\n```\n5 passed\n```\n'
-                    '</details>\n')
-        self.assertEqual(len(self.unlogged(mentions, [])), 1)
+        merged = ('<details><summary>Docstring claims (D123): every claim of the file, since the'
+                  ' fixture covers each test</summary>\n\n- `t` asserts `2 failed`\n</details>\n')
+        self.assertEqual(self.unlogged(merged, []), [])
+        self.assertEqual(self.unlogged(merged.replace(' (D123)', ''), []), [])
+        for summary in ('The claims each run makes', 'Probe results; the claims are below',
+                        "Claims in the changed tests' docstrings"):
+            with self.subTest(summary=summary):
+                block = f'<details><summary>{summary}</summary>\n\n```\n5 passed\n```\n</details>\n'
+                self.assertEqual(len(self.unlogged(block, [])), 1)
 
     def test_the_command_line_reads_the_logs_folder(self):
         """Each .log, .out, .txt and .err file under --logs, in subfolders
