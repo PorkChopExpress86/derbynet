@@ -1,47 +1,67 @@
-"""A probe for #702, which no suite collects: pytest takes this file only
-when it is named. A page with no app code opens WebKit's mock camera into
-a `<video>`, holds it REOPEN_MS and closes it, again and again for RUN_S.
-Each worker's cases take the arms in turn:
+"""Two probes for #702, which no suite collects: pytest takes this file
+only when it is named. Each runs a page in WebKit for RUN_S, its cases
+taking two arms in turn on every worker, and writes a line a case to
+PROBE_LOG (var/probe-702/NAME.log by default).
+
+`test_a_page_with_no_app_code` opens WebKit's mock camera into a `<video>`,
+holds it REOPEN_MS and closes it, again and again:
 
   detach-first  `srcObject = null`, then the tracks stop, as replay.js's
                 close_camera() did before #702
   stop-first    the tracks stop, then `srcObject = null`, in one task
 
-A case hangs when the page's 100 ms beat stops for STALL_S, or when the
-test's own loop stops for WATCHDOG_S, where a thread kills the worker's
-renderers so that no Playwright call waits on a hung page for good. Each
-case writes a line to PROBE_LOG (var/probe-702/detach.log by default).
+It hangs when the page's 100 ms beat stops for STALL_S, or when the test's
+own loop stops for WATCHDOG_S, where a thread kills the worker's renderers
+so that no Playwright call waits on a hung page for good.
 
-The hang needs mixed load. Run it from server/ under 16 busy loops, with
+`test_the_replay_page` changes the replay page's camera size CHANGE_MS
+after each camera opens, by the replay.js the page is served:
+
+  base  replay.js at BASE, origin/master before #702's change to
+        close_camera()
+  head  the worktree's
+
+It hangs when the page's 250 ms beat stops for STALL_S, or when the
+harness's renderer guard kills its renderer (`Page crashed`).
+
+The hang needs mixed load. Run each from server/ under 16 busy loops, with
 the source checks looping in a second container under another prefix:
 
     while :; do tools/dev.sh tools/source-checks.sh; done
     tools/dev.sh --lock tools/pytest-under-load.sh --loops 16 --browser webkit \\
         -m browser -n 8 --count 480 -p no:cacheprovider \\
-        ui/tests/browser/probe_webkit_detach.py
+        ui/tests/browser/probe_webkit_hang.py::test_a_page_with_no_app_code
+    tools/dev.sh --lock tools/pytest-under-load.sh --loops 16 --browser webkit \\
+        -m browser -n 8 --count 200 -p no:cacheprovider \\
+        ui/tests/browser/probe_webkit_hang.py::test_the_replay_page
 
-and count its log, or probe_replay_close.py's, by arm and by worker, with
-Fisher's exact test on the two arms, one-sided for the first by name:
+and count a log by arm and by worker, with Fisher's exact test on the two
+arms, one-sided for the first by name:
 
-    tools/dev.sh uv run python ui/tests/browser/probe_webkit_detach.py LOG
+    tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py LOG
 """
 
 import http.server
 import math
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 RUN_S = int(os.environ.get("PROBE_RUN_S", "90"))
 STALL_S = int(os.environ.get("PROBE_STALL_S", "10"))
 WATCHDOG_S = int(os.environ.get("PROBE_WATCHDOG_S", "30"))
 REOPEN_MS = int(os.environ.get("PROBE_REOPEN_MS", "200"))
-ARMS = os.environ.get("PROBE_ARMS", "detach-first,stop-first").split(",")
-LOG = Path(os.environ.get("PROBE_LOG", "var/probe-702/detach.log"))
+CHANGE_MS = int(os.environ.get("PROBE_CHANGE_MS", "200"))
+BASE = os.environ.get("PROBE_BASE", "a9290876ad2b")
+REPLAY_JS = "ui/static/ui/replay.js"
+SERVER = Path(__file__).resolve().parents[3]
 
 PAGE = """<!doctype html><html><body>
 <video id=preview muted playsinline autoplay></video><script>
@@ -82,7 +102,8 @@ async function cycle() {
 })();
 </script></body></html>"""
 
-STATE = {"browser": None, "cases": 0, "tick": 0.0, "armed": False, "fired": []}
+STATE = {"browser": None, "tick": 0.0, "armed": False, "fired": []}
+CASES = {}
 
 
 def my_renderers():
@@ -128,7 +149,8 @@ def watchdog():
             STATE["tick"] = time.monotonic()
 
 
-def write(log, arm, line):
+def write(name, arm, line):
+    log = Path(os.environ.get("PROBE_LOG", f"var/probe-702/{name}.log"))
     log.parent.mkdir(parents=True, exist_ok=True)
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     with log.open("a") as f:
@@ -139,18 +161,20 @@ def tick():
     STATE["tick"] = time.monotonic()
 
 
-def next_arm(arms, state):
-    """This worker's next arm: its cases take them in turn, and workers
-    start on different ones, so every arm runs beside the others."""
+def next_arm(name, default):
+    """This worker's next arm of the probe `name`, from PROBE_ARMS or
+    `default`: its cases take them in turn, and workers start on different
+    ones, so every arm runs beside the others."""
+    arms = os.environ.get("PROBE_ARMS", default).split(",")
     worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:])
-    state["cases"] += 1
-    return arms[(worker + state["cases"] - 1) % len(arms)]
+    CASES[name] = CASES.get(name, 0) + 1
+    return arms[(worker + CASES[name] - 1) % len(arms)]
 
 
-def test_probe(browser_type, browser_type_launch_args):
+def test_a_page_with_no_app_code(browser_type, browser_type_launch_args):
     if not any(t.name == "probe-watchdog" for t in threading.enumerate()):
         threading.Thread(target=watchdog, daemon=True, name="probe-watchdog").start()
-    arm = next_arm(ARMS, STATE)
+    arm = next_arm("detach", "detach-first,stop-first")
     body = (PAGE % {"arm": arm, "reopen": REOPEN_MS}).encode()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -175,7 +199,7 @@ def test_probe(browser_type, browser_type_launch_args):
     try:
         if STATE["browser"] is None or not STATE["browser"].is_connected():
             STATE["browser"] = browser_type.launch(**browser_type_launch_args)
-            write(LOG, arm, "LAUNCH")
+            write("detach", arm, "LAUNCH")
         context = STATE["browser"].new_context(permissions=["camera", "microphone"])
         tick()
         page = context.new_page()
@@ -222,12 +246,90 @@ def test_probe(browser_type, browser_type_launch_args):
         if context is not None:
             context.close()
     except Exception as e:  # noqa: BLE001
-        write(LOG, arm, f"CLOSE-ERR {type(e).__name__}")
+        write("detach", arm, f"CLOSE-ERR {type(e).__name__}")
     if len(STATE["fired"]) > fired and not result.startswith("HANG"):
         result = f"HANG watchdog in close at {seen[-2:]}; then {result}"
     STATE["armed"] = False
     server.shutdown()
-    write(LOG, arm, result)
+    write("detach", arm, result)
+    assert result.startswith("OK"), result
+
+
+DRIVE = """(() => {
+  if (location.pathname != '/replay/') return;
+  let n = 0, opened_at = 0, i = 0;
+  const sizes = ['1280x720', '640x480'];
+  setInterval(() => console.log('[beat] ' + n), 250);
+  setInterval(() => {
+    const info = document.getElementById('recording-stream-size');
+    const picker = document.getElementById('resolution-picker');
+    if (!info || !picker || !info.textContent) { opened_at = 0; return; }
+    if (!opened_at) { opened_at = performance.now(); return; }
+    if (performance.now() - opened_at < CHANGE_MS) return;
+    picker.value = sizes[i++ % 2];
+    picker.dispatchEvent(new Event('change', {bubbles: true}));
+    opened_at = 0;
+    n++;
+  }, 50);
+})()""".replace("CHANGE_MS", str(CHANGE_MS))
+
+
+def replay_js(arm):
+    if arm == "head":
+        return (SERVER / REPLAY_JS).read_text()
+    assert arm == "base", arm
+    return subprocess.run(
+        ["git", "show", f"{BASE}:server/{REPLAY_JS}"],
+        cwd=SERVER,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_replay_page(login, event):
+    arm = next_arm("replay", "base,head")
+    result = "ERR no result"
+    try:
+        source = replay_js(arm)
+        page = login("RaceCoordinator")
+        page.route(
+            "**/static/ui/replay.js*",
+            lambda route: route.fulfill(body=source, content_type="text/javascript"),
+        )
+        beats = []
+        page.on(
+            "console",
+            lambda m: (
+                beats.append((time.monotonic(), m.text))
+                if m.text.startswith("[beat]")
+                else None
+            ),
+        )
+        page.add_init_script(DRIVE)
+        page.goto("/replay/")
+        start = time.monotonic()
+        beats.append((start, "[beat] 0"))
+        while time.monotonic() - start < RUN_S:
+            page.wait_for_timeout(250)
+            at, last = beats[-1]
+            if time.monotonic() - at > STALL_S:
+                killed = [pid for _, pid in my_renderers()]
+                for pid in killed:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                result = f"HANG at {last!r} {at - start:.1f} s; killed {killed}"
+                break
+        else:
+            changes = beats[-1][1].split()[1]
+            result = f"OK {changes} changes in {time.monotonic() - start:.1f} s"
+    except Exception as e:  # noqa: BLE001
+        result = f"ERR {type(e).__name__}: {str(e).splitlines()[0][:150]}"
+    finally:
+        write("replay", arm, result)
     assert result.startswith("OK"), result
 
 
