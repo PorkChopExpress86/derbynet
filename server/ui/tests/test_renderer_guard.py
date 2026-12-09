@@ -139,12 +139,12 @@ def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
 def test_the_cap_kills_a_hung_renderer_before_1_gb():
     """A renderer growing as fast as #702's did, GROWTH_KB_S, is killed
     within a poll of passing CAP_KB, so before 1 GB, and a healthy one, the
-    largest seen at 641 MB (test_docs.py), is never."""
+    largest seen at 808 MB (test_replay.py), is never."""
     reached_kb = (
         renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * renderer_guard.POLL_S
     )
     assert reached_kb < 1_000_000
-    assert renderer_guard.CAP_KB > 641_000
+    assert renderer_guard.CAP_KB > 808_000
 
 
 def test_a_renderer_under_the_cap_is_left_alone(guard, stand_in):

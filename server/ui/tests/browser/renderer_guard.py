@@ -24,9 +24,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 RENDERER = "WPEWebProcess"
-# A healthy renderer stays well under this: the largest seen were 641 MB
-# (test_docs.py) and 609 MB (test_replay.py's whole-file run under load).
-# A hung one, growing 95 MB a second, is killed within POLL_S of passing
+# The largest healthy renderer seen was 808 MB, 92 MB under this, in
+# test_replay.py's whole-file run under load at 5dec6b9a (#702's host RSS
+# log). A hung one, growing 95 MB a second, is killed within POLL_S of passing
 # it, by 900 + 95 x 0.5, about 950 MB, under 1 GB.
 CAP_KB = 900_000
 POLL_S = 0.5
