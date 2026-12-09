@@ -494,6 +494,43 @@ def test_a_camera_with_slow_frames_closes_with_no_read_waiting(login, event):
     assert counts[0] >= 4 and counts[1] == 0, counts
 
 
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_slow_camera_changed_twice_in_one_task_stops_once_with_no_read_waiting(
+    login, event
+):
+    """An operator who picks a size and then another before the page has
+    run closes the camera twice while its ring's read waits for a frame.
+    The camera's track stops once, after that read has had its frame: a
+    close stops no track that another close is still ending (#664, #702)."""
+    page = login("RaceCoordinator")
+    page.add_init_script(SLOW_FRAMES_CAMERA)
+    open_replay(page)
+    cameras = 3
+    for _ in range(cameras):
+        page.wait_for_function(
+            """() => {
+              if (!window.g_recorder || g_recorder === window.ring_seen ||
+                  g_recorder.frames_captured() < 3) {
+                return false;
+              }
+              window.ring_seen = g_recorder;
+              const picker = document.getElementById('resolution-picker');
+              for (const size of ['1280x720', '640x480']) {
+                picker.value = size;
+                picker.dispatchEvent(new Event('change'));
+              }
+              return true;
+            }""",
+            polling="raf",
+        )
+    page.wait_for_function("g_recorder && g_recorder !== window.ring_seen")
+    # one read: a camera opens once the one before it has stopped, so the
+    # counts of the cameras closed above are fixed
+    stopped, under_a_read = page.evaluate("[tracks_stopped, stopped_under_a_read]")
+    assert under_a_read == 0
+    assert stopped == cameras
+
+
 MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
   const canvas = document.createElement('canvas');
   canvas.width = 320;
@@ -640,6 +677,41 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
         "height": height,
         "frameRate": 30,
     }
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_find_the_best_setting_as_the_camera_changes_tries_the_new_camera(login, event):
+    """An operator who picks another camera and clicks Find the best
+    setting before the page has run starts the test while the camera
+    before it is still closing. The test skips no setting by that camera's
+    limits: its first setting is tried on the camera just picked (#702)."""
+    page = login("RaceCoordinator")
+    # The first camera whose capabilities the page reads says it gives no
+    # size of the ladder; every other camera answers for itself.
+    page.add_init_script(
+        """(() => {
+          let first = null;
+          const capabilities = MediaStreamTrack.prototype.getCapabilities;
+          MediaStreamTrack.prototype.getCapabilities = function () {
+            const found = capabilities.call(this);
+            if (first === null) first = this.label;
+            if (this.label !== first) return found;
+            return {...found, width: {min: 1, max: 320}, height: {min: 1, max: 240}};
+          };
+        })();"""
+    )
+    open_replay(page)
+    page.evaluate(
+        """() => {
+          const picker = document.getElementById('device-picker');
+          picker.selectedIndex = picker.selectedIndex == 0 ? 1 : 0;
+          picker.dispatchEvent(new Event('change'));
+          document.getElementById('camera-test-ladder').click();
+        }"""
+    )
+    expect(row(page, "1920x1080@60")).to_have_attribute(
+        "data-result", re.compile(r"^(pass|fail)$"), timeout=30000
+    )
 
 
 def finished_one(page):

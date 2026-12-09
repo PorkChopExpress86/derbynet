@@ -182,6 +182,81 @@ def test_a_quick_change_of_camera_and_size_opens_the_last_choice(login, event):
     assert track_settings(page)["label"] == second
 
 
+def test_a_camera_stops_while_its_videos_still_hold_it(login, event):
+    """A camera the operator changes, by its size and then by its device,
+    stops its track while the preview and the ring's video each still hold
+    a stream, so neither gave up a stream whose track was live: Playwright's
+    WebKit hung for good, now and then under load, when a video did
+    (#702)."""
+    page = login("RaceCoordinator")
+    first, second = cameras(page)
+    # Keeps, at each stop of a track, whether each video in the page holds
+    # a stream: the preview, then the ring's video.
+    page.add_init_script("""(() => {
+      const stop = MediaStreamTrack.prototype.stop;
+      window.__holding_at_stop = [];
+      MediaStreamTrack.prototype.stop = function () {
+        window.__holding_at_stop.push(
+          Array.from(document.querySelectorAll('video'), (v) => v.srcObject !== null));
+        return stop.call(this);
+      };
+    })()""")
+    open_replay(page)
+
+    page.get_by_label("Resolution").select_option("1280x720")
+    expect(stream_info(page)).to_have_text(re.compile(r"^1280x720, "))
+    page.get_by_label("Camera", exact=True).select_option(label=second)
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
+    expect(page.locator("#device-picker option:checked")).to_have_text(second)
+
+    # one read: a camera opens once the one before it has stopped, and each
+    # change above has opened its camera.
+    stops = page.evaluate("window.__holding_at_stop")
+    assert stops[-2:] == [[True, True], [True, True]]
+
+
+def test_a_closed_camera_leaves_the_preview_with_no_stream(login, event):
+    page = login("RaceCoordinator")
+    open_replay(page)
+
+    page.evaluate(
+        "() => { window.__old = document.getElementById('preview').srcObject;"
+        " close_camera(); }"
+    )
+
+    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
+    # one read: the preview gives the stream up in the task that stops its
+    # tracks, which the wait above came after.
+    assert page.evaluate("document.getElementById('preview').srcObject === null")
+
+
+def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
+    login, event
+):
+    """A stream the preview takes while the camera before it is still
+    closing, as a Remote Camera's can, stays in the preview once that
+    camera has closed, and through the 60 s of the page's clock after it,
+    where a clear put off on a timer would come. The test stops the
+    camera's track itself first, so the preview gives up no stream whose
+    track is live (#702)."""
+    page = login("RaceCoordinator")
+    page.clock.install()
+    open_replay(page)
+
+    page.evaluate(
+        "() => { const preview = document.getElementById('preview');"
+        " window.__old = preview.srcObject; window.__next = __old.clone();"
+        " __old.getTracks().forEach((track) => track.stop());"
+        " close_camera(); preview.srcObject = __next; }"
+    )
+
+    # The closed camera's ring takes its video out of the page.
+    expect(page.locator("video")).to_have_count(1)
+    page.clock.fast_forward(60_000)
+    # one read: the clock has run each timer due in those 60 s.
+    assert page.evaluate("document.getElementById('preview').srcObject === __next")
+
+
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     page = login("RaceCoordinator")
     first, second = cameras(page)

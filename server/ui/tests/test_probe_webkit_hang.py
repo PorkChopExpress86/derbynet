@@ -1,0 +1,105 @@
+"""#702's probes (ui/tests/browser/probe_webkit_hang.py) take their arms in
+turn on every worker, and count a log as their command prints it."""
+
+import math
+
+import pytest
+
+from ui.tests.browser import probe_webkit_hang as probe
+
+LOG = """\
+10:00:00 gw0 base LAUNCH
+10:00:01 gw0 base HANG at '[beat] 3' 4.0 s; killed [12]
+10:00:02 gw1 head OK 60 changes in 90.0 s
+10:00:03 gw0 head OK 58 changes in 90.1 s
+10:00:04 gw1 base ERR TargetClosedError: Page.wait_for_timeout: Page crashed
+10:00:05 gw1 head CLOSE-ERR TimeoutError
+10:00:06 gw10 base OK 61 changes in 90.0 s
+10:00:07 gw10 head OK 57 changes in 90.2 s
+10:00:08 gw0 base OK 63 changes in 90.0 s
+"""
+
+
+def test_a_workers_cases_take_the_arms_in_turn_and_workers_start_apart(monkeypatch):
+    monkeypatch.delenv("PROBE_ARMS", raising=False)
+    monkeypatch.setattr(probe, "CASES", {})
+    taken = {}
+    for worker in ["gw0", "gw1"]:
+        monkeypatch.setenv("PYTEST_XDIST_WORKER", worker)
+        taken[worker] = [probe.next_arm(worker, "base,head") for _ in range(3)]
+
+    assert taken["gw0"] == ["base", "head", "base"]
+    assert taken["gw1"] == ["head", "base", "head"]
+
+
+def test_probe_arms_names_the_arms(monkeypatch):
+    monkeypatch.setenv("PROBE_ARMS", "head")
+    monkeypatch.setattr(probe, "CASES", {})
+
+    assert probe.next_arm("replay", "base,head") == "head"
+
+
+def test_each_probe_counts_its_own_cases(monkeypatch):
+    monkeypatch.delenv("PROBE_ARMS", raising=False)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    monkeypatch.setattr(probe, "CASES", {})
+    probe.next_arm("detach", "detach-first,stop-first")
+
+    assert probe.next_arm("replay", "base,head") == "base"
+
+
+def test_fishers_p_for_the_lady_tasting_tea():
+    """Fisher's own table, 3 of 4 cups right: 34 of the 70 tables are as
+    likely or less so, and 17 have as many right or more."""
+    two, one = probe.fisher(3, 4, 1, 4)
+
+    assert two == pytest.approx(34 / 70)
+    assert one == pytest.approx(17 / 70)
+
+
+def test_fishers_p_with_every_bad_case_in_one_arm():
+    """With all 8 bad cases in the first arm, of 240 each, the chance is
+    C(240, 8) / C(480, 8), and that again for the other side."""
+    one_arm = math.comb(240, 8) / math.comb(480, 8)
+
+    assert probe.fisher(8, 240, 0, 240) == pytest.approx((2 * one_arm, one_arm))
+    assert probe.fisher(0, 240, 8, 240) == pytest.approx((2 * one_arm, 1))
+
+
+def test_a_log_is_counted_by_arm_and_by_worker():
+    assert probe.summarize(LOG).splitlines() == [
+        "base: 4 cases, {'ERR': 1, 'HANG': 1, 'OK': 2}",
+        "  not OK by worker: gw0 1/2, gw1 1/1, gw10 0/1",
+        "head: 3 cases, {'OK': 3}",
+        "  not OK by worker: gw0 0/1, gw1 0/1, gw10 0/1",
+        "Fisher's exact test, base 2/4 against head 0/3 not OK: "
+        "p = 0.4286 two-sided, 0.2857 one-sided (base more)",
+    ]
+
+
+def test_a_log_of_one_arm_gets_no_test():
+    one_arm = "".join(line + "\n" for line in LOG.splitlines() if " head " in line)
+
+    assert probe.summarize(one_arm).splitlines() == [
+        "head: 3 cases, {'OK': 3}",
+        "  not OK by worker: gw0 0/1, gw1 0/1, gw10 0/1",
+    ]
+
+
+def test_a_log_reads_the_same_whichever_arm_ran_first():
+    lines = LOG.splitlines()
+    head_first = [line for line in lines if " head " in line]
+    head_first += [line for line in lines if " base " in line]
+
+    assert probe.summarize("\n".join(head_first)) == probe.summarize(LOG)
+
+
+def test_workers_are_listed_by_number():
+    log = "".join(
+        f"10:00:00 {worker} head OK 60 changes in 90.0 s\n"
+        for worker in ["gw10", "gw2", "gw0"]
+    )
+
+    assert probe.summarize(log).splitlines()[1] == (
+        "  not OK by worker: gw0 0/1, gw2 0/1, gw10 0/1"
+    )
