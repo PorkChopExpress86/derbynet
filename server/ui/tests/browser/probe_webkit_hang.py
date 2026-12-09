@@ -32,7 +32,7 @@ the source checks looping in a second container under another prefix:
         -m browser -n 8 --count 480 -p no:cacheprovider \\
         ui/tests/browser/probe_webkit_hang.py::test_a_page_with_no_app_code
     tools/dev.sh --lock tools/pytest-under-load.sh --loops 16 --browser webkit \\
-        -m browser -n 8 --count 200 -p no:cacheprovider \\
+        -m browser -n 8 --count 600 -p no:cacheprovider \\
         ui/tests/browser/probe_webkit_hang.py::test_the_replay_page
 
 and count a log by arm and by worker, with Fisher's exact test on its
