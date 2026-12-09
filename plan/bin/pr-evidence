@@ -121,7 +121,11 @@ blockquote's and an HTML comment are not read, since pasted output names its
 own log, and nor is a path with a glob (`*`, `?`) or a placeholder segment
 (`N`, `...`, `<N>`), which rule text writes. The limits left: a folder (a path
 with no extension, such as `~/.cache/derbynet-drafts/N/`) passes, as rule
-text names one, and so does a local file anywhere else.
+text names one, and so does a local file anywhere else. A line that puts
+evidence "on the owner's machine" is refused as well: PR 706's body kept its
+probes there, and PR 722's first body followed it, quoting counts from
+probes no commit held (#702 retro); commit the probe, as PR 722's
+`probe_webkit_hang.py` came to be, or paste what the body needs.
 
 `--check` also refuses a line of prose that gives a run not ended as its
 result: a label of up to 80 characters, a colon, then "still running",
@@ -288,7 +292,10 @@ first body ran to 42, and #556 module 10's draft to 42 after its own
 `--check` passed (#556 module 10 retro). The attribution line and the
 blank lines above it are not counted: the lead adds that footer after the
 implementer's check, and #670's body passed at 40 and was refused at 42
-(#670 retro). A retro's body, checked with no issue, has no limit.
+(#670 retro). A retro's body, checked with no issue, has no limit. The
+limit is printed with the keys, and the count on `--check`'s summary line
+whether or not it passes: #702's drafts found the limit by trial, one at 52
+lines (#702 retro).
 
 Given #556 (RANKING_ISSUE), `--check` also refuses a body that leaves out a
 module whose rank in plan/notes/deslop.md's top table, or whose row of
@@ -305,7 +312,7 @@ A body the tool cannot open is refused with the folders dev.sh mounts:
 
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a line whose result is a run not ended, on a local file the
-prose cites, on a body that names only commits of PR N older than its last
+prose cites or evidence kept on the owner's machine, on a body that names only commits of PR N older than its last
 that is no merge, on a ranking row of #556 it does not name, on a CI load
 item not
 accepted or given with no head, on a hand-off header that is not at the PR's
@@ -491,6 +498,9 @@ LOCAL_PATH = re.compile(
     r"[^\s`'\"()<>\[\]{},;]*(?:derbynet-drafts/|var/load-runs/|/tmp/claude-[0-9]+/)"
     r"[^\s`'\"()<>\[\]{},;]*?\.[A-Za-z0-9]{1,8}(?![\w/-]|\.\w)"
 )
+# Evidence kept where no reviewer can reach it (#702 retro).
+OWNER_MACHINE = re.compile(r"\bon the owner['\u2019]s (?:machine|computer|host|disk)\b",
+                           re.IGNORECASE)
 # A path that rule text writes, not a file: a glob, or a placeholder segment.
 PATH_PATTERN = re.compile(r"[*?]|(?:^|/)(?:N|\.\.\.|…)(?:/|$)")
 COMMENT = re.compile(r"<!--.*?(?:-->|$)")
@@ -1074,6 +1084,15 @@ def local_paths(body: str) -> list[str]:
             if not PATH_PATTERN.search(m[0])]
 
 
+def owner_machine(body: str) -> list[str]:
+    """Each line of prose that keeps evidence on the owner's machine, as
+    `line N: <the line>`: not in a blockquote, nor in an HTML comment."""
+    lines = body.splitlines()
+    return [f"line {n}: {lines[n - 1].strip()}" for n, _text in unquoted_lines(body, strict=True)
+            if not QUOTE.match(lines[n - 1])
+            and OWNER_MACHINE.search(COMMENT.sub("", lines[n - 1]))]
+
+
 def since_last_code(commits: list[dict]) -> list[str]:
     """The SHAs of `commits` (the PR's, oldest first, as GitHub's pulls API
     lists them) from the last that is no merge on: that commit and the merges
@@ -1305,7 +1324,8 @@ def main(argv: list[str]) -> int:
     if not args.check:
         for key in asked:
             print(f"- {key.rstrip('.!?')}: ")
-        print(f"{len(asked)} open lines of #{args.issue} ask for evidence in the PR")
+        print(f"{len(asked)} open lines of #{args.issue} ask for evidence in the PR, "
+              f"in a body of at most {MAX_LINES} lines")
         return 0
     if not os.path.isfile(args.check):
         sys.exit(f"pr-evidence: no body at {args.check}: the tool runs in server/tools/dev.sh,"
@@ -1321,15 +1341,15 @@ def main(argv: list[str]) -> int:
     missing = [key for key in asked if not has_evidence(key, outside, still_open)]
     for key in missing:
         print(f"no evidence in the body: {key}")
+    counted = len("\n".join(line for line in body.splitlines()
+                             if "Generated with [Claude Code]" not in line).rstrip().splitlines())
     if args.issue:
         print(
             f"{len(asked) - len(missing)} of {len(asked)} open lines of #{args.issue} that ask "
-            "for evidence in the PR have it in the body"
+            f"for evidence in the PR have it in the body, of {counted} lines of {MAX_LINES}"
         )
     else:
         print("no issue given: no ticket's evidence lines were checked")
-    counted = len("\n".join(line for line in body.splitlines()
-                             if "Generated with [Claude Code]" not in line).rstrip().splitlines())
     too_long = bool(args.issue) and counted > MAX_LINES
     if too_long:
         print(f"the body runs {counted} lines, over the {MAX_LINES} a ticket "
@@ -1371,6 +1391,11 @@ def main(argv: list[str]) -> int:
     for found in local:
         print(f"a local file no reviewer can open, {found}: paste what it holds in a fence "
               "(a <details> block for long output), or link the PR comment that holds it")
+    kept = owner_machine(body)
+    for found in kept:
+        print(f"evidence on the owner's machine, which no reviewer can open, {found}: commit "
+              "the probe or script that gives each number (plan/AGENT-BRIEF.md, Evidence), "
+              "or paste its output in a <details> block")
     stale = stale_commits(body, commits)
     if stale:
         print(f"names commits of PR #{args.pr} only before its last that is no merge, "
@@ -1395,8 +1420,8 @@ def main(argv: list[str]) -> int:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or credited or local or stale or stale_heads or unlogged or refused
-                 or claims_failed or ranking_failed) else 0
+                 or running or credited or local or kept or stale or stale_heads or unlogged
+                 or refused or claims_failed or ranking_failed) else 0
 
 
 if __name__ == "__main__":
