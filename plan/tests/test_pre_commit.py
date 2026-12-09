@@ -27,6 +27,13 @@ STAND_IN = '#! /bin/bash\nprintf "%s\\n" "$@" > "$ARGS"\nexit "${EXIT:-0}"\n'
 LINE_400 = ('(kiosk-dashboard.js:261-263), and the repeats land on the page\'s body. '
             'After a save PHP gives')
 
+# What the hook prints when tools/dev.sh exits 2, as it does when it cannot
+# start its command.
+STUCK = ('pre-commit: dev.sh could not start ruff (no DERBYNET_TEST_PREFIX in a linked '
+         'worktree, or Docker down, as its message says): export DERBYNET_TEST_PREFIX=<a '
+         "name of this worktree's own>, or commit with `git commit --no-verify`, which "
+         'leaves ruff to the pre-push hook')
+
 
 class PreCommit(unittest.TestCase):
     def setUp(self):
@@ -96,13 +103,39 @@ class PreCommit(unittest.TestCase):
         self.stand_in(self.root / 'server' / 'tools' / 'dev.sh', 1)
         done = self.commit('server/views.py', f'"""{LINE_400}"""\n')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        args = (self.root / 'args').read_text().splitlines()
-        self.assertEqual(args[:3], ['bash', '-e', '-c'], args)
-        self.assertIn('uv run --locked ruff check', args[3])
-        self.assertIn('uv run --locked ruff format --check', args[4])
-        self.assertEqual(args[-1], 'views.py', args)
+        self.assertIn('pre-commit: ruff on 1 staged file(s), in the dev image\n', done.stderr)
+        self.assertNotIn(STUCK, done.stderr)
+        # The script's two lines, each printed as a line of its own.
+        self.assertEqual((self.root / 'args').read_text().splitlines(),
+                         ['bash', '-e', '-c',
+                          'uv run --locked ruff check --quiet --force-exclude -- "$@"',
+                          'uv run --locked ruff format --check --quiet --force-exclude -- "$@"',
+                          'ruff', 'views.py'])
         self.env['EXIT'] = '0'
         done = self.git('commit', '-q', '-m', 'x')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_when_dev_sh_cannot_start_the_hook_names_the_ways_past_it(self):
+        """A linked worktree with no DERBYNET_TEST_PREFIX: dev.sh refuses it
+        and exits 2, and the commit failed on dev.sh's message alone (PR 725's
+        review). Git ends a commit its hook refuses with 1."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.env.pop('DERBYNET_TEST_PREFIX', None)
+        dev_sh = self.root / 'server' / 'tools' / 'dev.sh'
+        dev_sh.parent.mkdir(parents=True)
+        shutil.copy(REPO / 'server' / 'tools' / 'dev.sh', dev_sh)
+        self.commit('notes.md', 'x\n')
+        tree = self.root / 'wt'
+        self.git('worktree', 'add', '-q', '-b', 'side', str(tree))
+        (tree / 'server' / 'views.py').write_text('"""Docs."""\n')
+        subprocess.run(['git', 'add', '.'], cwd=tree, env=self.env, check=True)
+        done = subprocess.run(['git', 'commit', '-q', '-m', 'x'], cwd=tree, env=self.env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('is a linked worktree and DERBYNET_TEST_PREFIX is unset', done.stderr)
+        self.assertTrue(done.stderr.endswith(STUCK + '\n'), done.stderr)
+        done = subprocess.run(['git', 'commit', '-q', '--no-verify', '-m', 'x'], cwd=tree,
+                              env=self.env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_in_the_dev_image_ruff_runs_through_uv(self):

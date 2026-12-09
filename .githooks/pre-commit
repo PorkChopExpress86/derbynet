@@ -19,7 +19,10 @@
 # DERBYNET_TEST_PREFIX: the hook skipped ruff there until the #702 retro,
 # and #702's probe failed ruff 11 times over three edit rounds and its tuple
 # assert was committed unread. Only a tree with no tools/dev.sh skips it, and
-# says so. `git commit --no-verify` skips it.
+# says so. `git commit --no-verify` skips it. dev.sh exits 2 when it cannot
+# start its command, as in a linked worktree with no prefix or with Docker
+# down, and the hook then names the two ways past it (PR 725's review); a
+# ruff exit of 2, a config error, gets the same line.
 
 set -e -o pipefail
 
@@ -83,4 +86,12 @@ if [ ! -f tools/dev.sh ]; then
   exit 0
 fi
 echo "pre-commit: ruff on ${#staged[@]} staged file(s), in the dev image" >&2
-exec tools/dev.sh bash -e -c "$ruff_both" ruff "${staged[@]}"
+status=0
+tools/dev.sh bash -e -c "$ruff_both" ruff "${staged[@]}" || status=$?
+if [ "$status" -eq 2 ]; then
+  echo "pre-commit: dev.sh could not start ruff (no DERBYNET_TEST_PREFIX in a" \
+       "linked worktree, or Docker down, as its message says): export" \
+       "DERBYNET_TEST_PREFIX=<a name of this worktree's own>, or commit with" \
+       '`git commit --no-verify`, which leaves ruff to the pre-push hook' >&2
+fi
+exit "$status"
