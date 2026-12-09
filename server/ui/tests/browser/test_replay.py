@@ -219,9 +219,15 @@ def test_a_closed_camera_leaves_the_preview_with_no_stream(login, event):
     page = login("RaceCoordinator")
     open_replay(page)
 
-    page.evaluate("close_camera()")
+    page.evaluate(
+        "() => { window.__old = document.getElementById('preview').srcObject;"
+        " close_camera(); }"
+    )
 
-    page.wait_for_function("document.getElementById('preview').srcObject === null")
+    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
+    # one read: the preview gives the stream up in the task that stops its
+    # tracks, which the wait above came after.
+    assert page.evaluate("document.getElementById('preview').srcObject === null")
 
 
 def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
