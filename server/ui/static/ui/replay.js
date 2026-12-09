@@ -263,6 +263,7 @@ function on_stream_ready(stream, fps) {
   g_recorder = new CircularFrameBuffer(stream, g_replay_config.max_clip_ms, fps);
   g_recorder.on_error(camera_error);
   g_recorder.start_recording();
+  g_stream = stream;
   replay_el('preview').srcObject = stream;
   if (g_camera_test.on_stream) g_camera_test.on_stream(stream);
 }
@@ -302,12 +303,18 @@ function fill_constraint_pickers(capabilities, settings) {
 // has already chosen another is closed again, not shown.
 var g_open_count = 0;
 var g_camera_request = Promise.resolve();
+// The open camera's stream, which the close that ends it takes: a second
+// close in the wait below found the stream still in the preview and
+// stopped its tracks under the ring's read
+// (test_replay_camera_test.py::test_a_slow_camera_changed_twice_in_one_task_stops_once_with_no_read_waiting).
+var g_stream = null;
 
 function close_camera(keep_ring) {
   ++g_open_count;
   show_stream_info('');
   var preview = replay_el('preview');
-  var stream = preview.srcObject;
+  var stream = g_stream;
+  g_stream = null;
   // The tracks stop once the ring's reader has ended (CircularFrameBuffer),
   // and the next camera opens after that. The preview and the ring's video
   // give the stream up only once its tracks have stopped: a video that
