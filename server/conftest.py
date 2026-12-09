@@ -16,7 +16,10 @@ BROWSER_TIMEOUT = 300
 def pytest_report_header(config):
     """The folder and the commit atop every log: #324's hand-off logs named
     neither, and the set ran again (tests/test_report_header.py). The
-    commit is the rootdir's, wherever pytest started (#340 review)."""
+    commit is the rootdir's, wherever pytest started (#340 review). A file
+    under the rootdir that git neither tracks nor ignores counts as a
+    change: #702's untracked probe in ui/tests/browser/ ran under a clean
+    head line, and a commit message quoted its count (#702 retro)."""
     import subprocess
 
     def git(*args):
@@ -33,6 +36,8 @@ def pytest_report_header(config):
         head = "unknown (not a git checkout)" if has_git else "unknown (no git)"
     elif git("status", "--porcelain", "--untracked-files=no")[0]:
         head += " with uncommitted changes"
+    elif untracked := git("ls-files", "--others", "--exclude-standard")[0]:
+        head += f" with {len(untracked.splitlines())} untracked file(s)"
     return [f"cwd: {os.getcwd()}", f"head: {head}", *_load_run_lines(config)]
 
 
