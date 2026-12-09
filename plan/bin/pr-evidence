@@ -2,8 +2,8 @@
 """Lists each open line of an issue that asks for evidence in the PR, and
 with `--check BODY.md` names each one the PR body gives no evidence for.
 
-Usage: plan/bin/pr-evidence <issue> [--check BODY.md [--head SHA] [--pr N] [--flake-ticket] [--closes N]...]
-       plan/bin/pr-evidence --check BODY.md [--head SHA] [--closes N]...    (a body with no ticket, such as a retro's)
+Usage: plan/bin/pr-evidence <issue> [--check BODY.md [--head SHA] [--pr N] [--logs DIR] [--flake-ticket] [--closes N]...]
+       plan/bin/pr-evidence --check BODY.md [--head SHA] [--logs DIR] [--closes N]...    (a body with no ticket, such as a retro's)
 
 A line asks for evidence in the PR when it says so: "Evidence is ... in the
 PR" (or "in each PR", as a ticket split over several PRs says: #556
@@ -157,8 +157,9 @@ Its sha, 7 to 40 hex digits, must be a prefix of `--head SHA`, or `--head` a
 prefix of it (or PR N's head, with `--pr N`), else the body names the line:
 the run is at another commit. A header whose words after the sha say the run
 read edits on top of that commit (`+ staged round-2 edits`, `plus the
-uncommitted fix round`, `with uncommitted changes`, `+ untracked probe.sh`:
-EDITS) is refused at the head too, since the run is at no commit: commit the
+uncommitted fix round`, `with uncommitted changes`, `+ untracked probe.sh`,
+and the brief's header's `3 modified`, any count but `0 modified`: EDITS) is
+refused at the head too, since the run is at no commit: commit the
 edits before the run. A line the body means to leave at another head carries
 `[before run]` (BEFORE_RUN) on the header line itself or on its caption: a
 reproduction on the base, a control run on master, the run before the fix,
@@ -183,6 +184,58 @@ a round's history, a mutant's note or a `load run:` line that names another
 run's head, is not. So the rule would not have caught the cases that led to
 it: #426 (#407's retro) gave its mutants at 977a8618 and #413 its round-2 hand
 mutants at e51a9c98 in prose, not under a header.
+
+With `--logs DIR`, `--check` also refuses each result the body quotes that
+no log under DIR at the PR's head printed: a pytest summary (`N passed`, `N
+failed`, `N skipped`, `N error` in any order, among pytest's other words such
+as `N warnings`, with or without `in Ns`) or a `tools/mutate.py` tally (`N
+listed: N KILLED, N SURVIVED, ...`), whole or cut (RESULT, TALLY). PR 717's
+draft quoted `9 failed, 7 passed` from an earlier head's run where a rerun at
+its head gave `9 failed, 3 passed`, and only review's rerun found it; PR
+716's implementer wrote a count before measuring it (#719). A log is each
+`.log`, `.out`, `.txt` and `.err` file under DIR and its subfolders, so a body
+draft (`.md`) vouches for nothing. A log is at the commit its first header
+names: a line at the first column that HEADER reads (the hand-off header,
+tools/detach.sh's `head S`, pytest's own `head: S`) or the push hook's
+`pre-push: the checks run in DIR, at S` (PUSH_HEADER). It is at none when that
+line says the run read edits (EDITS, as a mutant's pytest output says) or it
+has no such line, as `pytest -q`, `tools/source-checks.sh --quick` and
+pytest-under-load.sh's summary have none: an indented header is another
+run's, the load lock's holder or a mutant's run in a mutate.py round. A log
+counts at the head as a hand-off header does, the commits before a merge at
+the head included, and its edits as a hand-off header's: `3 modified` puts
+it at no commit, `0 modified` at its sha. A quote is printed when one line
+of such a log that is a whole summary to its end, at the first column or
+after a hand-off script's label such as `sqlite exit 0: ` (SUMMARY_LINE,
+read with pytest's colour codes taken out: ANSI), gives each count it
+gives, and its time if it gives one: `9 failed, 3 passed` is printed by
+`====== 9 failed, 3 passed, 2 warnings in 4.10s (0:00:04) ======`. A label
+that holds a sha puts its line at that commit in place of the log's, so
+#627's pair runner's base run, `old 1 exit 0 head S ... | 196 passed in
+22.75s` under a `head` header at the PR's head, vouches only at S. A count
+a line only echoes is not, as mutate.py's indented pytest output for a
+mutant, a refusal that quotes the body or a source line, and neither is a
+summary in parentheses, as a hand-off script's `[7] exit 0 : CMD (2334
+passed in 75.51s (0:01:15) )`: print each summary whole at the end of its
+line. Every line of the body is read, code too, but for a claims block
+(CLAIMS_BLOCK: a `<details>` whose `<summary>` ends in claims, or goes on
+from it only after a parenthesis or a colon, as `Docstring claims (D123):
+every claim of the file`, to its `</details>`; one that never closes is
+read), whose rows quote a test's expected strings, and a line marked
+`[before run]`, on the line, on its caption, or on the nearest header above
+it in its fence: a run kept at another head on purpose, such as a
+reproduction on the base, #556's ranking runs at the code commit or a race's
+runs D122 keeps. The caption of a line outside a fence is the line right
+above it when that is not blank, so a mark does not cross a blank line, and
+no table row captions the line below it; a line in a fence takes its fence's
+caption, as a hand-off header does. A caption that holds a header or a
+result marks only itself, and so does a list item for the item after it, so
+a line that mixes results at the head and elsewhere is split; a paragraph or
+a heading above a list item is its caption. The limits
+left: a quote that leaves out a count passes (`3 passed` of `9 failed, 3
+passed`), a log's later headers are not read, so a log appended at two heads
+counts at its first, and a figure in other words, such as `Ran 137 tests`, a
+rate or `1 in 1,850`, is not read.
 
 `--check` also runs the docstring claims check on the body (D151):
 `server/tools/docstring_claims.py --check BODY.md --base origin/master`
@@ -258,7 +311,8 @@ item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head or its first 7 or more digits,
-on a line that rests a choice on the lead's message, on a placeholder, on a
+on a line that rests a choice on the lead's message, on a result no log
+under `--logs` at the head printed, on a placeholder, on a
 closing keyword for another issue, on a body that names <issue> in no
 closing keyword and no "Part of", on a failed claims check, or when the
 issue, the PR or a run cannot be read.
@@ -373,15 +427,62 @@ HEADER = re.compile(
     re.IGNORECASE,
 )
 BEFORE_RUN = "[before run]"
+# The line the pre-push hook prints before its checks, in a detached copy of
+# the pushed commit (.githooks/pre-push).
+PUSH_HEADER = re.compile(r"^pre-push: the checks run in .+, at (?P<sha>[0-9a-f]{8})\s*$")
+# A pytest summary (#719): pytest's words in any order, joined by ", ", with
+# pytest-subtests' `N subtests passed` among them, with or without `in Ns`,
+# holding at least one OUTCOME; and a tools/mutate.py tally, whole or cut. No
+# word, ".", ",", "/" or "-" before the first count, so `1,850 passed` and
+# `2/5 passed` are no result, and neither is a mutate.py row's `3 passed with
+# the mutant in: ...`, which names the tests a mutant passed.
+RESULT_PAIR = (r"\d+ (?:subtests )?"
+               r"(?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?)\b")
+RESULT = re.compile(rf"(?<![\w.,/-]){RESULT_PAIR}(?:, {RESULT_PAIR})*(?: in \d+(?:\.\d+)?s\b)?"
+                    r"(?! with the mutant in\b)")
+OUTCOME = re.compile(r"\d+ (?:passed|failed|skipped|errors?)\b")
+TALLY_WORD = r"\d+ (?:KILLED|SURVIVED|REFUSED|ERROR)\b"
+TALLY = re.compile(rf"(?<![\w.,/-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
+                   r"(?:; \d+ skipped, not run)?")
+# A log line that is a run's result: a whole summary to the end of a line
+# at the first column, in pytest's `=` banner or not, with its `(h:mm:ss)`
+# or not, alone or after a hand-off script's label, which ends in `:`, `|`
+# or `exit N` and holds no quote mark (`sqlite exit 0: `, `end a-webkit
+# 18:09:32 exit 1 load 29.74 40.00 42.61: `, `pytest exit=0 `, `pg: `). A
+# mutant's pytest output that mutate.py indents, pytest's own `E ` lines, a
+# refusal that quotes a count and a source line holding one are no run's
+# result (#719). A summary in parentheses is none either, as a hand-off
+# script's `[7] exit 0 : CMD (2334 passed in 75.51s (0:01:15) )`.
+SUMMARY_LINE = re.compile(r"^(?P<label>[^\s`'\"][^`'\"]*?(?:[:|]|\bexit[ =]\d+:?) )?(?:=+ )?"
+                          rf"(?:{RESULT.pattern}(?: \(\d+:\d\d:\d\d\))?|{TALLY.pattern})"
+                          r"(?: =+)?\s*$")
+# A terminal colour code, as pytest writes them with --color=yes.
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# A claims `<details>` block that closes, whose `<summary>` ends in "claims",
+# or goes on from it only after a parenthesis or a colon, as PR 683's
+# `Docstring claims (D123): every claim of the file, ...`: its rows quote a
+# test's expected strings, not a run's results (#719). A summary with
+# "claims" mid-sentence, such as `Probe results; the claims are below`, is
+# read.
+CLAIMS_BLOCK = re.compile(r"<details>\s*<summary>[^<]*\bclaims(?:\s*\([^)<]*\))?(?::[^<]*)?\s*"
+                          r"</summary>.*?</details>", re.IGNORECASE | re.DOTALL)
+# A Markdown table row, which captions no line below it (#719): GitHub draws
+# a line right under a row as one more row.
+TABLE_ROW = re.compile(r"^\s*\|")
+# pytest writes `1 error` and `2 errors`, `1 warning` and `2 warnings`.
+ONE_WORD = {"errors": "error", "warning": "warnings"}
+LOG_SUFFIXES = (".log", ".out", ".txt", ".err")
 # A header's words after its sha that say the run read edits on top of the
 # commit, as the fork's merged bodies write them: `+ staged round-2 edits`,
 # `(+ untracked testing/zz-probe-356.sh)`, `plus the uncommitted fix round`,
-# `with uncommitted changes`, `+ working tree`. `uncommitted: no`,
-# `uncommitted: 0 files`, `staged: none`, `no uncommitted changes`, `0
-# uncommitted files` and `nothing staged` say there were none.
+# `with uncommitted changes`, `+ working tree`, and the brief's header's
+# `3 modified` (#719). `uncommitted: no`, `uncommitted: 0 files`, `staged:
+# none`, `no uncommitted changes`, `0 uncommitted files`, `nothing staged`
+# and `0 modified` say there were none.
 EDITS = re.compile(
     r"(?<![\w+])(?:\+|plus)(?=\s)|(?<!\bno )(?<!\bnothing )(?<!\b0 )"
-    r"\b(?:uncommitted|staged|untracked|working tree)\b(?!:\s*(?:no|none|0)\b)",
+    r"\b(?:uncommitted|staged|untracked|working tree)\b(?!:\s*(?:no|none|0)\b)"
+    r"|\b[1-9]\d* modified\b",
     re.IGNORECASE,
 )
 # A file in a store of local evidence: the drafts folder, a load run's
@@ -669,6 +770,30 @@ def still_open_lists_nothing(body: str) -> bool:
                for line in text.splitlines())
 
 
+class Result(NamedTuple):
+    text: str  # as the line gives it
+    kind: str  # "pytest" or "tally"
+    counts: dict  # each word's count, and the time as "in"
+
+
+def results(line: str) -> list[Result]:
+    """Each pytest summary and mutate.py tally in `line` (RESULT, TALLY). A
+    tally's `2 skipped, not run` is no summary of its own."""
+    found = [(m, "tally") for m in TALLY.finditer(line)]
+    found += [(m, "pytest") for m in RESULT.finditer(line) if OUTCOME.search(m[0])
+              and not any(t.start() <= m.start() < t.end() for t, _kind in found)]
+    return [Result(m[0], kind, {ONE_WORD.get(word, word): n
+                                for n, word in re.findall(r"(\d+) ((?:subtests )?[A-Za-z]+)", m[0])}
+                   | ({"in": t[1]} if (t := re.search(r" in (\d+(?:\.\d+)?)s$", m[0])) else {}))
+            for m, kind in sorted(found, key=lambda pair: pair[0].start())]
+
+
+def printed(quote: Result, result: Result) -> bool:
+    """Whether `result`, a log's, gives each count and the time `quote` gives."""
+    return quote.kind == result.kind and all(
+        result.counts.get(word) == n for word, n in quote.counts.items())
+
+
 class Header(NamedTuple):
     number: int  # its line in the body
     line: str
@@ -690,8 +815,7 @@ def handoff_headers(body: str) -> list[Header]:
         header = HEADER.match(line)
         if not header:
             continue
-        caption = next((above for above in reversed(lines[:openers.get(i, i) - 1])
-                        if above.strip()), "")
+        caption = caption_of(lines, openers, i)
         if HEADER.match(caption):
             caption = ""
         found.append(Header(i, line.strip(), header["sha"].casefold(),
@@ -716,6 +840,118 @@ def merge_chain(head: str, root: str = ROOT) -> list[str]:
         commit = parents[0]
         chain.append(commit)
     return chain
+
+
+def caption_of(lines: list[str], openers: dict[int, int], i: int) -> str:
+    """The caption of line `i`: the nearest non-blank line above it or, for
+    a line in a code fence (`openers`, from `read_lines`), above the fence's
+    opener."""
+    return next((above for above in reversed(lines[:openers.get(i, i) - 1])
+                 if above.strip()), "")
+
+
+def quoted_results(body: str) -> list[tuple[int, Result]]:
+    """Each result the body quotes, with its line, but in a claims block
+    (CLAIMS_BLOCK) and on a line marked `[before run]`: on the line, on its
+    caption, or on the nearest header above it in its fence. The caption of
+    a line outside a fence is the line right above it, when that is not
+    blank and not a table row; in a fence it is the fence's
+    (`caption_of`). A caption that holds a header or a result marks nothing,
+    and neither does a list item for the item after it: PR 708's "Red first
+    `[before run]`" item would otherwise mark the next item's tally. A
+    paragraph or a heading above a list item does caption it."""
+    lines = body.splitlines()
+    openers = read_lines(body, strict=True)[1]
+    headers = {h.number: h for h in handoff_headers(body)}
+    claims = {n for m in CLAIMS_BLOCK.finditer(body)
+              for n in range(body.count("\n", 0, m.start()) + 1, body.count("\n", 0, m.end()) + 2)}
+    found = []
+    for i, line in enumerate(lines, 1):
+        if i in claims:
+            continue
+        quoted = results(line)
+        if i in openers:
+            caption = caption_of(lines, openers, i)
+        else:
+            caption = lines[i - 2] if i > 1 else ""
+            if TABLE_ROW.match(caption):
+                caption = ""
+        if HEADER.match(caption) or results(caption) or (
+                i not in openers and LIST_ITEM.match(line) and LIST_ITEM.match(caption)):
+            caption = ""
+        above = [h for n, h in headers.items()
+                 if n < i and i in openers and openers.get(n) == openers[i]]
+        marked = (BEFORE_RUN.casefold() in f"{line} {caption}".casefold()
+                  or (above and max(above, key=lambda h: h.number).marked))
+        found += [] if marked else [(i, r) for r in quoted]
+    return found
+
+
+def log_head(log: str) -> str | None:
+    """The commit a log is at: the sha of its first line at the first column
+    that HEADER or PUSH_HEADER reads, or None when it has no such line or
+    that line says the run read edits (EDITS)."""
+    for line in log.splitlines():
+        if line[:1].isspace():
+            continue
+        header = HEADER.match(line)
+        if header:
+            return None if EDITS.search(line, header.end()) else header["sha"].casefold()
+        push = PUSH_HEADER.match(line)
+        if push:
+            return push["sha"]
+    return None
+
+
+def log_results(log: str) -> list[tuple[str | None, Result]]:
+    """The results of `log`'s lines that are a whole summary (SUMMARY_LINE),
+    each with the commit it is at: the first sha its label holds (SHA_TOKEN),
+    as a pair runner's `old 1 exit 0 head S ... | ` names the base run's
+    commit, else the log's (`log_head`)."""
+    head, found = log_head(log), []
+    for line in log.splitlines():
+        summary = SUMMARY_LINE.match(line)
+        if summary:
+            named = SHA_TOKEN.search(summary["label"] or "")
+            found += [(named[0] if named else head, r) for r in results(line)]
+    return found
+
+
+def read_logs(folder: str) -> list[str]:
+    """Each log under `folder` and its subfolders: a file of LOG_SUFFIXES."""
+    return [path.read_text(encoding="utf-8", errors="replace")
+            for path in sorted(Path(folder).rglob("*"))
+            if path.suffix in LOG_SUFFIXES and path.is_file()]
+
+
+def unlogged_results(body: str, logs: list[str], head: str | None,
+                     chain=merge_chain) -> list[str]:
+    """A line for each result `quoted_results` finds that no log of `logs`
+    printed at `head` (`printed`, on a line `log_results` reads), `line N:
+    `<result>`: ` and why. A log is read with its colour codes (ANSI) taken
+    out. A result is at `head` when the commit `log_results` gives it is, or
+    is a commit before a merge at it (`chain`), as a hand-off header is; with
+    no head, each result is refused."""
+    quoted = quoted_results(body)
+    if not head:
+        return [f"line {n}: `{r.text}`: no --head or --pr to check it at" for n, r in quoted]
+    head, before = head.casefold(), None
+
+    def at_head(sha: str) -> bool:
+        nonlocal before
+        if head.startswith(sha) or sha.startswith(head):
+            return True
+        if before is None:
+            before = [c.casefold() for c in chain(head)]
+        return any(c.startswith(sha) for c in before)
+
+    seen = [r for log in logs for sha, r in log_results(ANSI.sub("", log)) if sha and at_head(sha)]
+    return [f"line {n}: `{r.text}`: no log at the head {head[:8]} printed it; quote the count "
+            "from a log at the head (start the log with the hand-off header, or run pytest "
+            "without -q; print each summary whole at the end of its line, after a label ending "
+            f"in `:` if any, never in parentheses), or mark the line {BEFORE_RUN} if it is at "
+            "another head on purpose"
+            for n, r in quoted if not any(printed(r, p) for p in seen)]
 
 
 def stale_headers(body: str, head: str | None, chain=merge_chain) -> list[str]:
@@ -1046,11 +1282,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--check", metavar="BODY.md")
     parser.add_argument("--head", metavar="SHA")
     parser.add_argument("--pr", metavar="N")
+    parser.add_argument("--logs", metavar="DIR")
     parser.add_argument("--flake-ticket", action="store_true")
     parser.add_argument("--closes", metavar="N", type=issue_number, action="append", default=[])
     args = parser.parse_args(argv)
-    if (args.head or args.pr or args.flake_ticket or args.closes) and not args.check:
-        parser.error("--head, --pr, --flake-ticket and --closes go with --check")
+    if (args.head or args.pr or args.flake_ticket or args.closes or args.logs) and not args.check:
+        parser.error("--head, --pr, --flake-ticket, --closes and --logs go with --check")
     if not (args.issue or args.check):
         parser.error("give an issue, or --check BODY.md")
     head, commits, chain = args.head, [], merge_chain
@@ -1074,6 +1311,10 @@ def main(argv: list[str]) -> int:
         sys.exit(f"pr-evidence: no body at {args.check}: the tool runs in server/tools/dev.sh,"
                  " which mounts the checkout and ~/.cache/derbynet-drafts/ only; draft the"
                  " body there")
+    if args.logs and not os.path.isdir(args.logs):
+        sys.exit(f"pr-evidence: no folder at {args.logs}: the tool runs in server/tools/dev.sh,"
+                 " which mounts the checkout and ~/.cache/derbynet-drafts/ only; give the"
+                 " drafts folder")
     with open(args.check, encoding="utf-8") as f:
         body = f.read()
     outside, still_open = body_items(body)
@@ -1114,6 +1355,9 @@ def main(argv: list[str]) -> int:
     stale_heads = stale_headers(body, head, chain)
     for line in stale_heads:
         print(f"hand-off head not the PR's, {line}")
+    unlogged = unlogged_results(body, read_logs(args.logs), head, chain) if args.logs else []
+    for line in unlogged:
+        print(f"a result no log at the head printed, {line}")
     running = unfinished(body)
     for found in running:
         print(f"a run not ended as a result, {found}: fill in its result, or move it "
@@ -1151,7 +1395,7 @@ def main(argv: list[str]) -> int:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or credited or local or stale or stale_heads or refused
+                 or running or credited or local or stale or stale_heads or unlogged or refused
                  or claims_failed or ranking_failed) else 0
 
 

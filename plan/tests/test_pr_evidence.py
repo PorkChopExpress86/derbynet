@@ -516,7 +516,8 @@ class CiLoad(IssueStandIn, unittest.TestCase):
             with self.subTest(option=option):
                 done = self.run_tool(option, *value)
                 self.assertEqual(done.returncode, 1, done.stdout)
-                self.assertIn('--head, --pr, --flake-ticket and --closes go with --check', done.stderr)
+                self.assertIn('--head, --pr, --flake-ticket, --closes and --logs go with --check',
+                              done.stderr)
                 self.assertIn('Usage: plan/bin/pr-evidence', done.stderr)
 
     def test_other_run_links_and_still_open_items_are_not_read(self):
@@ -1562,6 +1563,8 @@ class HandOffHeads(IssueStandIn, unittest.TestCase):
                 'with uncommitted changes',  # #456
                 '(probe testing/zz-probe-406.sh uncommitted; PHP unchanged)',  # #410
                 '+ scratch edit:',  # #416
+                '3 modified',  # the brief's header (#719)
+                '12 modified',
         ):
             with self.subTest(tail=tail):
                 header = f'cwd /x HEAD {CURRENT} {tail}'
@@ -1575,7 +1578,8 @@ class HandOffHeads(IssueStandIn, unittest.TestCase):
         for tail in ('; uncommitted: 0 files', '; uncommitted: no', 'dirty=0 port 18399',
                      'changed: 0', 'status: 0 changes', 'load 19.41 18.95 16.63',
                      '(no uncommitted changes)', 'uncommitted: none', '0 uncommitted files',
-                     'nothing staged', 'staged: none', '(committed, git status clean: 0 files)'):
+                     'nothing staged', 'staged: none', '(committed, git status clean: 0 files)',
+                     '0 modified'):
             with self.subTest(tail=tail):
                 self.assertEqual(self.stale(fenced(f'cwd /x HEAD {CURRENT} {tail}')), [])
 
@@ -1941,6 +1945,333 @@ class RankingCheck(unittest.TestCase):
         code, out = self.check('`a/one.py`, `a/two.py`.')
         self.assertEqual(code, 1, out)
         self.assertIn('run `git fetch origin` and check again', out)
+
+
+def log_at(sha, *lines):
+    """A hand-off log at `sha`: its header line, then `lines`."""
+    return '\n'.join([f'cwd /x/server HEAD {sha} 0 modified', *lines]) + '\n'
+
+
+class QuotedResults(IssueStandIn, unittest.TestCase):
+    """With `--logs DIR`, a pytest summary or a mutate.py tally the body
+    quotes must be one a log under DIR at the PR's head printed, or carry
+    `[before run]` (#719). The cases call `TOOL.unlogged_results` and
+    `TOOL.results` in process (plan/AGENT-BRIEF.md); the command line runs in
+    `test_the_command_line_reads_the_logs_folder`."""
+
+    def unlogged(self, body, logs, head=CURRENT, chain=lambda head: []):
+        return TOOL.unlogged_results(body, logs, head, chain)
+
+    def test_717s_count_from_an_earlier_head_is_refused_and_the_head_logs_own_passes(self):
+        """PR 717's draft quoted `9 failed, 7 passed`, where the run at its
+        head printed `9 failed, 3 passed` (#719)."""
+        logs = [log_at(CURRENT, '========== 9 failed, 3 passed in 4.21s ==========')]
+        body = 'Notes.\n\n- On master\'s scripts the new tests give `9 failed, 7 passed`.\n'
+        found = self.unlogged(body, logs)
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith('line 3: `9 failed, 7 passed`: '), found)
+        self.assertIn('a log at the head', found[0])
+        self.assertIn('start the log with the hand-off header', found[0])
+        self.assertIn('[before run]', found[0])
+        self.assertIn('never in parentheses', found[0])
+        self.assertEqual(self.unlogged(body.replace('7 passed', '3 passed'), logs), [])
+
+    def test_a_result_printed_only_at_an_earlier_head_is_refused(self):
+        body = 'Mutants: `12 listed: 12 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR`.\n'
+        tally = '12 listed: 12 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR'
+        self.assertEqual(len(self.unlogged(body, [log_at(OLDER, tally)])), 1)
+        self.assertEqual(self.unlogged(body, [log_at(OLDER, tally), log_at(CURRENT, tally)]), [])
+        self.assertEqual(self.unlogged(body.replace('Mutants:', 'Mutants [before run]:'),
+                                       [log_at(OLDER, tally)]), [])
+
+    def test_a_result_no_log_printed_is_refused(self):
+        self.assertEqual(len(self.unlogged('It gave `5 passed`.\n', [])), 1)
+        self.assertEqual(len(self.unlogged('It gave `5 passed`.\n', [log_at(CURRENT, '4 passed')])), 1)
+
+    def test_each_shape_of_result_is_found(self):
+        """Box 1: pytest's words in any order, with or without `in Ns`, and
+        mutate.py's tally, whole or cut, with its skipped count."""
+        for text in ('5 passed', '9 failed, 7 passed', '7 passed, 9 failed', '2 skipped',
+                     '1 error', '3 errors', '5 passed in 0.75s', '2361 passed in 241.71s',
+                     '2 failed, 1423 passed, 425 skipped, 1 error in 1730.02s',
+                     '5 passed, 2 warnings in 3.10s', '2 passed, 1 deselected',
+                     '74 passed, 63 subtests passed in 29.42s',
+                     '71 listed: 71 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR',
+                     '71 listed: 68 KILLED, 3 SURVIVED', '14 listed: 14 KILLED',
+                     '1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR; 2 skipped, not run'):
+            for line in (text, f'`{text}`', f'(SQLite {text}).', f'=== {text} (0:28:50) ==='):
+                with self.subTest(line=line):
+                    self.assertEqual([r.text for r in TOOL.results(line)], [text])
+
+    def test_figures_in_other_words_are_no_result(self):
+        """Out of scope: a figure a sentence means in other words. And a
+        mutate.py row's count of the tests a mutant passed, which PR 714's
+        body quotes in a KILLED row, is no summary."""
+        for line in ('all 25 pass', '25 counts under load', 'about 1 in 1,850 items',
+                     '1,850 passed', 'Ran 137 tests', 'FAILED (failures=21)', '4 runners',
+                     'a rate of 4%', '2 warnings in 3.10s', 'test_5 passed', '2/5 passed',
+                     '0 listed: none for the diff, so the round is hand mutants',
+                     'passed 25 times', '1.5 passed', '63 subtests passed',
+                     "KILLED  x.py: 'a' -> 'b'  (by t.py::test_c; 3 passed with the mutant in: t.py::d)"):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.results(line), [])
+
+    def test_a_quote_is_printed_when_one_log_line_gives_each_count_and_time_it_gives(self):
+        log = log_at(CURRENT, '9 failed, 3 passed, 2 warnings in 4.10s',
+                     '1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR; 2 skipped, not run')
+        for quote in ('9 failed, 3 passed', '3 passed, 9 failed', '9 failed, 3 passed in 4.10s',
+                      '3 passed', '1 listed: 1 KILLED', '1 listed: 1 KILLED; 2 skipped, not run'):
+            with self.subTest(quote=quote):
+                self.assertEqual(self.unlogged(f'`{quote}`\n', [log]), [])
+        for quote in ('9 failed, 3 passed in 4.11s', '9 failed, 3 passed, 1 error', '2 skipped',
+                      '1 listed: 1 KILLED, 1 SURVIVED', '2 listed: 1 KILLED'):
+            with self.subTest(quote=quote):
+                self.assertEqual(len(self.unlogged(f'`{quote}`\n', [log])),
+                                 len(TOOL.results(quote)), quote)
+        split = log_at(CURRENT, '9 failed', '3 passed')
+        self.assertEqual(len(self.unlogged('`9 failed, 3 passed`\n', [split])), 1)
+
+    def test_a_log_is_at_the_commit_its_first_header_names(self):
+        """A header at the first column in each shape HEADER reads, the push
+        hook's line, detach.sh's and pytest's own; the first one counts."""
+        for first in (f'cwd /x/server HEAD {CURRENT} 0 modified', f'head {CURRENT}',
+                      f'head: {CURRENT}', f'HEAD: {CURRENT[:8]}', f'# HEAD {CURRENT}',
+                      f'pre-push: the checks run in /home/x/.cache/derbynet-pre-push-7, at {CURRENT[:8]}'):
+            with self.subTest(first=first):
+                log = f'dev.sh: building t-dev\n{first}\n5 passed in 1.00s\n'
+                self.assertEqual(TOOL.log_head(log)[:8], CURRENT[:8])
+                self.assertEqual(self.unlogged('`5 passed`\n', [log]), [])
+        self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(OLDER, f'head: {CURRENT}',
+                                                                         '5 passed')])), 1)
+
+    def test_a_log_with_no_header_edits_or_only_an_indented_header_is_at_no_commit(self):
+        """The load lock's waiter indents its holder's head, and mutate.py its
+        mutants' pytest output; a mutant's own pytest says the run read edits."""
+        for log in ('bringing up nodes...\n5 passed in 1.00s\n',
+                    f'head: {CURRENT} with uncommitted changes\n5 passed\n',
+                    f'cwd /x HEAD {CURRENT} + staged edits\n5 passed\n',
+                    f'cwd /x HEAD {CURRENT} 3 modified\n5 passed\n',
+                    f'Waiting for the load lock, held by:\n  head {CURRENT}\n5 passed\n',
+                    f'KILLED  x.py\n    head: {CURRENT}\n5 passed\n',
+                    f'[before run] cwd /x HEAD {CURRENT}\n5 passed\n',
+                    f'pre-push: the checks run in /x, at {CURRENT[:7]}\n5 passed\n'):
+            with self.subTest(log=log):
+                self.assertIsNone(TOOL.log_head(log))
+                self.assertEqual(len(self.unlogged('`5 passed`\n', [log])), 1)
+        tally = log_at(CURRENT, f'head: {CURRENT} with uncommitted changes',
+                       '1 failed, 3 passed in 0.33s', '4 listed: 4 KILLED')
+        self.assertEqual(self.unlogged('`4 listed: 4 KILLED`\n', [tally]), [])
+        clean = f'cwd /x HEAD {CURRENT} 0 modified\n5 passed\n'
+        self.assertEqual(TOOL.log_head(clean), CURRENT)
+        self.assertEqual(self.unlogged('`5 passed`\n', [clean]), [])
+
+    def test_only_a_log_line_that_is_a_whole_summary_at_the_first_column_counts(self):
+        """pytest's summary, in its banner or not, with its `(h:mm:ss)` or
+        not, and mutate.py's tally, alone or after a hand-off script's label
+        (the drafts folders' handoff.log and chain.log lines). A count a line
+        only echoes is no run's result: mutate.py's indented pytest output
+        and its KILLED row, pytest's `E ` line, a refusal that quotes the
+        body, a source line, or a summary with words after it."""
+        for line in ('5 passed', '5 passed in 1.00s', '========== 5 passed in 1.00s ==========',
+                     '= 1 failed, 5 passed, 2 warnings in 132.36s (0:02:12) =',
+                     '5 passed in 132.36s (0:02:12)', '5 passed  \r',
+                     'sqlite exit 0: ===== 5 passed in 1.00s =====', 'pytest exit=0 5 passed',
+                     'end a-webkit 18:09:32 exit 1 load 29.74 40.00 42.61: ===== 5 passed =====',
+                     'pg: 5 passed in 1.00s', f'new 1 exit 0 head {CURRENT[:8]} wall 29.5 | 5 passed',
+                     '5 passed, 1 deselected, 63 subtests passed in 29.42s'):
+            with self.subTest(line=line):
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)]), [])
+        for line in ('    5 passed in 1.00s',
+                     'KILLED    x.py:7  operand  a  ->  True  (5 passed with the mutant in: t.py::T)',
+                     'line 3: `5 passed`: no log at the head 19fea1fb printed it',
+                     "        log = log_at(CURRENT, '5 passed')", 'RESULT = "5 passed"',
+                     "it = '5 passed'", 'E         ===== 5 passed in 1.00s =====',
+                     'drive: ok, 5 passed', '5 passed (on master)',
+                     '========== 5 passed in 1.00s ========== x',
+                     '[7] exit 0 : tools/source-checks.sh (5 passed in 1.00s (0:00:01) )'):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)])), 1)
+        tally = '4 listed: 4 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR'
+        self.assertEqual(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, tally)]), [])
+        self.assertEqual(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, f'mutate x exit 0 {tally}')]),
+                         [])
+        for line in (f'  {tally}', f'mutate.py {tally}'):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, line)])), 1)
+
+    def test_a_label_that_holds_a_sha_puts_its_line_at_that_commit(self):
+        """A pair runner labels each run with its commit (the drafts folder's
+        pairs.log): its base run's summary, under a header at the head,
+        vouches only at the base. The label's first sha counts, so the
+        runner's container names after it do not; a label's sha before a
+        merge at the head counts, and so does a labelled line in a log with
+        no header."""
+        base = f'head {CURRENT}\nold 1 exit 0 head {OLDER} wall 32.3 | 196 passed in 22.75s\n'
+        self.assertEqual(len(self.unlogged('`196 passed in 22.75s`\n', [base])), 1)
+        self.assertEqual(self.unlogged('`196 passed in 22.75s`\n', [base], head=OLDER), [])
+        named = base.replace(f'old 1 exit 0 head {OLDER}', f'new 1 exit 0 head {CURRENT}')
+        self.assertEqual(self.unlogged('`196 passed in 22.75s`\n', [named]), [])
+        for line in (f'new 1 exit 0 head {CURRENT[:8]} others t1-dev-4047285 | 5 passed',
+                     f'new 1 exit 0 head {OLDER[:8]} | 5 passed'):
+            with self.subTest(line=line):
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(OLDER, line)],
+                                               chain=lambda head: [OLDER]), [])
+                self.assertEqual(self.unlogged('`5 passed`\n', [f'bringing up nodes...\n{line}\n'],
+                                               chain=lambda head: [OLDER]), [])
+        self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(
+            CURRENT, f'new 1 exit 0 head {OLDER[:8]} others t1-dev-{CURRENT[:7]} | 5 passed')])), 1)
+
+    def test_a_logs_colour_codes_are_taken_out(self):
+        """pytest's summary as `--color=yes` writes it."""
+        log = log_at(CURRENT, '\x1b[32m========== \x1b[32m\x1b[1m5 passed\x1b[0m\x1b[32m in 1.00s'
+                              '\x1b[0m\x1b[32m ==========\x1b[0m')
+        self.assertEqual(self.unlogged('`5 passed in 1.00s`\n', [log]), [])
+
+    def test_a_log_at_the_commit_before_a_merge_at_the_head_counts(self):
+        asked = []
+
+        def chain(head):
+            asked.append(head)
+            return [OLDER]
+
+        self.assertEqual(self.unlogged('`5 passed`\n', [log_at(OLDER[:10], '5 passed'),
+                                                         log_at('aaaaaaa1', '4 passed')],
+                                       chain=chain), [])
+        self.assertEqual(asked, [CURRENT])
+        asked.clear()
+        self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT, '5 passed')], chain=chain), [])
+        self.assertEqual(asked, [])
+        self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at('aaaaaaa1', '5 passed')],
+                                           chain=chain)), 1)
+
+    def test_an_abbreviated_head_counts_a_full_header_and_a_short_one(self):
+        for head in (CURRENT[:8], CURRENT.upper()):
+            with self.subTest(head=head):
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT, '5 passed')],
+                                               head=head), [])
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT[:9], '5 passed')],
+                                               head=head), [])
+
+    def test_no_head_refuses_each_quoted_result(self):
+        found = self.unlogged('x\n`5 passed`\n', [log_at(CURRENT, '5 passed')], head=None)
+        self.assertEqual(found, ['line 2: `5 passed`: no --head or --pr to check it at'])
+        self.assertEqual(self.unlogged('No result here.\n', [], head=None), [])
+
+    def test_the_marker_on_the_line_its_caption_or_its_fences_header_passes_it(self):
+        logs = [log_at(OLDER, '3 failed, 5 passed')]
+        for body in (
+                'At the base `3 failed, 5 passed` [before run].\n',
+                'At the base [Before Run]: `3 failed, 5 passed`.\n',
+                fenced(f'cwd /x HEAD {OLDER}', caption='[before run] on master:').replace(
+                    '3 passed', '3 failed, 5 passed'),
+                f'Red first:\n\n```\ncwd /x HEAD {OLDER} [before run]\n...\n3 failed, 5 passed\n```\n',
+                f'[before run] on master:\n\n~~~\nHEAD {OLDER}\n3 failed, 5 passed\n~~~\n',
+                '**Reproduction** [before run]:\n3 failed, 5 passed\n',
+                '- Red first [before run]:\n  `3 failed, 5 passed`\n',
+                f'- Red first [before run]:\n\n  ```\n  HEAD {OLDER}\n  3 failed, 5 passed\n  ```\n',
+                'A diff [before run]:\n\n```diff\n- 3 failed, 5 passed\n```\n',
+                '- A diff [before run]:\n\n  ```diff\n  - 3 failed, 5 passed\n  ```\n',
+                'Red first, on master [before run]:\n- `9 failed, 7 passed`\n',
+                '### Reproduction on the base [before run]\n- `3 failed, 5 passed`\n',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.unlogged(body, logs), [])
+
+    def test_a_marker_elsewhere_does_not_pass_it(self):
+        """Below the line, two captions up, above a blank line outside a
+        fence, on a table row above the line's row, on a caption that holds a
+        result or a header of its own, on the list item before the line's own (PR
+        708's "Red first `[before run]`" item), on a header of another fence
+        or above another header in the fence, below the line in its fence, or
+        the words alone."""
+        logs = [log_at(OLDER, '3 failed, 5 passed')]
+        for body in (
+                '`3 failed, 5 passed`\n[before run]\n',
+                '[before run]\nAt the head:\n`3 failed, 5 passed`\n',
+                '- At the base `[before run]`: `1 failed`\n- At the head: `3 failed, 5 passed`\n',
+                '- Red first `[before run]`: on master.\n- At the head: `3 failed, 5 passed`\n',
+                'At the base `1 failed` [before run].\nAt the head `3 failed, 5 passed`.\n',
+                f'```\n3 failed, 5 passed\nHEAD {OLDER} [before run]\n```\n',
+                f'HEAD {OLDER} [before run]\n`3 failed, 5 passed`\n',
+                f'```\nHEAD {OLDER} [before run]\n```\n```\n3 failed, 5 passed\n```\n',
+                f'```\nHEAD {OLDER} [before run]\nHEAD {CURRENT}\n3 failed, 5 passed\n```\n',
+                'At the base, a before run: `3 failed, 5 passed`\n',
+                '[before run] at the base:\n\nAt the head `3 failed, 5 passed`.\n',
+                '[before run] at the base:\n\n| head | `3 failed, 5 passed` |\n',
+                '| a | b |\n|---|---|\n| base [before run] | on master |\n| head | `3 failed, 5 passed` |\n',
+        ):
+            with self.subTest(body=body):
+                line = next(n for n, text in enumerate(body.splitlines(), 1)
+                            if '3 failed, 5 passed' in text)
+                found = self.unlogged(body, logs)
+                self.assertIn(f'line {line}: `3 failed, 5 passed`',
+                              [f.split(': ', 2)[0] + ': ' + f.split(': ', 2)[1] for f in found])
+
+    def test_the_claims_block_is_not_read_and_other_details_are(self):
+        """A claims row quotes a test's expected string (PR 701's "asserts `6
+        listed: 6 KILLED`"), not a run's result. Only a block that closes,
+        whose summary ends in claims or goes on from it only after a
+        parenthesis or a colon, as PR 683's merged block does, is left out."""
+        claims = ('<details><summary>Docstring claims</summary>\n\n'
+                  '- `test_listed` asserts `6 listed: 6 KILLED`\n</details>\n')
+        self.assertEqual(self.unlogged(claims + 'After.\n', []), [])
+        self.assertEqual(len(self.unlogged(claims + 'After: `5 passed`.\n', [])), 1)
+        apart = ('<details>\n<summary>Docstring and comment claims</summary>\n'
+                 '| x | `2 failed` |\n</details>\n')
+        self.assertEqual(self.unlogged(apart, []), [])
+        output = '<details><summary>Hand-off output</summary>\n\n```\n5 passed\n```\n</details>\n'
+        self.assertEqual(len(self.unlogged(output, [])), 1)
+        unclosed = '<details><summary>Docstring claims</summary>\n\n- `2 failed`\n\nAfter: `5 passed`.\n'
+        self.assertEqual(len(self.unlogged(unclosed, [])), 2)
+        merged = ('<details><summary>Docstring claims (D123): every claim of the file, since the'
+                  ' fixture covers each test</summary>\n\n- `t` asserts `2 failed`\n</details>\n')
+        self.assertEqual(self.unlogged(merged, []), [])
+        self.assertEqual(self.unlogged(merged.replace(' (D123)', ''), []), [])
+        for summary in ('The claims each run makes', 'Probe results; the claims are below',
+                        "Claims in the changed tests' docstrings"):
+            with self.subTest(summary=summary):
+                block = f'<details><summary>{summary}</summary>\n\n```\n5 passed\n```\n</details>\n'
+                self.assertEqual(len(self.unlogged(block, [])), 1)
+
+    def test_the_command_line_reads_the_logs_folder(self):
+        """Each .log, .out, .txt and .err file under --logs, in subfolders
+        too; no .md, so a body draft vouches for nothing, no other file, and
+        no folder named like a log."""
+        logs = self.tmp / 'drafts'
+        (logs / 'round2').mkdir(parents=True)
+        (logs / 'round2' / 'handoff.log').write_text(log_at(CURRENT, '5 passed in 1.00s'))
+        (logs / 'push1.out').write_text(log_at(CURRENT, '6 passed'))
+        (logs / 'a.txt').write_text(log_at(CURRENT, '7 passed'))
+        (logs / 'b.err').write_text(log_at(CURRENT, '8 passed'))
+        (logs / 'pr-body.md').write_text(log_at(CURRENT, '9 passed'))
+        (logs / 'run.json').write_text(log_at(CURRENT, '10 passed'))
+        (logs / 'old.log').mkdir()
+        body = evidence(KEYS) + ''.join(f'- run {n}: `{n} passed`\n' for n in range(5, 11))
+        done = self.check(body, '--head', CURRENT, '--logs', str(logs))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        refused = [line for line in done.stdout.splitlines()
+                   if line.startswith('a result no log at the head printed, ')]
+        self.assertEqual([line.split('`')[1] for line in refused], ['9 passed', '10 passed'],
+                         done.stdout)
+        self.assertIn(f'line {body.splitlines().index("- run 9: `9 passed`") + 1}: `9 passed`',
+                      refused[0])
+        done = self.check(body.replace('`9 passed`', '`9 passed` [before run]')
+                          .replace('`10 passed`', 'ten'), '--head', CURRENT, '--logs', str(logs))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done = self.check(body)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_command_line_refuses_a_missing_folder_and_logs_without_check(self):
+        done = self.check('x\n', '--head', CURRENT, '--logs', str(self.tmp / 'nowhere'))
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertEqual(done.stderr,
+                         f"pr-evidence: no folder at {self.tmp / 'nowhere'}: the tool runs in"
+                         " server/tools/dev.sh, which mounts the checkout and"
+                         " ~/.cache/derbynet-drafts/ only; give the drafts folder\n")
+        done = self.run_tool('--logs', str(self.tmp))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('--head, --pr, --flake-ticket, --closes and --logs go with --check',
+                      done.stderr)
 
 
 if __name__ == '__main__':
