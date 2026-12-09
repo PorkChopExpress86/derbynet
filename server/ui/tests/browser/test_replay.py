@@ -224,28 +224,30 @@ def test_a_closed_camera_leaves_the_preview_with_no_stream(login, event):
     page.wait_for_function("document.getElementById('preview').srcObject === null")
 
 
-@pytest.mark.chromium_only(
-    reason="it gives the preview another stream while its camera's track is "
-    "live, which hung Playwright's WebKit now and then under load (#702)"
-)
 def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
     login, event
 ):
     """A stream the preview takes while the camera before it is still
     closing, as a Remote Camera's can, stays in the preview once that
-    camera has stopped."""
+    camera has closed, and through the 60 s of the page's clock after it,
+    where a clear put off on a timer would come. The test stops the
+    camera's track itself first, so the preview gives up no stream whose
+    track is live (#702)."""
     page = login("RaceCoordinator")
+    page.clock.install()
     open_replay(page)
 
     page.evaluate(
         "() => { const preview = document.getElementById('preview');"
         " window.__old = preview.srcObject; window.__next = __old.clone();"
+        " __old.getTracks().forEach((track) => track.stop());"
         " close_camera(); preview.srcObject = __next; }"
     )
 
-    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
-    # one read: the page is done with the preview in the task that stopped
-    # the camera, which the wait above came after.
+    # The closed camera's ring takes its video out of the page.
+    expect(page.locator("video")).to_have_count(1)
+    page.clock.fast_forward(60_000)
+    # one read: the clock has run each timer due in those 60 s.
     assert page.evaluate("document.getElementById('preview').srcObject === __next")
 
 
