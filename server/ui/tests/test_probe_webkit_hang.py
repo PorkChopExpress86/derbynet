@@ -84,3 +84,22 @@ def test_a_log_of_one_arm_gets_no_test():
         "head: 3 cases, {'OK': 3}",
         "  not OK by worker: gw0 0/1, gw1 0/1, gw10 0/1",
     ]
+
+
+def test_a_log_reads_the_same_whichever_arm_ran_first():
+    lines = LOG.splitlines()
+    head_first = [line for line in lines if " head " in line]
+    head_first += [line for line in lines if " base " in line]
+
+    assert probe.summarize("\n".join(head_first)) == probe.summarize(LOG)
+
+
+def test_workers_are_listed_by_number():
+    log = "".join(
+        f"10:00:00 {worker} head OK 60 changes in 90.0 s\n"
+        for worker in ["gw10", "gw2", "gw0"]
+    )
+
+    assert probe.summarize(log).splitlines()[1] == (
+        "  not OK by worker: gw0 0/1, gw2 0/1, gw10 0/1"
+    )
