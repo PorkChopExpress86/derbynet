@@ -182,6 +182,39 @@ def test_a_quick_change_of_camera_and_size_opens_the_last_choice(login, event):
     assert track_settings(page)["label"] == second
 
 
+def test_a_camera_stops_while_its_videos_still_hold_it(login, event):
+    """A camera the operator changes, by its size and then by its device,
+    stops its track while the preview and the ring's video each still hold
+    a stream, so neither gave up a stream whose track was live: Playwright's
+    WebKit hung for good, now and then under load, when a video did
+    (#702)."""
+    page = login("RaceCoordinator")
+    first, second = cameras(page)
+    # Keeps, at each stop of a track, whether each video in the page holds
+    # a stream: the preview, then the ring's video.
+    page.add_init_script("""(() => {
+      const stop = MediaStreamTrack.prototype.stop;
+      window.__holding_at_stop = [];
+      MediaStreamTrack.prototype.stop = function () {
+        window.__holding_at_stop.push(
+          Array.from(document.querySelectorAll('video'), (v) => v.srcObject !== null));
+        return stop.call(this);
+      };
+    })()""")
+    open_replay(page)
+
+    page.get_by_label("Resolution").select_option("1280x720")
+    expect(stream_info(page)).to_have_text(re.compile(r"^1280x720, "))
+    page.get_by_label("Camera", exact=True).select_option(label=second)
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
+    expect(page.locator("#device-picker option:checked")).to_have_text(second)
+
+    # one read: a camera opens once the one before it has stopped, and each
+    # change above has opened its camera.
+    stops = page.evaluate("window.__holding_at_stop")
+    assert stops[-2:] == [[True, True], [True, True]]
+
+
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     page = login("RaceCoordinator")
     first, second = cameras(page)
