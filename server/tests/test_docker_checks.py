@@ -930,6 +930,32 @@ def test_on_a_runner_free_readme_ports_are_no_fault(tmp_path):
     assert any(c.startswith("compose") for c in docker_calls(tmp_path))
 
 
+def test_a_host_with_no_tcp6_table_still_names_the_holder(tmp_path):
+    """A host booted with ipv6.disable=1 has no /proc/net/tcp6; both
+    callers assign port_holder's output under set -e."""
+    text = (CHECKS.parent / "host-ports.sh").read_text()
+    assert "/proc/net/tcp6" in text
+    copy = tmp_path / "host-ports.sh"
+    copy.write_text(text.replace("/proc/net/tcp6", str(tmp_path / "no-tcp6")))
+    with listener() as held:
+        port = held.getsockname()[1]
+        done = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail\n. "$1"\nh="$(port_holder {port})"\necho "$h"',
+                "-",
+                str(copy),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == f"{holder(held)}\n"
+
+
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
 # and gh; then coreutils; and, beyond D146's list and pending the owner's
 # confirmation (#579), the Debian-essential grep, sed, awk, find, xargs, tar

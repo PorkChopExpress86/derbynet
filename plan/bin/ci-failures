@@ -46,24 +46,26 @@ failure:
 
     outage: every failure is in a setup step, before any test; ...
 
-and when every failed job of every failed run printed the RUNNER FAULT
-line of server/docker/ci/host-ports.sh, which names a host port the runner
-held before the job started anything, its job line quotes that line and a
-last line says no code failed:
-
-    no test id  run 48198537117: 1 job
-      guide commands (amd64)  step "The install ...": RUNNER FAULT: host port 443 ...
-    runner fault: every failed job printed RUNNER FAULT, a port the runner ...
-
-#715's guide and checks jobs failed so on 5 of 25 westus2 runners, and a
-rerun on another runner passed each time.
-
 A setup step is one whose name starts with Set up, Install, Fetch, Start,
 Build, Initialize, Checkout or Run actions/, and names no check or
 comparison ("Build the CSS offline, with no Node, and compare it" is a
 check). A run of one failed job never counts, since one job shares a line
 with nobody. A stale uv.lock or conflicting migrations fail every job's
 setup with one line too, and are code failures.
+
+When every failed job of every failed run printed the RUNNER FAULT
+line of server/docker/ci/host-ports.sh, which names a host port the runner
+held before the job started anything, its job line quotes that line and a
+last line says no code failed:
+
+    no test id  run <id>: 1 job
+      guide commands (amd64)  step "The install ...": RUNNER FAULT: host port 443 ...
+    runner fault: every failed job printed RUNNER FAULT, a port the runner ...
+
+Of image.yml's last 100 runs, 2026-12-07 14:41 to 2026-12-09 01:03 UTC,
+#715's guide and checks jobs failed so on 5 of 25 westus2 runners and on
+none of 152 in other regions; the 3 failed jobs that were rerun passed on
+runners in other regions.
 
 PR #284's run 43054997286 failed 10 jobs at apt, and the lead read their
 logs by hand to find the mirror they all timed out on, which #285 fixed
