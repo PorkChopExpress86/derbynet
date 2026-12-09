@@ -526,8 +526,9 @@ def test_a_slow_camera_changed_twice_in_one_task_stops_once_with_no_read_waiting
     page.wait_for_function("g_recorder && g_recorder !== window.ring_seen")
     # one read: a camera opens once the one before it has stopped, so the
     # counts of the cameras closed above are fixed
-    counts = page.evaluate("[tracks_stopped, stopped_under_a_read]")
-    assert counts == [cameras, 0]
+    stopped, under_a_read = page.evaluate("[tracks_stopped, stopped_under_a_read]")
+    assert under_a_read == 0
+    assert stopped == cameras
 
 
 MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
