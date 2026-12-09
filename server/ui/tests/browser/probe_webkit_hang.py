@@ -1,6 +1,6 @@
-"""Two probes for #702, which no suite collects: pytest takes this file
+"""The probes for #702, which no suite collects: pytest takes this file
 only when it is named. Each runs a page in WebKit for RUN_S, its cases
-taking two arms in turn on every worker, and writes a line a case to
+taking its arms in turn on every worker, and writes a line a case to
 PROBE_LOG (var/probe-702/NAME.log by default).
 
 `test_a_page_with_no_app_code` opens WebKit's mock camera into a `<video>`,
@@ -35,8 +35,8 @@ the source checks looping in a second container under another prefix:
         -m browser -n 8 --count 200 -p no:cacheprovider \\
         ui/tests/browser/probe_webkit_hang.py::test_the_replay_page
 
-and count a log by arm and by worker, with Fisher's exact test on the two
-arms, one-sided for the first by name:
+and count a log by arm and by worker, with Fisher's exact test on its
+arms, on one side for the first by name:
 
     tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py LOG
 """
@@ -334,8 +334,8 @@ def test_the_replay_page(login, event):
 
 
 def fisher(a_bad, a_all, b_bad, b_all):
-    """Fisher's exact test on a 2x2 table of bad cases in two arms:
-    (two-sided p, one-sided p that the first arm has as many bad or more)."""
+    """Fisher's exact test of the bad cases in arm a against arm b: (p on
+    both sides, p that a has as many bad cases or more)."""
     bad, cases = a_bad + b_bad, a_all + b_all
 
     def chance(k):
@@ -354,7 +354,7 @@ def worker_order(worker):
 
 def summarize(text):
     """The report for a probe log: each arm's cases by how they ended, the
-    cases that did not end OK by worker, and Fisher's p on the two arms."""
+    cases that did not end OK by worker, and Fisher's p for a log of two arms."""
     ends, by_worker, arms = Counter(), Counter(), []
     for line in text.splitlines():
         _, worker, arm, kind, *_ = line.split(" ", 4) + [""]

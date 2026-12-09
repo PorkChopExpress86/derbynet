@@ -49,8 +49,8 @@ def test_each_probe_counts_its_own_cases(monkeypatch):
 
 
 def test_fishers_p_for_the_lady_tasting_tea():
-    """Fisher's own table: 3 of 4 cups right. The tables as likely or less
-    so are the 34 of 70 with 0, 1, 3 or 4 right; those with 3 or 4 are 17."""
+    """Fisher's own table, 3 of 4 cups right: 34 of the 70 tables are as
+    likely or less so, and 17 have as many right or more."""
     two, one = probe.fisher(3, 4, 1, 4)
 
     assert two == pytest.approx(34 / 70)
@@ -58,8 +58,8 @@ def test_fishers_p_for_the_lady_tasting_tea():
 
 
 def test_fishers_p_with_every_bad_case_in_one_arm():
-    """With all 8 bad cases in one of two arms of 240, the chance is
-    C(240, 8) / C(480, 8), and twice that on two sides."""
+    """With all 8 bad cases in the first arm, of 240 each, the chance is
+    C(240, 8) / C(480, 8), and that again for the other side."""
     one_arm = math.comb(240, 8) / math.comb(480, 8)
 
     assert probe.fisher(8, 240, 0, 240) == pytest.approx((2 * one_arm, one_arm))
