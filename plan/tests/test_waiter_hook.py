@@ -174,6 +174,14 @@ class WaitPastTheCall(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(decision(command), 'deny')
 
+    def test_a_long_call_timeout_still_caps_the_wait_at_170_s(self):
+        """The Bash tool moves the call to the background at 180 s whatever
+        its timeout (#556 module 13 retro)."""
+        for command in ('timeout 590 grep -m1 x <(tail -n +1 -F LOG)',
+                        'tools/detach.sh --wait LOG 590'):
+            with self.subTest(command=command):
+                self.assertEqual(decision(command, timeout=600000), 'deny')
+
     def test_a_wait_inside_the_call_runs(self):
         for command, timeout in (('timeout 110 tail -F log | grep -m1 x', None),
                                  ('tools/detach.sh --wait LOG 100', None),
