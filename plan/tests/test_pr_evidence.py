@@ -790,7 +790,7 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
                                  [f'line 1: It is as {words} it.'])
 
     def test_a_ruling_a_decision_and_the_present_tense_are_refused(self):
-        # The first five are merged lines: PRs 280 (two), 428, 353 and 313.
+        # From merged bodies, PRs 280 (two), 428, 353 and 313; 428's and 313's cut down.
         for line in ("That is the lead's ruling on #273.",
                      "The lead ruled each of these under D10/ADR-10 on #273.",
                      "They ran on CI's arm runner (no arm64 binfmt handler, lead's decision).",

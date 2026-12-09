@@ -219,7 +219,7 @@ It reads the lines `unquoted_lines(strict=True, lists=True)` keeps: code
 spans, closed ``` fences, ~~~ fences, a fence that never closes, HTML
 comments, <pre>, <code> and an indented code block are skipped, and a line
 indented four spaces or a tab under a list item, which GitHub draws inside
-the item, is read. Double-quoted text ("..." or curly quotes) that opens and
+the item, is read, with the limits read_lines names. Double-quoted text ("..." or curly quotes) that opens and
 closes on one line is blanked, so a body may quote a past line that way.
 Read as prose: a blockquote's text (its `>` markers come off), single-quoted
 text, and a double quote that runs onto the next line. The limits left: a
@@ -552,13 +552,20 @@ def read_lines(body: str, strict: bool = False,
     the renderer is assumed, since they act on a merge and cannot be read
     without one.
 
-    `lists`, with `strict`, keeps a line indented four spaces or a tab that
-    continues a list item: one below an item line, past blank lines,
-    indented lines and lazy continuation lines, until a line that is none of
-    these follows a blank. `gh api markdown` draws such a line inside the
-    item, and one indented after a paragraph and a blank line as code. The
-    limit left: a line indented six spaces or more after a blank under an
-    item, which GitHub draws as code inside the item, is kept too."""
+    `lists`, with `strict`, keeps a line indented four spaces or a tab while
+    a list runs: from an item line, through every following line, until a
+    line that is not blank, not indented four spaces and not an item comes
+    after a blank. `gh api markdown` draws a line kept so inside the item in
+    the forms the tests give, and one indented after a paragraph and a blank
+    line as code. The limits left, none of them in the last 400 merged
+    bodies: a line indented six spaces or more after a blank under an item,
+    a line after a block that ends the list with no blank before it (a
+    heading, a fence, an HTML block, a `>` line, or a `* * *` rule, which
+    also reads as an item), and one after a blank under an item whose marker
+    is four characters or wider (`100.`) are kept, though GitHub draws each
+    as code; and a continuation paragraph indented one to three spaces after
+    a blank ends the list, so a line indented under it is left out, though
+    GitHub draws it inside the item."""
     kept, openers, fence, raw_end = [], {}, None, None
     listed, after_blank = False, False
     for n, line in enumerate(body.splitlines(), 1):
