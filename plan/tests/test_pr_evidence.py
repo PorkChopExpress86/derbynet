@@ -439,12 +439,28 @@ class CiLoad(IssueStandIn, unittest.TestCase):
                 done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn(f'CI load at {PR_HEAD}, passed: {RUN}108', done.stdout)
-        for head in (PR_HEAD[:6], PR_HEAD[:7] + '0', PR_HEAD + '0'):
+        for head in (PR_HEAD[:6], PR_HEAD[:7] + '0', PR_HEAD + '0', PR_HEAD[1:9]):
             with self.subTest(head=head):
                 done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn(f'--head {head} is not the head of PR #421, {PR_HEAD}, nor its '
                               'first 7 or more hex digits', done.stderr)
+
+    def test_a_short_head_with_no_pr_accepts_the_run_at_the_head_it_starts(self):
+        """A run's name holds the full sha; `--head 0a68d752` with no `--pr`
+        refused it as not at the PR's head (#556 module 15 retro)."""
+        self.runs(**{'109': CI_LOAD_RUN})
+        for head in (HEAD[:7], HEAD[:8], HEAD.upper()):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}109\n', head=head)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'CI load at {HEAD}, passed: {RUN}109', done.stdout)
+        for head in (HEAD[:6], HEAD[1:9], HEAD[:7] + '0'):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}109\n', head=head)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f"not load evidence, 'CI load at {HEAD}' is not at the PR's head "
+                              f"{head}: {RUN}109", done.stdout)
 
     def test_a_body_naming_only_commits_before_the_last_is_refused(self):
         """#347's draft named c355c7c5 and described its barrier after
@@ -772,6 +788,35 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
                 self.assertEqual(TOOL.lead_choices(f'It is as {words} it.\n'),
                                  [f'line 1: It is as {words} it.'])
 
+    def test_a_ruling_a_decision_and_the_present_tense_are_refused(self):
+        # The first five are merged lines: PRs 280 (two), 428, 353 and 313.
+        for line in ("That is the lead's ruling on #273.",
+                     "The lead ruled each of these under D10/ADR-10 on #273.",
+                     "They ran on CI's arm runner (no arm64 binfmt handler, lead's decision).",
+                     "- **Calls approved by the lead (D101 doesn't spell these out):**",
+                     "Per the lead, it is read as the pages of #41 to #50.",
+                     "(D148; the lead decided this split)", "(D148; lead chose it)",
+                     "It is as the lead chooses.", "It is as the lead picks.",
+                     "It is as the lead approves.", "It was chosen by the lead.",
+                     "It was picked by the lead.", "It was preferred by the lead.",
+                     "It was decided by the lead.", "It was ruled by the lead."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
+
+    def test_a_line_indented_under_a_list_item_is_read(self):
+        # `gh api markdown` draws each line of the first three bodies inside
+        # the item, and the indented line after a paragraph and a blank as code.
+        for body, n in (("- Outer item:\n    - the lead chose option A for the split.\n", 2),
+                        ("- Outer item.\n\n    the lead chose this split.\n", 3),
+                        ("- Outer item\nlazy line\n\tthe lead chose this split.\n", 3)):
+            with self.subTest(body=body):
+                self.assertEqual([found.split(':')[0] for found in TOOL.lead_choices(body)],
+                                 [f'line {n}'])
+        for body in ("A paragraph.\n\n    the lead chose this split.\n",
+                     "- An item.\n\nA paragraph.\n\n    the lead chose this split.\n"):
+            with self.subTest(body=body):
+                self.assertEqual(TOOL.lead_choices(body), [])
+
     def test_other_lines_that_name_the_lead_or_an_option_pass(self):
         """The first three are merged bodies' lines (PRs 701, 690, 708)."""
         body = ("The lead's wait loops were blocked by the hook.\n"
@@ -781,6 +826,7 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
                 "It said “the lead chose this split” too.\n"
                 "AGENT-BRIEF's example, `the lead's choice B`, is in a code span.\n"
                 "The choice I see is D148, and option -n stays.\n"
+                "A mislead decision could lead to a ruling.\n"
                 "```\nthe lead chose option A\n```\n"
                 "~~~\nthe lead chose option A\n~~~\n")
         self.assertEqual(TOOL.lead_choices(body), [])
