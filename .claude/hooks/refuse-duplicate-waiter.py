@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse hook: refuse a background Bash command while the same command
 already runs in the background, a foreground `until` or `while` loop that
-sleeps, and a foreground `timeout` over 170 s on a followed log.
+sleeps, and a foreground wait on a log longer than the call can block: a
+`timeout` on a followed log, or `detach.sh --wait`, over 170 s or over the
+call's own timeout less 10 s.
 
 #446, #400, #470 and #48 each started a second background waiter on a run
 already being waited on (their retro lists), and each copy later woke the
@@ -29,12 +31,21 @@ background at 180 s whatever the call's own timeout, so it no longer blocks
 and a second copy follows. #556 module 13's implementer typed
 `timeout 590 grep -m1 ... <(tail -n +1 -F LOG)` with a 600 s call timeout
 twice, both moved at 180 s, then duplicated (#556 module 13 retro), as
-module 11's had. `timeout 170` returns in the foreground, exit 124 meaning
-not yet, and so does `server/tools/detach.sh --wait LOG` (160 s). A
+module 11's had. `timeout 170` in a call with a 180 s timeout returns in
+the foreground, exit 124 meaning not yet, and so does
+`server/tools/detach.sh --wait LOG` (160 s). A
 `timeout` and a follow in two commands joined by `;`, `&&`, `||`, `&` or a
 newline are left alone (PR 708's review). So are a follow the hook cannot
 see: inside `bash -c '...'`, a duration in a variable (`timeout $T`), and
 `docker logs -f` or `journalctl -f`.
+
+The call's own timeout bounds a wait too: the Bash tool's default is 120 s,
+so a call that sets none ends before `timeout 170` or `detach.sh --wait
+LOG`'s 160 s do. #702's implementers sent four `timeout 170` waits and a
+first wait with no call timeout, and each left a stray waiter whose
+notification read as the run's end (#702 retro). A wait passes when it is
+at most the call's timeout (default DEFAULT_CALL_S) less MARGIN_S, and at
+most 170 s; `detach.sh --wait LOG SECONDS` waits SECONDS, 160 without.
 
 A hook matched on `Bash` alone also gets each Monitor command, named
 `Bash` and with only its command and description, so the loop rule
@@ -67,6 +78,13 @@ UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 LIST_SEPARATOR = re.compile(r"\|\||&&|;|\n|(?<![>&|])&(?![>&])")
 MOVED_AT = 180
 MAX_WAIT = 170
+# The Bash tool's timeout when a call gives none, and the room a wait leaves
+# under the call's timeout for the commands around it.
+DEFAULT_CALL_S = 120
+MARGIN_S = 10
+# `detach.sh --wait LOG [SECONDS]`, and its default (server/tools/detach.sh).
+DETACH_WAIT = re.compile(r"(?<![\w-])(?:\S*/)?detach\.sh\s+--wait\s+\S+(?:\s+(\d+))?")
+DETACH_DEFAULT = 160
 
 
 def waits(code):
@@ -86,12 +104,22 @@ def waits(code):
     return False
 
 
-def follows_too_long(code):
+def bound(tool_input):
+    """The longest foreground wait the call allows, in seconds."""
+    try:
+        call_s = float(tool_input.get("timeout")) / 1000
+    except (TypeError, ValueError):
+        call_s = DEFAULT_CALL_S
+    return min(MAX_WAIT, call_s - MARGIN_S)
+
+
+def follows_too_long(code, limit=MAX_WAIT):
     """Whether a simple command or pipeline of `code` follows a log under a
-    `timeout` longer than MAX_WAIT."""
+    `timeout` longer than `limit`, or runs `detach.sh --wait` for longer."""
     return any(
         FOLLOW.search(part)
-        and any(float(match[1]) * UNIT[match[2]] > MAX_WAIT for match in TIMEOUT.finditer(part))
+        and any(float(match[1]) * UNIT[match[2]] > limit for match in TIMEOUT.finditer(part))
+        or any(int(match[1] or DETACH_DEFAULT) > limit for match in DETACH_WAIT.finditer(part))
         for part in LIST_SEPARATOR.split(code))
 
 
@@ -145,13 +173,17 @@ def main():
     tool_input = call.get("tool_input") or {}
     command = tool_input.get("command") or ""
     if tool_input.get("run_in_background") is not True:
-        if follows_too_long(code_of(command)):
+        limit = bound(tool_input)
+        if follows_too_long(code_of(command), limit):
             deny(
-                f"A foreground timeout over {MAX_WAIT} s on a followed log is moved to "
-                f"the background at {MOVED_AT} s, whatever the call's own timeout, where it is "
-                "one more waiter (#556 module 13 retro). Wait with `timeout "
-                f"{MAX_WAIT} ...` and call it again on exit 124, or with "
-                "`server/tools/detach.sh --wait LOG`."
+                f"This call blocks for at most {limit:g} s: its timeout (the Bash tool's "
+                f"default is {DEFAULT_CALL_S} s) less {MARGIN_S} s, and never past {MAX_WAIT} s, "
+                f"since the tool moves a foreground call to the background at {MOVED_AT} s. "
+                "A longer wait on a log ends up in the background as one more waiter "
+                "(#556 module 13 and #702 retros). Wait with `timeout N ...` or "
+                "`server/tools/detach.sh --wait LOG N`, N at most that bound, or give the "
+                "call a timeout of N + 10 s and up to 180 s, and call it again on exit 124 "
+                "or `running`."
             )
             return
         if waits(code_of(command)):

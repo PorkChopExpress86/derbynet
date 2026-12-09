@@ -2,7 +2,8 @@
 `while` loop that sleeps, the waiter #409, #463 and the #494 and #499
 retros typed on a run's log, as #500 did (#500 retro), and a foreground
 `timeout` over 170 s on a followed log, which #556 module 13 typed twice
-(#556 module 13 retro).
+(#556 module 13 retro), or over the call's own timeout less 10 s, as #702's
+`timeout 170` waits in calls of the default 120 s were (#702 retro).
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
@@ -32,10 +33,13 @@ WAITERS = (
 )
 
 
-def decision(command, background=False, tool='Bash'):
-    """The hook's decision for a call: 'deny', or None to let it run."""
+def decision(command, background=False, tool='Bash', timeout=None):
+    """The hook's decision for a call: 'deny', or None to let it run.
+    `timeout` is the call's, in ms; None sends none, as the default 120 s."""
     call = {'tool_name': tool,
             'tool_input': {'command': command, 'run_in_background': background}}
+    if timeout is not None:
+        call['tool_input']['timeout'] = timeout
     done = subprocess.run([sys.executable, '-I', str(HOOK)], input=json.dumps(call),
                           capture_output=True, text=True, check=True)
     if not done.stdout:
@@ -123,6 +127,7 @@ class LongFollow(unittest.TestCase):
                 self.assertEqual(decision(command), 'deny')
 
     def test_a_follow_of_170_s_or_less_a_long_run_and_the_background_run(self):
+        """Each in a call with a 180 s timeout."""
         for command in ('timeout 170 grep -m1 -E "x|exit" <(tail -n +1 -f LOG)',
                         'timeout 2m tail -F log | grep -m1 x',
                         'timeout 600 uv run pytest -n auto',
@@ -134,10 +139,42 @@ class LongFollow(unittest.TestCase):
                         'timeout 590 make & tail -f log',
                         "echo 'timeout 590 tail -F log'"):
             with self.subTest(command=command):
-                self.assertIsNone(decision(command))
+                self.assertIsNone(decision(command, timeout=180000))
         for command in self.TYPED:
             with self.subTest(command=command):
                 self.assertIsNone(decision(command, background=True))
+
+
+class WaitPastTheCall(unittest.TestCase):
+    """A wait on a log longer than the call's own timeout less 10 s: the
+    Bash tool's default is 120 s, and #702's implementers sent `timeout 170`
+    waits in calls that set none, each one leaving a stray waiter (#702
+    retro)."""
+
+    # A wait of the shape #702's implementers sent.
+    TYPED = ('timeout 170 grep -m1 -E "^chain exit|STOP" '
+             '<(tail -n +1 -f ~/.cache/derbynet-drafts/702/pr3/chain.out)')
+
+    def test_a_wait_past_the_default_call_timeout_is_refused(self):
+        for command in (self.TYPED,
+                        'timeout 111 tail -F log | grep -m1 x',
+                        'server/tools/detach.sh --wait ~/.cache/derbynet-drafts/702/pr4/chain.out',
+                        'cd server && tools/detach.sh --wait "$LOG" 150'):
+            with self.subTest(command=command):
+                self.assertEqual(decision(command), 'deny')
+        self.assertEqual(decision(self.TYPED, timeout=120000), 'deny')
+        self.assertEqual(decision('tools/detach.sh --wait LOG', timeout=165000), 'deny')
+
+    def test_a_wait_inside_the_call_runs(self):
+        for command, timeout in (('timeout 110 tail -F log | grep -m1 x', None),
+                                 ('tools/detach.sh --wait LOG 100', None),
+                                 (self.TYPED, 180000),
+                                 ('tools/detach.sh --wait LOG', 170000),
+                                 ('tools/detach.sh LOG uv run pytest', None),
+                                 ('timeout 300 make', None)):
+            with self.subTest(command=command, timeout=timeout):
+                self.assertIsNone(decision(command, timeout=timeout))
+        self.assertIsNone(decision('tools/detach.sh --wait LOG', background=True))
 
 
 class MonitorWatch(unittest.TestCase):
