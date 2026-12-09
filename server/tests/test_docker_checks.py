@@ -881,8 +881,8 @@ def test_a_port_held_by_no_listener_is_free(tmp_path, taken_port):
 
 
 def listener(port: int = 0) -> socket.socket:
-    """A socket listening on 127.0.0.1:<port>, which another such socket may
-    share."""
+    """A socket listening on the loopback address at <port>, which another
+    such socket may share."""
     held = socket.socket()
     held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     held.bind(("127.0.0.1", port))
@@ -897,7 +897,7 @@ def holder(held: socket.socket) -> str:
 def test_on_a_runner_a_taken_readme_port_is_a_runner_fault(tmp_path):
     """On a CI runner, where the job has started nothing yet, the port is
     the runner's fault, named by each listening socket's owner and inode
-    (#715): two sockets share it here."""
+    (#715): sockets that share the port here."""
     with listener() as first, listener(first.getsockname()[1]) as second:
         port = first.getsockname()[1]
         done = run_checks(
@@ -1265,20 +1265,18 @@ def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-HOST_PORTS = CHECKS.parent / "host-ports.sh"
-
-
 def sourced() -> frozenset[str]:
     """The functions of host-ports.sh, which checks.sh sources."""
-    return frozenset(FUNCTION_DEF.findall(HOST_PORTS.read_text()))
+    return frozenset(
+        FUNCTION_DEF.findall((CHECKS.parent / "host-ports.sh").read_text())
+    )
 
 
 def test_checks_sh_runs_no_host_tool_beyond_the_baseline():
     """Nor does host-ports.sh, which it sources, whose functions it runs."""
     assert '. "$ROOT/server/docker/ci/host-ports.sh"' in CHECKS.read_text()
-    found = host_tools(CHECKS.read_text(), sourced()) + host_tools(
-        HOST_PORTS.read_text()
-    )
+    sourced_file = (CHECKS.parent / "host-ports.sh").read_text()
+    found = host_tools(CHECKS.read_text(), sourced()) + host_tools(sourced_file)
     assert found == [], (
         "run it in the dev image with in_dev (`in_dev curl ...`, `... | in_dev"
         " -i jq ...`); a tool that must stay on the host goes to the owner"
