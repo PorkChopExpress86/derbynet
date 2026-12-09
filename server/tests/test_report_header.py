@@ -68,8 +68,10 @@ def test_an_untracked_file_under_the_rootdir_is_named(request, tmp_path):
     hook = _hook(request.config)
     assert f"head: {head}" in hook(SimpleNamespace(rootpath=root))
     (root / "probe_x.py").write_text("x = 1\n")
+    (root / "ui" / "tests" / "browser").mkdir(parents=True)
+    (root / "ui" / "tests" / "browser" / "probe_y.py").write_text("y = 1\n")
     lines = hook(SimpleNamespace(rootpath=root))
-    assert f"head: {head} with 1 untracked file(s)" in lines
+    assert f"head: {head} with 2 untracked file(s)" in lines
 
 
 def _hook(config):
