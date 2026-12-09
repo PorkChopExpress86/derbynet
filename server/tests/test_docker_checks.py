@@ -746,6 +746,8 @@ def run_checks(tmp_path: Path, *args: str, **env: str) -> subprocess.CompletedPr
     (bin_dir / "docker").chmod(0o755)
     env = {
         **os.environ,
+        # Off a CI runner, unless a test says otherwise.
+        "GITHUB_ACTIONS": "",
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "RUNNER_TEMP": str(tmp_path),
         **env,
@@ -876,6 +878,82 @@ def test_a_port_held_by_no_listener_is_free(tmp_path, taken_port):
             README_HTTPS_PORT="0",
         )
     assert "is taken" not in done.stderr
+
+
+def listener(port: int = 0) -> socket.socket:
+    """A socket listening on the loopback address at <port>, which another
+    such socket may share."""
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    held.bind(("127.0.0.1", port))
+    held.listen()
+    return held
+
+
+def holder(held: socket.socket) -> str:
+    return f"uid {os.getuid()}, socket inode {os.fstat(held.fileno()).st_ino}"
+
+
+def test_on_a_runner_a_taken_readme_port_is_a_runner_fault(tmp_path):
+    """On a CI runner, where the job has started nothing yet, the port is
+    the runner's fault, named by each listening socket's owner and inode
+    (#715): sockets that share the port here."""
+    with listener() as first, listener(first.getsockname()[1]) as second:
+        port = first.getsockname()[1]
+        done = run_checks(
+            tmp_path,
+            "readme-compose",
+            README_HTTP_PORT="0",
+            README_HTTPS_PORT=str(port),
+            GITHUB_ACTIONS="true",
+        )
+        held = sorted([holder(first), holder(second)], key=lambda h: int(h.split()[-1]))
+    assert done.returncode == 1
+    found = re.fullmatch(
+        rf"RUNNER FAULT: host port {port} was taken before this job started anything,"
+        r" by (.*)\. The runner failed, not the PR: rerun the job \(#715\)\.\n",
+        done.stderr,
+    )
+    assert found, done.stderr
+    assert sorted(found[1].split("; "), key=lambda h: int(h.split()[-1])) == held
+
+
+def test_on_a_runner_free_readme_ports_are_no_fault(tmp_path):
+    done = run_checks(
+        tmp_path,
+        "readme-compose",
+        README_HTTP_PORT="0",
+        README_HTTPS_PORT="0",
+        GITHUB_ACTIONS="true",
+    )
+    assert "RUNNER FAULT" not in done.stderr
+    assert any(c.startswith("compose") for c in docker_calls(tmp_path))
+
+
+def test_a_host_with_no_tcp6_table_still_names_the_holder(tmp_path):
+    """A host booted with ipv6.disable=1 has no /proc/net/tcp6; both
+    callers assign port_holder's output under set -e."""
+    text = (CHECKS.parent / "host-ports.sh").read_text()
+    assert "/proc/net/tcp6" in text
+    copy = tmp_path / "host-ports.sh"
+    copy.write_text(text.replace("/proc/net/tcp6", str(tmp_path / "no-tcp6")))
+    with listener() as held:
+        port = held.getsockname()[1]
+        done = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail\n. "$1"\nh="$(port_holder {port})"\necho "$h"',
+                "-",
+                str(copy),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == f"{holder(held)}\n"
 
 
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
@@ -1213,8 +1291,19 @@ def host_tools(text: str, functions: frozenset[str] = frozenset()) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def sourced() -> frozenset[str]:
+    """The functions of host-ports.sh, which checks.sh sources."""
+    return frozenset(
+        FUNCTION_DEF.findall((CHECKS.parent / "host-ports.sh").read_text())
+    )
+
+
 def test_checks_sh_runs_no_host_tool_beyond_the_baseline():
-    assert host_tools(CHECKS.read_text()) == [], (
+    """Nor does host-ports.sh, which it sources, whose functions it runs."""
+    assert '. "$ROOT/server/docker/ci/host-ports.sh"' in CHECKS.read_text()
+    sourced_file = (CHECKS.parent / "host-ports.sh").read_text()
+    found = host_tools(CHECKS.read_text(), sourced()) + host_tools(sourced_file)
+    assert found == [], (
         "run it in the dev image with in_dev (`in_dev curl ...`, `... | in_dev"
         " -i jq ...`); a tool that must stay on the host goes to the owner"
         " first, since HOST_BASELINE already reaches past D146's list"
@@ -1238,7 +1327,7 @@ def test_a_host_curl_added_to_checks_sh_is_found():
     at = text.index("check_tls() {\n") + len("check_tls() {\n")
     added = text[:at] + '    curl -m 120 -sS "http://127.0.0.1/"\n' + text[at:]
     line = added[:at].count("\n") + 1
-    assert host_tools(added) == [f"{line}: curl"]
+    assert host_tools(added, sourced()) == [f"{line}: curl"]
 
 
 def test_each_way_of_running_a_tool_on_the_host_is_found():
