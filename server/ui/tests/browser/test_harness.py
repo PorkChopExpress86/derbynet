@@ -2518,28 +2518,27 @@ def test_the_renderer_guard_stops_when_the_close_raises(
 def test_a_renderer_that_never_answers_the_close_ends_with_its_page(
     browser, live_server, page_errors, event
 ):
-    """WebKit closes a context without waiting for its renderers. One that
-    never answers the close, here stopped, as one that hangs as it closes
-    (#702), would live on under every later test, whose guard takes it for
-    an earlier test's and never kills it: the page's teardown ends it."""
-    if browser.browser_type.name != "webkit":
-        return
+    """WebKit closes a context without waiting for its renderers. A
+    renderer that never answers the close, here stopped, as a renderer that
+    hangs as it closes (#702), would live on under every later test, whose
+    guard takes it for an earlier test's and never kills it: the page's
+    teardown ends it. A Chromium page has no such renderer."""
     opened = open_page(browser, live_server, page_errors)
     page = next(opened)
     page.goto("/login/")
-    own = set(renderers(os.getpid())) - page.renderer_guard.before
-    assert own
+    own = set(renderers(os.getpid())) - getattr(page.renderer_guard, "before", set())
+    assert bool(own) == (browser.browser_type.name == "webkit")
     for pid in own:
         os.kill(pid, signal.SIGSTOP)
     # A stopped page answers no read.
     page.timed_out = True
     with pytest.raises(StopIteration):
         next(opened)
-    # A killed renderer stays a zombie until the browser reaps it.
-    deadline = time.monotonic() + 5
-    while own & set(renderers(os.getpid())) and time.monotonic() < deadline:
+    # A killed renderer is still listed until the browser reaps it.
+    reaped_by = time.monotonic() + 5
+    while own & set(renderers(os.getpid())):
+        assert time.monotonic() < reaped_by, f"{own} outlived the page's close"
         time.sleep(0.1)
-    assert own & set(renderers(os.getpid())) == set()
 
 
 def test_the_renderer_guard_stops_when_the_setup_raises(
