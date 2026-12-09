@@ -215,6 +215,40 @@ def test_a_camera_stops_while_its_videos_still_hold_it(login, event):
     assert stops[-2:] == [[True, True], [True, True]]
 
 
+def test_a_closed_camera_leaves_the_preview_with_no_stream(login, event):
+    page = login("RaceCoordinator")
+    open_replay(page)
+
+    page.evaluate("close_camera()")
+
+    page.wait_for_function("document.getElementById('preview').srcObject === null")
+
+
+@pytest.mark.chromium_only(
+    reason="it gives the preview another stream while its camera's track is "
+    "live, which hung Playwright's WebKit now and then under load (#702)"
+)
+def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
+    login, event
+):
+    """A stream the preview takes while the camera before it is still
+    closing, as a Remote Camera's can, stays in the preview once that
+    camera has stopped."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+
+    page.evaluate(
+        "() => { const preview = document.getElementById('preview');"
+        " window.__old = preview.srcObject; window.__next = __old.clone();"
+        " close_camera(); preview.srcObject = __next; }"
+    )
+
+    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
+    # one read: the page is done with the preview in the task that stopped
+    # the camera, which the wait above came after.
+    assert page.evaluate("document.getElementById('preview').srcObject === __next")
+
+
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
     page = login("RaceCoordinator")
     first, second = cameras(page)

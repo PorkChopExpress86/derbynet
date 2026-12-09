@@ -308,12 +308,17 @@ function close_camera(keep_ring) {
   show_stream_info('');
   var preview = replay_el('preview');
   var stream = preview.srcObject;
-  preview.srcObject = null;
   // The tracks stop once the ring's reader has ended (CircularFrameBuffer),
-  // and the next camera opens after that.
+  // and the next camera opens after that. The preview and the ring's video
+  // give the stream up only once its tracks have stopped: a video that
+  // gave up a stream whose tracks were live hung Playwright's WebKit for
+  // good, now and then under load (#702,
+  // test_replay.py::test_a_camera_stops_while_its_videos_still_hold_it).
+  // A preview that took another stream meanwhile keeps it.
   var ended = g_recorder ? g_recorder.end_stream() : Promise.resolve();
   var stopped = ended.then(function () {
     if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+    if (preview.srcObject === stream) preview.srcObject = null;
   });
   g_camera_request = g_camera_request.then(function () { return stopped; });
   if (g_remote_poller) {
@@ -321,7 +326,7 @@ function close_camera(keep_ring) {
     g_remote_poller = null;
   }
   if (keep_ring) return;
-  if (g_recorder) g_recorder.release();
+  if (g_recorder) stopped.then(g_recorder.release);
   g_recorder = null;
 }
 
