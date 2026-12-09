@@ -2468,9 +2468,9 @@ def test_a_renderer_kill_the_teardown_reads_nothing_after_fails_the_test(
 def test_the_teardown_reads_nothing_from_a_page_closed_off_http(
     browser, live_server, page_errors, event
 ):
-    """A page that is no http document is not the server's to read, and one
-    the test closed can't be read: the teardown of a page closed on
-    about:blank ends clean."""
+    """A page that is no http document is not the server's to read, and a
+    closed page can't be read: the teardown of a page closed on about:blank
+    ends clean."""
     opened = open_page(browser, live_server, page_errors)
     page = next(opened)
     page.close()
