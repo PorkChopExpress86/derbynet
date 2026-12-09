@@ -2431,7 +2431,13 @@ def test_the_page_fixture_ends_a_teardown_read_the_page_never_answers(
     opened = open_page(browser, live_server, page_errors)
     page = next(opened)
     page.goto("/login/")
-    page.evaluate("() => { setTimeout(() => { for (;;) {} }, 0); }")
+    # The teardown's read must come once the script spins: under load, a
+    # read sent just after the timer was set ran before it fired, and got
+    # its answer.
+    with page.expect_console_message(lambda message: message.text == "spinning"):
+        page.evaluate(
+            "() => { setTimeout(() => { console.log('spinning'); for (;;) {} }, 0); }"
+        )
     with pytest.raises(
         AssertionError, match=r"stopped answering for 1 s \(the teardown's read\)"
     ):
