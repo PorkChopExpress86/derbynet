@@ -102,7 +102,9 @@ name, and a plain run is refused. The ticket's body and title do not say
 reliably that it is a flake ticket (#373 and #407 both name the flag), so
 the caller says it (plan/implement-all-tickets.md, step 3.2). The head is
 `--head SHA`, or PR N's head as GitHub reads it with `--pr N`; given both,
-they must match. It is labelled CI load: extra evidence until the owner
+`--head` must be PR N's head or its first 7 or more hex digits, as a
+hand-off header's sha is (PR 716's `--head 2d7d39ff` was refused: #556
+module 15 retro). It is labelled CI load: extra evidence until the owner
 amends D85, never a local load run. Other links to runs in the body are not
 read.
 
@@ -196,6 +198,21 @@ does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
 `GH` stands in for gh: it is run with the body's path and the head (or an
 empty word), and its output and exit code are the check's.
 
+`--check` also refuses a line of prose that rests a choice on the lead's
+message: "the lead" (or "the lead's"), at most one word, then chose,
+chosen, choice, picked, pick, preferred, prefers, preference, approved or
+approval, or a bare option letter, "option" or "choice" before a capital A
+to H (I is the pronoun: "the choice I see"). A reviewer sees no message
+from the lead, so the line cites the decision the choice rests on and the
+ticket (`D10`, `#272`; plan/AGENT-BRIEF.md). #272's docstring said "the
+lead's choice B", and PR 716's draft "(D148; the lead chose this split,
+option A)" and "since the lead preferred the two maps" (#556 module 15
+retro). A cite beside it clears nothing, unlike the claims check's own
+lead-credit rule: PR 716's line cited D148. Code spans, fences and quoted
+text are not read, so a body may quote such a line. The limits left: a
+choice credited in other words ("the lead's ruling", "the lead went with")
+passes, as does "the lead" and its verb more than one word apart.
+
 Given <issue>, `--check` also refuses a body over 40 lines, the most
 plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
 first body ran to 42, and #556 module 10's draft to 42 after its own
@@ -224,10 +241,11 @@ that is no merge, on a ranking row of #556 it does not name, on a CI load
 item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
-head, on a `--head` that is not PR N's head, on a placeholder, on a closing
-keyword for another issue, on a body that names <issue> in no closing keyword
-and no "Part of", on a failed claims check, or when the issue, the PR or a
-run cannot be read.
+head, on a `--head` that is not PR N's head or its first 7 or more digits,
+on a line that rests a choice on the lead's message, on a placeholder, on a
+closing keyword for another issue, on a body that names <issue> in no
+closing keyword and no "Part of", on a failed claims check, or when the
+issue, the PR or a run cannot be read.
 """
 
 import argparse
@@ -313,6 +331,13 @@ UNFINISHED = re.compile(
     re.IGNORECASE,
 )
 SHA_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")
+# A choice rested on the lead's message, or a bare option letter (#556
+# module 15 retro). Quoted text is blanked first, so a body may quote one.
+LEAD_CHOICE = re.compile(
+    r"(?i:\bthe lead(?:'s|’s)?\s+(?:\w+\s+)?(?:chose|chosen|choice|picked|pick|preferred"
+    r"|prefers|preference|approved|approval)\b)|\b(?i:option|choice)\s+[A-H]\b"
+)
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 # The line a hand-off log starts with, as the fork's merged bodies and saved
 # logs write it (`cwd X HEAD S`, `cwd: X  HEAD: S`, `cwd=X head=S`, `# HEAD S`,
 # `HEAD: S`, `HEAD S`, `worktree X head S`, ...); tools/detach.sh prints
@@ -741,6 +766,14 @@ def unfinished(body: str) -> list[str]:
             if UNFINISHED.search(line)]
 
 
+def lead_choices(body: str) -> list[str]:
+    """Each line of prose that rests a choice on the lead's message, as
+    `line N: <the line>`."""
+    lines = body.splitlines()
+    return [f"line {n}: {lines[n - 1].strip()}" for n, line in unquoted_lines(body, strict=True)
+            if LEAD_CHOICE.search(QUOTED.sub("\0", line))]
+
+
 def local_paths(body: str) -> list[str]:
     """Each local file the prose cites, code spans included, as `line N: PATH`:
     not in a blockquote, which quotes output, nor in an HTML comment."""
@@ -969,8 +1002,10 @@ def main(argv: list[str]) -> int:
     head, commits, chain = args.head, [], merge_chain
     if args.pr:
         real = pr_head(args.pr)
-        if head and head != real:
-            sys.exit(f"pr-evidence: --head {head} is not the head of PR #{args.pr}, {real}")
+        if head and not (SHA_TOKEN.fullmatch(head.casefold())
+                         and real.startswith(head.casefold())):
+            sys.exit(f"pr-evidence: --head {head} is not the head of PR #{args.pr}, {real}, "
+                     "nor its first 7 or more hex digits")
         head = real
         commits = pr_commits(args.pr)
 
@@ -1030,6 +1065,11 @@ def main(argv: list[str]) -> int:
     for found in running:
         print(f"a run not ended as a result, {found}: fill in its result, or move it "
               "under ## Still open")
+    credited = lead_choices(body)
+    for found in credited:
+        print(f"rests a choice on the lead's message, {found}: cite the decision it rests on "
+              "and the ticket instead (`D10`, `#272`), since a reviewer sees no message from "
+              "the lead (plan/AGENT-BRIEF.md)")
     local = local_paths(body)
     for found in local:
         print(f"a local file no reviewer can open, {found}: paste what it holds in a fence "
@@ -1058,8 +1098,8 @@ def main(argv: list[str]) -> int:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or local or stale or stale_heads or refused or claims_failed
-                 or ranking_failed) else 0
+                 or running or credited or local or stale or stale_heads or refused
+                 or claims_failed or ranking_failed) else 0
 
 
 if __name__ == "__main__":

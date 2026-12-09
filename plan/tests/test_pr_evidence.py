@@ -429,6 +429,23 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn(f'--head {HEAD} is not the head of PR #421, {PR_HEAD}', done.stderr)
 
+    def test_a_short_head_counts_as_the_prs_head_it_starts(self):
+        """PR 716's `--head 2d7d39ff --pr 716` was refused as not the head
+        2d7d39ff1eba...; a short head is 7 hex digits or more, as a hand-off
+        header's sha is (#556 module 15 retro)."""
+        self.runs(**{'108': {**CI_LOAD_RUN, 'display_title': f'CI load at {PR_HEAD}'}})
+        for head in (PR_HEAD[:7], PR_HEAD[:8], PR_HEAD[:12].upper()):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'CI load at {PR_HEAD}, passed: {RUN}108', done.stdout)
+        for head in (PR_HEAD[:6], PR_HEAD[:7] + '0', PR_HEAD + '0'):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f'--head {head} is not the head of PR #421, {PR_HEAD}, nor its '
+                              'first 7 or more hex digits', done.stderr)
+
     def test_a_body_naming_only_commits_before_the_last_is_refused(self):
         """#347's draft named c355c7c5 and described its barrier after
         9ae2c6a4 had changed it; the merge of master after it is no code of
@@ -718,6 +735,44 @@ class CheckRefuses(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ['unfilled placeholder, line 11: LOOP-OUTPUT'])
+
+
+class LeadChoice(IssueStandIn, unittest.TestCase):
+    # A line that rests a choice on the lead's message: #272's docstring
+    # (AGENT-BRIEF quotes it), PR 716's draft, and PR 711's merged line,
+    # which cites D148 as PR 716's first line does (#556 module 15 retro).
+    REFUSED = (
+        "- The banner title wraps on a phone (the lead's choice B).",
+        "- The loop body moves to `_standings_line()` (D148; the lead chose this split, option A).",
+        "- It takes `groups` and `subgroups` apart, since the lead preferred the two maps.",
+        "- `import_derbynet()` calls three helpers (D148; the lead approved the split and the names):",
+    )
+
+    def test_272s_716s_and_711s_wordings_are_refused(self):
+        for line in self.REFUSED:
+            with self.subTest(line=line):
+                done = self.check(evidence(KEYS) + '\n' + line + '\n')
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.splitlines()[1:], [
+                    f"rests a choice on the lead's message, line 10: {line}: cite the decision "
+                    "it rests on and the ticket instead (`D10`, `#272`), since a reviewer sees "
+                    "no message from the lead (plan/AGENT-BRIEF.md)"])
+
+    def test_a_bare_option_letter_is_refused(self):
+        for line in ('Option B wraps the title.', 'We took choice C.', "The lead picked it."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
+
+    def test_other_lines_that_name_the_lead_or_an_option_pass(self):
+        """The first three are merged bodies' lines (PRs 701, 690, 708)."""
+        body = ("The lead's wait loops were blocked by the hook.\n"
+                "They are listed in the lead's report.\n"
+                "Memory: `lead-blocking-wait` is folded into `lead-waits-in-turn`.\n"
+                'PR 716\'s draft said "the lead preferred the two maps".\n'
+                "AGENT-BRIEF's example, `the lead's choice B`, is in a code span.\n"
+                "The choice I see is D148, and option -n stays.\n"
+                "```\nthe lead chose option A\n```\n")
+        self.assertEqual(TOOL.lead_choices(body), [])
 
 
 class LocalPaths(IssueStandIn, unittest.TestCase):
