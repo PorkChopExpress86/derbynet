@@ -19,7 +19,6 @@ from racing.services.standings import current_award as current_speed_award
 from racing.services.standings import standings_snapshot
 from roster.models import (
     Group,
-    GroupConstituent,
     GroupConstituentSubgroup,
     Racer,
     Subgroup,
@@ -71,13 +70,7 @@ def _eligibility(event):
     )
     every_group = [g.pk for g in groups]
     every_subgroup = [s.pk for s in subgroups]
-    constituents: dict[int, list[int]] = {}
-    for aggregate, constituent in (
-        GroupConstituent.objects.filter(event=event)
-        .order_by("id")
-        .values_list("aggregate_id", "constituent_id")
-    ):
-        constituents.setdefault(aggregate, []).append(constituent)
+    constituents = structure.aggregate_constituents(event)
     filters: dict[int, list[int]] = {}
     for aggregate, subgroup in (
         GroupConstituentSubgroup.objects.filter(event=event)

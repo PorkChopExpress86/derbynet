@@ -1,14 +1,10 @@
 module	lines	statements	unreached	vulture	dead	dead names	duplicate blocks	long functions	wrappers	one-caller wrappers	names only tests read
 racing/models.py	400	173	0	47	0		2		0		
 ui/static/timer/js/mobile.js	188	0	0	0	0		2		0		
-racing/services/schedule.py	234	95	5	0	0		1		0		
 core/models.py	289	136	4	22	0		1		0		
 racing/services/heats.py	518	255	4	13	0		0		1	set_racing (1 caller, 12 in tests)	cancel_running_round (server/racing/services/tests/test_heats.py)
 ui/dashboard/presenter.py	474	232	4	9	0		0	present (54)	0		
 awards/models.py	146	35	2	4	0		1		0		
-racing/services/reschedule.py	567	197	1	0	0		1		0		
-racing/services/standings.py	296	84	0	0	0		1		0		
-roster/services/structure.py	188	58	0	0	0		1		0		
 ui/static/ui/camera.js	88	0	0	0	0		1		0		
 ui/static/ui/replay.js	713	0	0	0	0		1		0		
 ui/templates/ui/awards/list.html	31	0	0	0	0		1		0		
@@ -36,20 +32,21 @@ legacy_api/views.py	251	146	8	0	0		0		0
 racing/services/finals.py	504	197	8	1	0		0		0		
 racing/services/playlist.py	933	451	8	2	0		0		0		skip_waiting_step (server/racing/services/tests/test_rounds.py, server/racing/tests/test_a_result_closes_the_intermission.py, server/racing/tests/test_race_day.py, server/racing/tests/test_result_changes_rebuild_the_final.py, server/racing/tests/test_timer_test_during_the_intermission.py)
 racing/engine/scheduling/adjuster.py	542	324	7	1	0		0		0		NodeBudget (server/racing/engine/tests/reschedule_replay.py, server/racing/engine/tests/test_adjuster.py, server/racing/engine/tests/test_close_lanes.py, server/racing/engine/tests/test_reschedule_determinism.py, server/racing/engine/tests/test_reschedule_properties.py, server/racing/engine/tests/test_reschedule_quirks.py, server/racing/services/tests/test_reschedule.py, server/racing/services/tests/test_reschedule_replay.py, server/ui/tests/test_kiosk_pages.py)
-transfer/importer.py	354	178	7	0	0		0		0		
 transfer/snapshot.py	601	168	7	0	0		0		0		
 ui/groups/views.py	741	351	7	0	0		0		0		
-awards/listing.py	306	138	6	0	0		0		0		
+awards/listing.py	299	136	6	0	0		0		0		
 core/diagnostics.py	286	120	6	0	0		0		0		
 racing/services/result_import.py	139	76	6	0	0		0		0		
 racing/services/workbook.py	331	186	6	0	0		0		0		
 roster/services/racers.py	879	398	6	2	0		0		0		
+transfer/importer.py	354	178	6	0	0		0		0		
 ui/judging/views.py	248	123	6	0	0		0		0		
 awards/presentation.py	263	114	5	4	0		0		0		
 core/events.py	474	199	5	4	0		0		0		COPIED (server/core/tests/test_event_lifecycle.py); NOT_COPIED (server/core/tests/test_event_lifecycle.py)
 derbynet/settings.py	324	128	5	13	0		0		0		
 legacy_api/handlers/awards.py	246	158	5	9	0		0		0		
 legacy_api/handlers/racers.py	306	157	5	6	0		0		0		
+racing/services/schedule.py	245	98	5	0	0		0		0		
 roster/models.py	257	88	5	14	0		0		0		
 transfer/batch_import.py	334	158	5	6	0		0		0		
 transfer/export.py	198	90	5	0	0		0		0		
@@ -115,6 +112,7 @@ media/models.py	27	9	1	2	0		0		0
 media/slides.py	242	134	1	0	0		0		0		
 racing/engine/phpcompat.py	138	64	1	0	0		0		0		
 racing/engine/scheduling/ordered.py	182	108	1	1	0		0		0		reference_ordered_schedule (server/racing/engine/tests/test_schedule_parity.py)
+racing/services/reschedule.py	555	197	1	0	0		0		0		
 roster/services/checkin.py	161	72	1	0	0		0		0		
 roster/services/weigh_in.py	308	146	1	1	0		0		0		
 transfer/action_log.py	104	42	1	0	0		0		0		
@@ -213,7 +211,8 @@ racing/services/lane_bias.py	21	10	0	0	0		0		0
 racing/services/master.py	125	45	0	0	0		0		0		
 racing/services/racer_results.py	152	47	0	1	0		0		0		
 racing/services/replay.py	256	95	0	0	0		0		0		
-racing/services/rounds.py	445	183	0	0	0		0		0		
+racing/services/rounds.py	440	182	0	0	0		0		0		
+racing/services/standings.py	290	83	0	0	0		0		0		
 racing/services/stats.py	40	13	0	0	0		0		0		
 roster/__init__.py	0	0	0	0	0		0		0		
 roster/apps.py	5	3	0	1	0		0		0		
@@ -221,6 +220,7 @@ roster/fake_names.py	153	1	0	0	0		0		0
 roster/services/__init__.py	0	0	0	0	0		0		0		
 roster/services/barcode.py	111	55	0	0	0		0		0		
 roster/services/car_numbers.py	321	131	0	0	0		0		0		
+roster/services/structure.py	195	61	0	0	0		0		0		
 roster/voting_tokens.py	19	9	0	0	0		0		0		
 transfer/__init__.py	0	0	0	0	0		0		0		
 transfer/apps.py	5	3	0	1	0		0		0		
