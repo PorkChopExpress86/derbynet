@@ -24,11 +24,11 @@ from racing.engine.standings.speed_awards import (
 from racing.models import HAS_RESULT, HeatLane, LaneClosure, RosterEntry, Round
 from roster.models import (
     Group,
-    GroupConstituent,
     GroupConstituentSubgroup,
     Racer,
     Subgroup,
 )
+from roster.services.structure import aggregate_constituents
 
 
 @dataclass(frozen=True)
@@ -95,13 +95,7 @@ def current_award(event) -> CurrentAward | None:
 
 def _read(event) -> _Inputs:
     settings = RaceSettings.objects.get(event=event)
-    constituents: dict[int, list[int]] = {}
-    for aggregate_id, constituent_id in (
-        GroupConstituent.objects.filter(event=event)
-        .order_by("id")
-        .values_list("aggregate_id", "constituent_id")
-    ):
-        constituents.setdefault(aggregate_id, []).append(constituent_id)
+    constituents = aggregate_constituents(event)
     subgroup_filters: dict[int, list[int]] = {}
     for aggregate_id, subgroup_id in (
         GroupConstituentSubgroup.objects.filter(event=event)

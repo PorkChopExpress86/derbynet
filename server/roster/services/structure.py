@@ -50,6 +50,19 @@ def _rounds_with_results(event) -> dict[int, int]:
     return counts
 
 
+def aggregate_constituents(event) -> dict[int, list[int]]:
+    """Each aggregate group's id to its constituent groups' ids, in the order
+    it was given them."""
+    constituents: dict[int, list[int]] = {}
+    for aggregate_id, constituent_id in (
+        GroupConstituent.objects.filter(event=event)
+        .order_by("id")
+        .values_list("aggregate_id", "constituent_id")
+    ):
+        constituents.setdefault(aggregate_id, []).append(constituent_id)
+    return constituents
+
+
 def classes(event) -> list[dict]:
     """`json_all_classes()`: every group in sort order, then name, with its
     subgroups in the same order, and an aggregate's constituents in the order
@@ -62,13 +75,7 @@ def classes(event) -> list[dict]:
     for subgroup in Subgroup.objects.filter(event=event).annotate(n=Count("racers")):
         subgroups.setdefault(subgroup.group_id, []).append(subgroup)
     names = {g.pk: g.name for g in groups}
-    constituents: dict[int, list[int]] = {}
-    for aggregate_id, constituent_id in (
-        GroupConstituent.objects.filter(event=event)
-        .order_by("id")
-        .values_list("aggregate_id", "constituent_id")
-    ):
-        constituents.setdefault(aggregate_id, []).append(constituent_id)
+    constituents = aggregate_constituents(event)
     constituent_ranks: dict[int, list[Subgroup]] = {}
     for link in (
         GroupConstituentSubgroup.objects.filter(event=event)

@@ -43,7 +43,7 @@ from racing.models import (
 from racing.services import heats
 from racing.services.master import held_emptied_heats
 from racing.services.rounds import round_adjustments
-from racing.services.schedule import after_chart_change
+from racing.services.schedule import _create_heat_lanes, after_chart_change
 from racing.services.standings import closed_lanes_by_round
 from roster.models import Racer
 
@@ -334,19 +334,7 @@ def _write(
     # not moved yet.
     for old, new in sorted(renumbered.items()):
         rows.filter(heat=old).update(heat=new)
-    HeatLane.objects.bulk_create(
-        HeatLane(
-            event_id=round.event_id,
-            round=round,
-            heat=heat,
-            lane=lane,
-            racer_id=racer_id,
-        )
-        for heat, racers in enumerate(adjuster.updated_chart(), start=1)
-        if racers is not None
-        for lane, racer_id in enumerate(racers, start=1)
-        if racer_id is not None
-    )
+    _create_heat_lanes(round, adjuster.updated_chart())
     if state.current_round_id == round.id:
         # A current heat that has run can still move down; follow it.
         state.current_heat = renumbered.get(state.current_heat, state.current_heat)

@@ -12,6 +12,7 @@ time a reviewer found it (AGENT-BRIEF.md's Evidence rules).
 import itertools
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -716,7 +717,23 @@ GHCR_LATEST = "ghcr.io/porkchopexpress86/derbynet_server:latest"
 def stub_env(tmp_path, **listed: str) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    for name, text in (("docker", STUB_DOCKER), ("uv", STUB_UV)):
+    # sudo that runs its command, or refuses as it does when it would ask
+    # for a password; ss that lists STUB_SS_ROWS, under its header without
+    # -H, and only the rows of the port a `sport = :PORT` filter names.
+    sudo = r"""#!/bin/bash
+[ -z "${STUB_SUDO_REFUSES:-}" ] || { echo "sudo: a password is required" >&2; exit 1; }
+[ "$1" != -n ] || shift
+exec "$@"
+"""
+    ss = r"""#!/bin/bash
+[ -z "${STUB_SS_MISSING:-}" ] || exit 127
+args="$*" port=""
+[[ "$args" != *"sport = :"* ]] || port=":${args##*sport = :} "
+[[ " $* " == *" -H"* ]] || echo "State Recv-Q Send-Q Local:Port Peer:Port Process"
+printf '%s\n' "${STUB_SS_ROWS:-}" | grep -F -- "${port:- }" || true
+"""
+    stubs = (("docker", STUB_DOCKER), ("uv", STUB_UV), ("sudo", sudo), ("ss", ss))
+    for name, text in stubs:
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
     (tmp_path / "tmp").mkdir(exist_ok=True)
@@ -730,6 +747,8 @@ def stub_env(tmp_path, **listed: str) -> dict[str, str]:
         "DOCKER_HOST": f"unix://{tmp_path}/no-daemon.sock",
         "TMPDIR": str(tmp_path / "tmp"),
         "STUB_LOG": str(tmp_path / "docker.log"),
+        # Off a CI runner, unless a test says otherwise.
+        "GITHUB_ACTIONS": "",
         **{f"STUB_{key.upper()}": value for key, value in listed.items()},
     }
     return env
@@ -848,3 +867,150 @@ def test_a_failing_dev_stage_asks_no_docker(tmp_path):
     assert done.returncode == 1
     assert "FAILED: no commands for stage dev-setup" in done.stderr
     assert [c for c in calls(tmp_path) if not c.startswith("uv ")] == []
+
+
+def ss_row(port: int) -> str:
+    """The row `ss -ltnp` prints for a socket listening on <port>."""
+    return f'LISTEN 0 4096 0.0.0.0:{port} 0.0.0.0:* users:(("holder",pid={port},fd=3))'
+
+
+def runner_fault(port: int, holder: str) -> str:
+    return (
+        f"RUNNER FAULT: host port {port} was taken before this job started"
+        f" anything, by {holder}. The runner failed, not the PR: rerun the job"
+        " (#715).\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "faults"),
+    [
+        (ss_row(443), [(443, ss_row(443))]),
+        (f"{ss_row(80)}\n{ss_row(443)}", [(80, ss_row(80)), (443, ss_row(443))]),
+    ],
+)
+def test_on_a_runner_a_taken_guide_port_is_a_runner_fault_naming_its_holder(
+    tmp_path, rows, faults
+):
+    """image.yml's guide job failed at its first `docker compose up -d` on
+    westus2 runners whose port a host socket held before the job started
+    anything (#715).  The fault names the holder by its pid and process, as
+    `sudo ss` gives them, before the guard passes, so the cleanup touches
+    nothing."""
+    env = stub_env(tmp_path, ss_rows=rows, uv_fails="1") | {"GITHUB_ACTIONS": "true"}
+    done = run_script(env, "plain-http")
+    assert done.returncode == 1, done.stderr
+    assert done.stderr == "".join(runner_fault(*fault) for fault in faults)
+    assert calls(tmp_path) == [
+        "info",
+        "ps -a --format {{.Names}}",
+        "volume ls --format {{.Name}}",
+        "network ls --format {{.Name}}",
+        "image inspect ghcr.io/porkchopexpress86/derbynet_server:latest",
+        r"ps -a --format table {{.Names}}\t{{.Status}}\t{{.Ports}}",
+    ]
+
+
+def test_off_a_runner_a_taken_port_is_no_runner_fault(tmp_path):
+    """A dind daemon's ports are not this host's."""
+    env = stub_env(tmp_path, ss_rows=ss_row(443), uv_fails="1")
+    done = run_script(env, "plain-http")
+    assert done.returncode == 1
+    assert "RUNNER FAULT" not in done.stderr
+    assert "FAILED: no commands for stage plain-http" in done.stderr
+
+
+def test_on_a_runner_with_the_guide_ports_free_the_stages_run(tmp_path):
+    env = stub_env(tmp_path, ss_rows=ss_row(8080), uv_fails="1")
+    done = run_script(env | {"GITHUB_ACTIONS": "true"}, "plain-http")
+    assert "RUNNER FAULT" not in done.stderr
+    assert "FAILED: no commands for stage plain-http" in done.stderr
+
+
+def test_the_start_logs_what_listens_and_every_container(tmp_path):
+    env = stub_env(tmp_path, ss_rows=ss_row(443), containers="my-app", uv_fails="1")
+    done = run_script(env, "plain-http")
+    assert (
+        "== what listens on this host, and the containers, at the start\n"
+        "State Recv-Q Send-Q Local:Port Peer:Port Process\n"
+        f"{ss_row(443)}\nmy-app\n== stage plain-http\n"
+    ) in done.stdout
+    listing = r"ps -a --format table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+    assert listing in calls(tmp_path)
+
+
+def test_without_sudo_ss_lists_what_listens_unnamed(tmp_path):
+    env = stub_env(tmp_path, ss_rows=ss_row(443), sudo_refuses="1", uv_fails="1")
+    done = run_script(env, "plain-http")
+    assert "at the start\nState Recv-Q" in done.stdout
+    assert f"{ss_row(443)}\n" in done.stdout
+
+
+def test_a_host_with_no_ss_says_so_and_goes_on(tmp_path):
+    env = stub_env(tmp_path, sudo_refuses="1", ss_missing="1", uv_fails="1")
+    done = run_script(env, "plain-http")
+    assert "at the start\n(ss does not run here)\n" in done.stdout
+    assert "FAILED: no commands for stage plain-http" in done.stderr
+
+
+def run_functions(
+    tmp_path, names: list[str], script: str, **listed: str
+) -> subprocess.CompletedProcess:
+    """`script` after the script's functions `names`, with the stand-ins of
+    stub_env on PATH."""
+    text = "\n".join(f"{name}() {{\n{function_body(name)}}}" for name in names)
+    return subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\n{text}\n{script}"],
+        env=stub_env(tmp_path, ss_rows=ss_row(443), **listed),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("refuses", "held"),
+    [("", f"{ss_row(443)}\n"), ("1", "uid 0, socket inode 31337\n")],
+)
+def test_held_by_names_the_process_through_sudo_and_else_the_socket(
+    tmp_path, refuses, held
+):
+    """A port nothing holds prints nothing either way."""
+    done = run_functions(
+        tmp_path,
+        ["held_by"],
+        'port_holder() { [ "$1" != 443 ] || echo "uid 0, socket inode 31337"; }\n'
+        "held_by 443; held_by 80",
+        sudo_refuses=refuses,
+    )
+    assert done.stdout == held, done.stderr
+
+
+def test_a_report_comes_before_each_compose_up_and_no_other_command(tmp_path):
+    commands = [
+        "docker compose up -d",
+        "docker compose --profile postgres up -d",
+        "docker compose pull",
+        "docker compose start",
+        "echo docker compose up",
+        "docker compose exec server setup",
+    ]
+    records = " ".join(f"g.md:{i} {shlex.quote(c)}" for i, c in enumerate(commands))
+    done = run_functions(
+        tmp_path,
+        ["run_guide"],
+        'say() { echo "== $*"; }\nfail() { echo "FAILED: $*"; exit 1; }\n'
+        'ports_report() { echo "REPORT $1"; }\n'
+        f"stage_records() {{ RECORDS=({records}); }}\nrun_guide x",
+    )
+    assert done.returncode == 0, done.stderr
+    reports = [
+        lines[0]
+        for lines in itertools.pairwise(done.stdout.splitlines())
+        if lines[1] == "REPORT before it"
+    ]
+    assert reports == [
+        "== docs/g.md:0: docker compose up -d",
+        "== docs/g.md:1: docker compose --profile postgres up -d",
+    ]

@@ -124,6 +124,8 @@ IMAGE="${IMAGE:-derbynet_server:dev}"
 PREFIX="${DERBYNET_TEST_PREFIX:-derbynet-checks}"
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 TESTING="$ROOT/testing"
+# port_holder and runner_fault.
+. "$ROOT/server/docker/ci/host-ports.sh"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 say() { echo "== $*"; }
@@ -1593,26 +1595,25 @@ check_timer() {
     [ "$bad" = 0 ] || fail "$bad of the timer page's files did not answer 200 with their type"
 }
 
-# host_listens <port>: whether a socket on this host listens on TCP <port>,
-# read from /proc/net/tcp and tcp6 rather than by connecting to it.
-host_listens() {
-    awk -v port="$(printf ':%04X' "$1")" \
-        '$4 == "0A" && substr($2, length($2) - 4) == port {found = 1} END {exit !found}' \
-        /proc/net/tcp /proc/net/tcp6 2>/dev/null
-}
-
 # readme-compose publishes README_HTTP_PORT and README_HTTPS_PORT, 80 and 443
 # when unset; a port another server holds stops it near the end of a full run
 # (about 25 min in), so it is refused before the first check.  #537's and
-# #549's runs here each lost one (#549 retro).
+# #549's runs here each lost one (#549 retro).  On a CI runner, where the
+# job has started nothing yet, the port is the runner's fault (#715).
 readme_ports_free() {
-    local pair name value port
+    local pair name value port holder
     for pair in README_HTTP_PORT=80 README_HTTPS_PORT=443; do
         name="${pair%=*}"
         value="${!name:-${pair#*=}}"
         # Port 0, which Docker reads as any free port, never listens.
         port="${value##*:}"
-        ! host_listens "$port" || fail "host port $port is taken, so readme-compose" \
+        holder="$(port_holder "$port")"
+        [ -n "$holder" ] || continue
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+            runner_fault "$port" "$holder"
+            exit 1
+        fi
+        fail "host port $port is taken, so readme-compose" \
             "cannot publish it: set README_HTTP_PORT=0 README_HTTPS_PORT=0 for free" \
             "ports, or name the checks to run without readme-compose"
     done

@@ -53,6 +53,10 @@
 #   `traefik` network, a `guide-` container, or ghcr.io's server image tagged
 #   latest, so a daemon with data on it is never touched: run it on a CI runner
 #   or in a throwaway docker:dind container, never on a daemon you use.
+# - On a CI runner (GITHUB_ACTIONS=true) it also refuses to start when a host
+#   socket already listens on port 80 or 443, with a RUNNER FAULT line that
+#   names it (#715).  It logs what listens on the host, and every container,
+#   at the start and before each `docker compose ... up`.
 # - The environment: IMAGE (default derbynet_server:dev) is tagged as the
 #   ghcr.io server image the guides name, so `docker run` finds it without
 #   a pull; DERBYNET_IMAGE names the same image in a registry that the script
@@ -90,6 +94,40 @@ DEV_DATA="$SERVER_DIR/var/guide-commands-$(basename "$WORK")"
 fail() { echo "FAILED: $*" >&2; diagnostics; exit 1; }
 say() { echo "== $*"; }
 
+# port_holder and runner_fault.
+. "$SERVER_DIR/docker/ci/host-ports.sh"
+
+# held_by <port>: what listens on host port <port>, with its pid and process
+# where sudo lets ss name them, as on a CI runner, and else as port_holder
+# names it; nothing when the port is free.
+held_by() {
+    local rows
+    rows="$(sudo -n ss -Hltnp "sport = :$1" 2>/dev/null)" || { port_holder "$1"; return; }
+    [ -z "$rows" ] || tr -s ' ' <<<"$rows" | paste -sd ';' | sed 's/;/; /g'
+}
+
+# ports_report <when>: what listens on this host, and every container, so a
+# port that a compose up then finds taken has its holder in the log (#715).
+ports_report() {
+    say "what listens on this host, and the containers, $1"
+    sudo -n ss -ltnp 2>/dev/null || ss -ltnp 2>/dev/null || echo "(ss does not run here)"
+    docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' || true
+}
+
+# On a CI runner the job has started nothing on the guides' ports yet, so a
+# port taken there is the runner's fault (#715); elsewhere, a dind daemon's
+# ports are not this host's.
+runner_ports_free() {
+    local port holder taken=""
+    [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+    # The host ports the guides' commands publish.
+    for port in 80 443; do
+        holder="$(held_by "$port")"
+        [ -z "$holder" ] || { runner_fault "$port" "$holder"; taken=1; }
+    done
+    [ -z "$taken" ] || exit 1
+}
+
 diagnostics() {
     [ -n "$GUARDED" ] || return 0
     docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' >&2 || true
@@ -124,6 +162,8 @@ guard() {
              "throwaway docker:dind container, not on a daemon with data on it (D115)." >&2
         exit 2
     }
+    ports_report "at the start"
+    runner_ports_free
     GUARDED=1
 }
 
@@ -203,6 +243,7 @@ run_guide() {
         where="${records[i]}"
         command="${records[i + 1]}"
         say "docs/$where: $command"
+        [[ ! $command =~ ^docker\ compose\ (.*\ )?up(\ |$) ]] || ports_report "before it"
         eval "$command" || fail "docs/$where exited $?: $command"
         [ -z "$hook" ] || "$hook" "$where" "$command"
     done
