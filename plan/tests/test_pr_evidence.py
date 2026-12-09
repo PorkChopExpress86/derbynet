@@ -902,9 +902,14 @@ class OwnerMachine(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.stdout.splitlines()[1:], [
             "evidence on the owner's machine, which no reviewer can open, line 10: "
             f"{self.LINE_706}: commit the probe or script that gives each number "
-            "(plan/AGENT-BRIEF.md, Evidence), or paste its output in a <details> block"])
+            "(plan/AGENT-BRIEF.md, Evidence), or paste its output in a <details> block; "
+            "a line that only names the phrase passes with it in double quotes or a "
+            "code span"])
+        # A line that only names the phrase, as a retro's does, is refused
+        # too, and the refusal names the way past it.
         for line in (self.LINE_722, "It is on the owner\u2019s computer.",
-                     "Kept on the Owner's disk."):
+                     "Kept on the Owner's disk.",
+                     "No probe is kept on the owner's machine any more."):
             with self.subTest(line=line):
                 self.assertEqual(TOOL.owner_machine(line + '\n'), [f'line 1: {line}'])
 
@@ -914,6 +919,8 @@ class OwnerMachine(IssueStandIn, unittest.TestCase):
                 "```\non the owner's machine\n```\n"
                 "The owner's approval is needed, and the machine is CI's.\n"
                 'PR 706 kept its probes "on the owner\'s machine", which is now refused.\n'
+                "PR 706 kept its probes `on the owner's machine`, which is now refused.\n"
+                "Text <!-- probes kept\non the owner's machine --> here.\n"
                 "`probe_webkit_hang.py` is committed.\n")
         self.assertEqual(TOOL.owner_machine(body), [])
 
