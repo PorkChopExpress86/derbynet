@@ -13,8 +13,13 @@
 # #400's 53dffcf2 joined two docstring lines into one of 93 columns, and the
 # pre-push hook's ruff found it a full push wait later (#400 retro). Ruff
 # reads the working tree's copy of each staged file, so a partial `git add
-# -p` is checked as the whole file. With no server/.venv (uv sync builds it)
-# the ruff half is skipped, and says so. `git commit --no-verify` skips it.
+# -p` is checked as the whole file. With no server/.venv/bin/ruff, as on a
+# host with docker alone (D146), ruff runs in the dev image through
+# server/tools/dev.sh, which refuses a branch worktree with no
+# DERBYNET_TEST_PREFIX: the hook skipped ruff there until the #702 retro,
+# and #702's probe failed ruff 11 times over three edit rounds and its tuple
+# assert was committed unread. Only a tree with no tools/dev.sh skips it, and
+# says so. `git commit --no-verify` skips it.
 
 set -e -o pipefail
 
@@ -61,10 +66,21 @@ mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR -- 'serve
                       sed 's,^server/,,')
 [ ${#staged[@]} -gt 0 ] || exit 0
 RUFF="${DERBYNET_RUFF:-$ROOT/server/.venv/bin/ruff}"
-if [ ! -x "$RUFF" ]; then
-  echo "pre-commit: no $RUFF, so ruff is left to the pre-push hook" >&2
+cd "$ROOT/server"
+if [ -x "$RUFF" ]; then
+  "$RUFF" check --quiet --force-exclude -- "${staged[@]}"
+  "$RUFF" format --check --quiet --force-exclude -- "${staged[@]}"
   exit 0
 fi
-cd "$ROOT/server"
-"$RUFF" check --quiet --force-exclude -- "${staged[@]}"
-"$RUFF" format --check --quiet --force-exclude -- "${staged[@]}"
+ruff_both='uv run --locked ruff check --quiet --force-exclude -- "$@"
+uv run --locked ruff format --check --quiet --force-exclude -- "$@"'
+if [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
+  exec bash -e -c "$ruff_both" ruff "${staged[@]}"
+fi
+if [ ! -f tools/dev.sh ]; then
+  echo "pre-commit: no $RUFF and no server/tools/dev.sh, so ruff is left to the" \
+       "pre-push hook" >&2
+  exit 0
+fi
+echo "pre-commit: ruff on ${#staged[@]} staged file(s), in the dev image" >&2
+exec tools/dev.sh bash -e -c "$ruff_both" ruff "${staged[@]}"

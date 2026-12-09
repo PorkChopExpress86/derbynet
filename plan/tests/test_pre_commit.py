@@ -1,6 +1,8 @@
 """.githooks/pre-commit in a scratch repository: it refuses a commit while
 tools/mutate.py holds a lock, and runs ruff on the staged Python under
-server/, with the worktree's own ruff.
+server/, with the worktree's own ruff, or in the dev image through
+server/tools/dev.sh when there is none, as on a host with docker alone
+(D146, #702 retro).
 
 Run: python3 -I -m unittest discover -s plan/tests
 """
@@ -15,7 +17,11 @@ import k_patterns  # noqa: F401  a -k that matches no test is refused
 
 REPO = Path(__file__).resolve().parents[2]
 HOOK = REPO / '.githooks' / 'pre-commit'
-RUFF = REPO / 'server' / '.venv' / 'bin' / 'ruff'
+# The image's venv is the one UV_PROJECT_ENVIRONMENT names (server/tools/dev.sh).
+RUFF = Path(os.environ.get('UV_PROJECT_ENVIRONMENT') or REPO / 'server' / '.venv') / 'bin' / 'ruff'
+# A stand-in for server/tools/dev.sh or uv: it writes its arguments, one a
+# line, to the file ARGS names, and exits with EXIT.
+STAND_IN = '#! /bin/bash\nprintf "%s\\n" "$@" > "$ARGS"\nexit "${EXIT:-0}"\n'
 # #400's 53dffcf2: two docstring lines of ui/kiosks/views.py joined into one
 # of 93 columns, which the pre-push hook's ruff refused (#400 retro).
 LINE_400 = ('(kiosk-dashboard.js:261-263), and the repeats land on the page\'s body. '
@@ -26,7 +32,8 @@ class PreCommit(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith('GIT_') and k != 'DERBYNET_DEV_TOOLS'}
         self.env = {**env, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                     'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t',
                     'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
@@ -68,11 +75,48 @@ class PreCommit(unittest.TestCase):
         done = self.commit(rel, f'X = 1  # {LINE_400}\n')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_with_no_ruff_it_commits_and_says_so(self):
+    def test_with_no_ruff_and_no_dev_sh_it_commits_and_says_so(self):
         self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
         done = self.commit('server/views.py', f'"""{LINE_400}"""\n')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('ruff is left to the pre-push hook', done.stderr)
+
+    def stand_in(self, path, exit_code):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(STAND_IN)
+        path.chmod(0o755)
+        self.env['ARGS'] = str(self.root / 'args')
+        self.env['EXIT'] = str(exit_code)
+
+    def test_with_no_host_ruff_ruff_runs_through_dev_sh(self):
+        """#702's implementer committed a probe that failed ruff 11 times over
+        three edit rounds, and the hook printed `no .../server/.venv/bin/ruff,
+        so ruff is left to the pre-push hook` at each commit (#702 retro)."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.stand_in(self.root / 'server' / 'tools' / 'dev.sh', 1)
+        done = self.commit('server/views.py', f'"""{LINE_400}"""\n')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        args = (self.root / 'args').read_text().splitlines()
+        self.assertEqual(args[:3], ['bash', '-e', '-c'], args)
+        self.assertIn('uv run --locked ruff check', args[3])
+        self.assertIn('uv run --locked ruff format --check', args[4])
+        self.assertEqual(args[-1], 'views.py', args)
+        self.env['EXIT'] = '0'
+        done = self.git('commit', '-q', '-m', 'x')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_in_the_dev_image_ruff_runs_through_uv(self):
+        """A commit in the image (DERBYNET_DEV_TOOLS) has no docker for
+        tools/dev.sh, and runs uv there."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.env['DERBYNET_DEV_TOOLS'] = '1'
+        self.stand_in(self.root / 'bin' / 'uv', 1)
+        self.env['PATH'] = f"{self.root / 'bin'}{os.pathsep}{self.env['PATH']}"
+        done = self.commit('server/views.py', '"""Docs."""\n')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual((self.root / 'args').read_text().splitlines(),
+                         ['run', '--locked', 'ruff', 'check', '--quiet', '--force-exclude',
+                          '--', 'views.py'])
 
     def test_a_mutate_lock_refuses_the_commit_and_names_it(self):
         git_dir = self.git('rev-parse', '--absolute-git-dir').stdout.strip()
