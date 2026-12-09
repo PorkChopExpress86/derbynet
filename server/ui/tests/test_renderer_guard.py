@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,7 +27,7 @@ UNDER_MB = 5
 KILL_WAIT_S = renderer_guard.POLL_S + 4.5
 # A bounded block's time in these tests.
 BOUND_S = 0.5
-# A block that ends in time: it spans IN_TIME_S, over two of the guard's
+# A block that ends in time: it spans IN_TIME_S, three of the guard's
 # polls, and ends 1.5 s before its bound; it is then watched for WATCH_S,
 # past its deadline by a poll and 0.5 s to spare.
 IN_TIME_BOUND_S = 3
@@ -117,7 +118,7 @@ def stops_in_time(made) -> bool:
     return not stopping.is_alive()
 
 
-def test_a_guard_stops_within_a_poll(guard):
+def test_a_guard_stops_in_time(guard):
     """stop() ends the guard's thread within KILL_WAIT_S. First in the
     file, so a guard that never stops fails here before any other test."""
     assert stops_in_time(guard())
@@ -227,3 +228,56 @@ def test_a_kill_is_reported_once(guard, stand_in):
     assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
     assert watching.report() is not None
     assert watching.report() is None
+
+
+@pytest.mark.parametrize("poll", ["the same poll", "the next poll"])
+def test_a_renderer_the_cap_and_a_bound_both_kill_is_named_once(guard, stand_in, poll):
+    """A renderer past the cap whose block outlasts its bound, in the poll
+    that kills it or in the next, before its parent reaps it, is killed and
+    named once, by the cap."""
+    watching = guard()
+    watching.stop()
+    renderer = stand_in(OVER_MB)
+    if poll == "the next poll":
+        watching.check()
+    with watching.bounded(0, "a stuck read"):
+        time.sleep(0.01)
+        watching.check()
+    report = watching.report()
+    assert report.count(f"WPEWebProcess {renderer.pid} ") == 1
+    assert f"WPEWebProcess {renderer.pid} passed {CAP_MB} MB" in report
+
+
+def test_a_block_entered_as_a_check_reads_the_last_ones_deadline_keeps_its_own(
+    guard, stand_in, monkeypatch
+):
+    """check() reads the deadline, then clears it once it has passed. A
+    block entered between the two, here held open for 1 s, keeps its own
+    deadline, and outlasting it kills the test's renderer."""
+    watching = guard()
+    watching.stop()
+    read, release = threading.Event(), threading.Event()
+    checker = threading.Thread(target=watching.check)
+    monotonic = time.monotonic
+
+    def held_monotonic():
+        if threading.current_thread() is checker:
+            read.set()
+            release.wait(KILL_WAIT_S)
+        return monotonic()
+
+    monkeypatch.setattr(
+        renderer_guard, "time", SimpleNamespace(monotonic=held_monotonic)
+    )
+    with watching.bounded(0, "block A"):
+        time.sleep(0.01)
+        checker.start()
+        assert read.wait(KILL_WAIT_S)
+    renderer = stand_in(UNDER_MB)
+    threading.Timer(1, release.set).start()
+    with watching.bounded(0, "block B"):
+        checker.join(KILL_WAIT_S)
+        time.sleep(0.01)
+        watching.check()
+    assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
+    assert "stopped answering for 0 s (block B)" in watching.report()

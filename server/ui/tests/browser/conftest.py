@@ -34,8 +34,8 @@ or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
 In WebKit, a page's renderer that passes 900 MB, or that leaves the settle
 or the teardown's read waiting past its bound, is killed and fails its test
-with a message naming the kill and #702, a deadlock of Playwright's WebKit
-in GStreamer that does both (`renderer_guard.py`).
+with a message naming the kill and #702, where a renderer under load stopped
+answering and grew without bound (`renderer_guard.py`).
 `wait_for_load_state("networkidle")` waits for a page load only, and returns
 at once after an htmx request. A swap that leaves an `hx-get` or `hx-post`
 control unbound once its task ends fails the test (#46 retro).
@@ -1120,7 +1120,7 @@ def pytest_runtest_call(item):
         _raise_kill(page, guard, error)
         raise
     _raise_kill(page, guard)
-    if in_flight is None or getattr(page, "timed_out", False):
+    if in_flight is None:
         return result
     try:
         with guard.bounded(SETTLE_BOUND_S, "the settle"):

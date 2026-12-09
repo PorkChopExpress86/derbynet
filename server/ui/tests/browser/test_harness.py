@@ -2459,7 +2459,23 @@ def test_a_renderer_kill_the_teardown_reads_nothing_after_fails_the_test(
         page.renderer_guard.cap_kb = 1000
     with pytest.raises(AssertionError, match=r"WPEWebProcess \d+ passed 1 MB"):
         next(opened)
+    # The kill fails the test only after the close: raised before it, it
+    # would leave the context open.
+    assert page.is_closed()
     assert guards_running() == []
+
+
+def test_the_teardown_reads_nothing_from_a_page_closed_off_http(
+    browser, live_server, page_errors, event
+):
+    """A page that is no http document is not the server's to read, and one
+    the test closed can't be read: the teardown of a page closed on
+    about:blank ends clean."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.close()
+    with pytest.raises(StopIteration):
+        next(opened)
 
 
 def test_the_teardown_reads_nothing_from_a_page_whose_test_timed_out(
@@ -2559,7 +2575,7 @@ def test_a_renderer_kill_fails_a_test_with_its_error_as_the_cause(page, event):
 
 @pytest.mark.sizes("desktop", reason=GUARD_HOOK)
 def test_a_renderer_kill_fails_its_test_once(page, event):
-    """The second hook neither fails again nor reads the killed page."""
+    """The second hook does not fail again."""
     page.goto("/login/")
     page.renderer_guard = killed_guard()
     with pytest.raises(AssertionError):

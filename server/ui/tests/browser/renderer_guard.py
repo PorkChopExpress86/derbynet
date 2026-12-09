@@ -1,11 +1,9 @@
 """A WebKit page's renderer kept from taking the machine (#702).
 
-Playwright's WebKit (WPE) plays a camera stream through GStreamer, and a
-`<video>` that lets go of a live stream can deadlock its renderer: the main
-thread and a GStreamer streaming thread each wait on the other, and the mock
-camera's frames pile up behind them, 37 MB a second at 640 x 480 and 95 at
-1280 x 720, until the kernel's OOM killer, which once took the host (#702,
-`test_replay.py` under load).
+Under load, a WebKit renderer in `test_replay.py` stopped answering and grew
+without bound, until the kernel's OOM killer, which once took the host.
+#702 holds what points to the cause, a deadlock in Playwright's WebKit
+build, which this guard does not fix: it bounds what a hung renderer costs.
 
 `RendererGuard` watches the renderers (`WPEWebProcess`) under this test
 process that started after the guard did: those of the test's own page,
@@ -14,8 +12,8 @@ another session's, which are not this process's descendants. From a thread
 of its own, so a page stuck in a call is still seen, it kills a renderer
 once its resident memory passes `cap_kb`, and every renderer of the test
 once a `bounded()` block outlasts its seconds, which ends the call the page
-left waiting. `report()` names what it killed, once, for the harness to
-fail the test with.
+left waiting. `report()` names what it killed, each pid once, for the
+harness to fail the test with.
 """
 
 import os
@@ -86,6 +84,7 @@ class RendererGuard:
         self.before = set(renderers(self.root, name))
         self.killed: list[str] = []
         self.reported = False
+        self._killed_pids: set[int] = set()
         self._deadline = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -102,10 +101,15 @@ class RendererGuard:
         }
 
     def _kill(self, pid: int, why: str):
+        # A pid killed once, by the cap or a bound, stays in `own` until its
+        # parent reaps it, and a signal to it still succeeds meanwhile.
+        if pid in self._killed_pids:
+            return
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             return
+        self._killed_pids.add(pid)
         self.killed.append(f"{self.name} {pid} {why}")
 
     def _watch(self):
@@ -137,7 +141,10 @@ class RendererGuard:
     @contextmanager
     def bounded(self, seconds: float, what: str):
         """Kills the test's renderers if the block outlasts `seconds`."""
-        self._deadline = _Deadline(time.monotonic() + seconds, seconds, what)
+        # Under the lock, so a check() that read an earlier block's deadline
+        # never clears this one.
+        with self._lock:
+            self._deadline = _Deadline(time.monotonic() + seconds, seconds, what)
         try:
             yield
         finally:
