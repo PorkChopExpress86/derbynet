@@ -220,7 +220,7 @@ it in its fence: a run kept at another head on purpose, such as a
 reproduction on the base, #556's ranking runs at the code commit or a race's
 runs D122 keeps. The caption of a line outside a fence is the line right
 above it when that is not blank, so a mark does not cross a blank line, and
-no table row captions the row below it; a line in a fence takes its fence's
+no table row captions the line below it; a line in a fence takes its fence's
 caption, as a hand-off header does. A caption that holds a header or a
 result marks only itself, and so does a list item for the item after it, so
 a line that mixes results at the head and elsewhere is split. The limits
@@ -453,7 +453,8 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # its rows quote a test's expected strings, not a run's results (#719).
 CLAIMS_BLOCK = re.compile(r"<details>\s*<summary>[^<]*\bclaims\s*</summary>.*?</details>",
                           re.IGNORECASE | re.DOTALL)
-# A Markdown table row, which captions no row below it (#719).
+# A Markdown table row, which captions no line below it (#719): GitHub draws
+# a line right under a row as one more row.
 TABLE_ROW = re.compile(r"^\s*\|")
 # pytest writes `1 error` and `2 errors`, `1 warning` and `2 warnings`.
 ONE_WORD = {"errors": "error", "warning": "warnings"}
@@ -841,7 +842,7 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
     (CLAIMS_BLOCK) and on a line marked `[before run]`: on the line, on its
     caption, or on the nearest header above it in its fence. The caption of
     a line outside a fence is the line right above it, when that is not
-    blank and not a table row above a row; in a fence it is the fence's
+    blank and not a table row; in a fence it is the fence's
     (`caption_of`). A caption that holds a header or a result marks nothing,
     and neither does a list item for the item after it: PR 708's "Red first
     `[before run]`" item would otherwise mark the next item's tally."""
@@ -859,7 +860,7 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
             caption = caption_of(lines, openers, i)
         else:
             caption = lines[i - 2] if i > 1 else ""
-            if TABLE_ROW.match(line) and TABLE_ROW.match(caption):
+            if TABLE_ROW.match(caption):
                 caption = ""
         if HEADER.match(caption) or results(caption) or (i not in openers and LIST_ITEM.match(line)):
             caption = ""
