@@ -165,6 +165,21 @@ def test_a_renderer_there_before_the_guard_is_never_killed(guard, stand_in):
     assert watching.report() is None
 
 
+def test_a_stopped_guard_leaves_none_of_its_tests_renderers(guard, stand_in):
+    """WebKit closes a context without waiting for its renderers, and one
+    that hangs as it closes lives on and grows through the tests after it,
+    whose guards take it for an earlier test's: one held 968 MB for 15 s
+    (#702). stop() kills every renderer its test started, under the cap or
+    not, reports none, and leaves one from before the guard alone."""
+    earlier = stand_in(UNDER_MB)
+    watching = guard()
+    renderer = stand_in(UNDER_MB)
+    watching.stop()
+    assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
+    assert watching.report() is None
+    assert earlier.poll() is None
+
+
 def test_another_process_trees_renderer_is_never_killed(guard, stand_in):
     """A renderer that is no descendant of this process, as another
     worker's or another session's, is never killed, past the cap or not."""

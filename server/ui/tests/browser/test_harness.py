@@ -2,6 +2,7 @@
 
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -28,7 +29,7 @@ from ui.tests.browser.conftest import (
     stop_timers,
 )
 from ui.tests.browser.helpers import pause_clock_at
-from ui.tests.browser.renderer_guard import RendererGuard
+from ui.tests.browser.renderer_guard import RendererGuard, renderers
 from ui.tests.browser.tab_closing import after_the_stop, at_the_server
 
 
@@ -2512,6 +2513,33 @@ def test_the_renderer_guard_stops_when_the_close_raises(
     with pytest.raises(RuntimeError, match="the close failed"):
         next(opened)
     assert guards_running() == []
+
+
+def test_a_renderer_that_never_answers_the_close_ends_with_its_page(
+    browser, live_server, page_errors, event
+):
+    """WebKit closes a context without waiting for its renderers. One that
+    never answers the close, here stopped, as one that hangs as it closes
+    (#702), would live on under every later test, whose guard takes it for
+    an earlier test's and never kills it: the page's teardown ends it."""
+    if browser.browser_type.name != "webkit":
+        return
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.goto("/login/")
+    own = set(renderers(os.getpid())) - page.renderer_guard.before
+    assert own
+    for pid in own:
+        os.kill(pid, signal.SIGSTOP)
+    # A stopped page answers no read.
+    page.timed_out = True
+    with pytest.raises(StopIteration):
+        next(opened)
+    # A killed renderer stays a zombie until the browser reaps it.
+    deadline = time.monotonic() + 5
+    while own & set(renderers(os.getpid())) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert own & set(renderers(os.getpid())) == set()
 
 
 def test_the_renderer_guard_stops_when_the_setup_raises(
