@@ -571,7 +571,7 @@ function start_camera_test(ladder) {
   var device_id = replay_el('device-picker').value;
   if (!device_id) return;
   var remote = device_id == REMOTE;
-  var stream = replay_el('preview').srcObject;
+  var stream = g_stream;
   var track = stream && stream.getVideoTracks()[0];
   var capabilities = !remote && track && track.getCapabilities ? track.getCapabilities() : {};
   var run = ++g_camera_test.run;
