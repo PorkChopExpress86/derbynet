@@ -913,6 +913,7 @@ class OwnerMachine(IssueStandIn, unittest.TestCase):
                 "Text <!-- on the owner's machine --> here.\n"
                 "```\non the owner's machine\n```\n"
                 "The owner's approval is needed, and the machine is CI's.\n"
+                'PR 706 kept its probes "on the owner\'s machine", which is now refused.\n'
                 "`probe_webkit_hang.py` is committed.\n")
         self.assertEqual(TOOL.owner_machine(body), [])
 

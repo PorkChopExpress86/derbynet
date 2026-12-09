@@ -1086,11 +1086,12 @@ def local_paths(body: str) -> list[str]:
 
 def owner_machine(body: str) -> list[str]:
     """Each line of prose that keeps evidence on the owner's machine, as
-    `line N: <the line>`: not in a blockquote, nor in an HTML comment."""
+    `line N: <the line>`: not in a blockquote, an HTML comment or a quote in
+    double quotes, as a retro's body names the phrase."""
     lines = body.splitlines()
     return [f"line {n}: {lines[n - 1].strip()}" for n, _text in unquoted_lines(body, strict=True)
             if not QUOTE.match(lines[n - 1])
-            and OWNER_MACHINE.search(COMMENT.sub("", lines[n - 1]))]
+            and OWNER_MACHINE.search(QUOTED.sub("\0", COMMENT.sub("", lines[n - 1])))]
 
 
 def since_last_code(commits: list[dict]) -> list[str]:
