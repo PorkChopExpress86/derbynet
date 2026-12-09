@@ -679,6 +679,41 @@ def test_find_the_best_setting_keeps_the_first_setting_that_passes(login, event)
     }
 
 
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_find_the_best_setting_as_the_camera_changes_tries_the_new_camera(login, event):
+    """An operator who picks another camera and clicks Find the best
+    setting before the page has run starts the test while the camera
+    before it is still closing. The test skips no setting by that camera's
+    limits: its first setting is tried on the camera just picked (#702)."""
+    page = login("RaceCoordinator")
+    # The first camera whose capabilities the page reads says it gives no
+    # size of the ladder; every other camera answers for itself.
+    page.add_init_script(
+        """(() => {
+          let first = null;
+          const capabilities = MediaStreamTrack.prototype.getCapabilities;
+          MediaStreamTrack.prototype.getCapabilities = function () {
+            const found = capabilities.call(this);
+            if (first === null) first = this.label;
+            if (this.label !== first) return found;
+            return {...found, width: {min: 1, max: 320}, height: {min: 1, max: 240}};
+          };
+        })();"""
+    )
+    open_replay(page)
+    page.evaluate(
+        """() => {
+          const picker = document.getElementById('device-picker');
+          picker.selectedIndex = picker.selectedIndex == 0 ? 1 : 0;
+          picker.dispatchEvent(new Event('change'));
+          document.getElementById('camera-test-ladder').click();
+        }"""
+    )
+    expect(row(page, "1920x1080@60")).to_have_attribute(
+        "data-result", re.compile(r"^(pass|fail)$"), timeout=30000
+    )
+
+
 def finished_one(page):
     """The one row of a Test this setting, once it is done: its result
     names each check it failed, or says it passed."""
