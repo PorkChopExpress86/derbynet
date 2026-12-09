@@ -1120,7 +1120,10 @@ def pytest_runtest_call(item):
         _raise_kill(page, guard, error)
         raise
     _raise_kill(page, guard)
-    if in_flight is None:
+    # A body that took the guard's report itself, as
+    # test_the_renderer_guard_kills_the_pages_own_renderer_past_its_cap
+    # does, marked its killed page timed out: the settle would read it.
+    if in_flight is None or getattr(page, "timed_out", False):
         return result
     try:
         with guard.bounded(SETTLE_BOUND_S, "the settle"):
