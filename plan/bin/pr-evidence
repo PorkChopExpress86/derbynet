@@ -101,10 +101,14 @@ ask of it, so with `--flake-ticket` the run must carry the `(flake ticket)`
 name, and a plain run is refused. The ticket's body and title do not say
 reliably that it is a flake ticket (#373 and #407 both name the flag), so
 the caller says it (plan/implement-all-tickets.md, step 3.2). The head is
-`--head SHA`, or PR N's head as GitHub reads it with `--pr N`; given both,
-they must match. It is labelled CI load: extra evidence until the owner
-amends D85, never a local load run. Other links to runs in the body are not
-read.
+`--head SHA`, or PR N's head as GitHub reads it with `--pr N`. `--head` may
+be the head's first 7 or more hex digits, in either case, as a hand-off
+header's sha is (`at_head`): given both, it must be so of PR N's head, and
+the run's name, which holds the full sha, must start with it. PR 716's
+`--head 2d7d39ff --pr 716` was refused, and so was a run at the head under
+a short `--head` with no `--pr` (#556 module 15 retro). It is labelled CI
+load: extra evidence until the owner amends D85, never a local load run.
+Other links to runs in the body are not read.
 
 `--check` also refuses a local file the prose cites, in a code span too: a
 path with an extension under `derbynet-drafts/`, `var/load-runs/` or a
@@ -196,6 +200,35 @@ does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
 `GH` stands in for gh: it is run with the body's path and the head (or an
 empty word), and its output and exit code are the check's.
 
+`--check` also refuses a line of prose that rests a choice on the lead's
+message (`LEAD_CHOICE`): "the lead" or "the lead's" (either apostrophe, or
+"lead" with no "the") directly followed by chose, chooses, chosen, choice,
+picked, picks, pick, preferred, prefers, preference, approved, approves,
+approval, decided, decision, ruled or ruling; chosen, picked, preferred,
+approved, decided or ruled followed by "by the lead"; "per the lead"; or a
+bare option letter, "option" or "choice" before a capital A to H (I is the
+pronoun: "the choice I see"). A reviewer sees no message from the lead, so
+the line cites the decision the choice rests on and the ticket (`D10`,
+`#272`; plan/AGENT-BRIEF.md). #272's docstring said "the lead's choice B",
+PR 716's draft "(D148; the lead chose this split, option A)" and "since the
+lead preferred the two maps", and PR 280's merged body "That is the lead's
+ruling on #273." (#556 module 15 retro). A cite beside it clears nothing,
+unlike the claims check's own lead-credit rule: PR 716's line cited D148.
+
+It reads the lines `unquoted_lines(strict=True, lists=True)` keeps: code
+spans, closed ``` fences, ~~~ fences, a fence that never closes, HTML
+comments, <pre>, <code> and an indented code block are skipped, and a line
+indented four spaces or a tab under a list item, which GitHub draws inside
+the item, is read, with the limits read_lines names. Double-quoted text ("..." or curly quotes) that opens and
+closes on one line is blanked, so a body may quote a past line that way.
+Read as prose: a blockquote's text (its `>` markers come off), single-quoted
+text, and a double quote that runs onto the next line. The limits left: a
+choice credited in other words passes ("the lead's call", "the lead's
+answer", "the lead accepted": 18 lines of the last 400 merged bodies, which
+the claims check names when the sentence cites nothing), as does a word
+between "the lead" and its verb ("the lead then chose": none of those
+bodies has one) and a phrase that wraps across lines.
+
 Given <issue>, `--check` also refuses a body over 40 lines, the most
 plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
 first body ran to 42, and #556 module 10's draft to 42 after its own
@@ -224,10 +257,11 @@ that is no merge, on a ranking row of #556 it does not name, on a CI load
 item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
-head, on a `--head` that is not PR N's head, on a placeholder, on a closing
-keyword for another issue, on a body that names <issue> in no closing keyword
-and no "Part of", on a failed claims check, or when the issue, the PR or a
-run cannot be read.
+head, on a `--head` that is not PR N's head or its first 7 or more digits,
+on a line that rests a choice on the lead's message, on a placeholder, on a
+closing keyword for another issue, on a body that names <issue> in no
+closing keyword and no "Part of", on a failed claims check, or when the
+issue, the PR or a run cannot be read.
 """
 
 import argparse
@@ -287,6 +321,7 @@ FENCE = re.compile(r"^\s*(`{3,})([^`]*)$")
 # <pre> and <code>, each with the tag that ends it.
 TILDE_FENCE = re.compile(r"^\s*(~{3,})(.*)$")
 INDENTED = re.compile(r"^(?: {4}|\t)")
+LIST_ITEM = re.compile(r"^\s{0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
 QUOTE = re.compile(r"^\s{0,3}(?:>\s?)+")
 RAW_OPEN = re.compile(r"<!--|<(pre|code)\b", re.IGNORECASE)
 RAW_CLOSE = {"<!--": "-->", "<pre": "</pre>", "<code": "</code>"}
@@ -313,6 +348,21 @@ UNFINISHED = re.compile(
     re.IGNORECASE,
 )
 SHA_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")
+# A CI load run's name, as .github/workflows/ci-load.yml writes it from its
+# full-SHA input.
+CI_LOAD_TITLE = re.compile(r"CI load at ([0-9a-f]{40})( \(flake ticket\))?")
+# A choice rested on the lead's message, or a bare option letter (#556
+# module 15 retro). Double-quoted text is blanked first, so a body may quote
+# one.
+LEAD_CHOICE = re.compile(
+    r"(?i:\b(?:the\s+)?lead(?:'s|’s)?\s+(?:chose|chooses|chosen|choice|picked|picks"
+    r"|pick|preferred|prefers|preference|approved|approves|approval|decided|decision"
+    r"|ruled|ruling)\b"
+    r"|\b(?:chosen|picked|preferred|approved|decided|ruled)\s+by\s+the\s+lead\b"
+    r"|\bper\s+the\s+lead\b)"
+    r"|\b(?i:option|choice)\s+[A-H]\b"
+)
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 # The line a hand-off log starts with, as the fork's merged bodies and saved
 # logs write it (`cwd X HEAD S`, `cwd: X  HEAD: S`, `cwd=X head=S`, `# HEAD S`,
 # `HEAD: S`, `HEAD S`, `worktree X head S`, ...); tools/detach.sh prints
@@ -470,12 +520,14 @@ def placeholders(body: str, defined=defined_names) -> list[str]:
     return [f"line {n}: {token}" for n, _at, token in sorted(found) if token not in code_names]
 
 
-def unquoted_lines(body: str, strict: bool = False) -> list[tuple[int, str]]:
+def unquoted_lines(body: str, strict: bool = False,
+                   lists: bool = False) -> list[tuple[int, str]]:
     """The prose lines `read_lines` finds."""
-    return read_lines(body, strict)[0]
+    return read_lines(body, strict, lists)[0]
 
 
-def read_lines(body: str, strict: bool = False) -> tuple[list[tuple[int, str]], dict[int, int]]:
+def read_lines(body: str, strict: bool = False,
+               lists: bool = False) -> tuple[list[tuple[int, str]], dict[int, int]]:
     """Each line GitHub reads as prose, and for each line inside a code fence
     the number of the fence's opening line. Prose is (its number, the line
     with each code span replaced by a NUL, which breaks a keyword or reference
@@ -498,8 +550,24 @@ def read_lines(body: str, strict: bool = False) -> tuple[list[tuple[int, str]], 
     strict reading leaves out, and linked it in each it keeps (the #434
     retro's PR body pastes the runs); that GitHub's closing keywords follow
     the renderer is assumed, since they act on a merge and cannot be read
-    without one."""
+    without one.
+
+    `lists`, with `strict`, keeps a line indented four spaces or a tab while
+    a list runs: from an item line, through every following line, until a
+    line that is not blank, not indented four spaces and not an item comes
+    after a blank. `gh api markdown` draws a line kept so inside the item in
+    the forms the tests give, and one indented after a paragraph and a blank
+    line as code. The limits left, none of them in the last 400 merged
+    bodies: a line indented six spaces or more after a blank under an item,
+    a line after a block that ends the list with no blank before it (a
+    heading, a fence, an HTML block, a `>` line, or a `* * *` rule, which
+    also reads as an item), and one after a blank under an item whose marker
+    is four characters or wider (`100.`) are kept, though GitHub draws each
+    as code; and a continuation paragraph indented one to three spaces after
+    a blank ends the list, so a line indented under it is left out, though
+    GitHub draws it inside the item."""
     kept, openers, fence, raw_end = [], {}, None, None
+    listed, after_blank = False, False
     for n, line in enumerate(body.splitlines(), 1):
         if strict:
             line = QUOTE.sub("", line)
@@ -511,11 +579,14 @@ def read_lines(body: str, strict: bool = False) -> tuple[list[tuple[int, str]], 
         edge = FENCE.match(line)
         tilde = TILDE_FENCE.match(line) if strict else None
         if fence is None:
+            if lists and line.strip() and not INDENTED.match(line):
+                listed = bool(LIST_ITEM.match(line)) or (listed and not after_blank)
+            after_blank = not line.strip()
             if edge:
                 fence = (len(edge[1]), [], "`", n)
             elif tilde:
                 fence = (len(tilde[1]), [], "~", n)
-            elif strict and INDENTED.match(line):
+            elif strict and INDENTED.match(line) and not listed:
                 continue
             else:
                 text = CODE_SPAN.sub("\0", line)
@@ -685,6 +756,12 @@ def ci_load_items(body: str) -> list[str]:
     return found
 
 
+def at_head(sha: str, head: str) -> bool:
+    """Whether `head`, as `--head` gives it, names the commit `sha`: all of
+    it or its first 7 or more hex digits, in either case."""
+    return bool(SHA_TOKEN.fullmatch(head.casefold())) and sha.startswith(head.casefold())
+
+
 def ci_load_verdict(run: dict, head: str, flake_ticket: bool = False) -> str | None:
     """None when a run, as GitHub's runs API answers, is a passed first
     attempt of master's CI load workflow at head with no trial input, else
@@ -698,9 +775,10 @@ def ci_load_verdict(run: dict, head: str, flake_ticket: bool = False) -> str | N
     if run.get("run_attempt") != 1:
         return f"attempt {run.get('run_attempt')}, not the first"
     title = run.get("display_title")
-    if title not in (f"CI load at {head}", f"CI load at {head} (flake ticket)"):
+    named = CI_LOAD_TITLE.fullmatch(title or "")
+    if not (named and at_head(named[1], head)):
         return f"{title!r} is not at the PR's head {head}"
-    if flake_ticket and title != f"CI load at {head} (flake ticket)":
+    if flake_ticket and not named[2]:
         return (f"{title!r} ran without flake_ticket, and this ticket is a flake ticket: "
                 "D101 asks its whole-file 25 with --flake-ticket (D122)")
     if (run.get("status"), run.get("conclusion")) != ("completed", "success"):
@@ -739,6 +817,15 @@ def unfinished(body: str) -> list[str]:
     lines = body.splitlines()
     return [f"line {n}: {lines[n - 1].strip()}" for n, line in unquoted_lines(body, strict=True)
             if UNFINISHED.search(line)]
+
+
+def lead_choices(body: str) -> list[str]:
+    """Each line of prose that rests a choice on the lead's message, as
+    `line N: <the line>`."""
+    lines = body.splitlines()
+    return [f"line {n}: {lines[n - 1].strip()}"
+            for n, line in unquoted_lines(body, strict=True, lists=True)
+            if LEAD_CHOICE.search(QUOTED.sub("\0", line))]
 
 
 def local_paths(body: str) -> list[str]:
@@ -969,8 +1056,9 @@ def main(argv: list[str]) -> int:
     head, commits, chain = args.head, [], merge_chain
     if args.pr:
         real = pr_head(args.pr)
-        if head and head != real:
-            sys.exit(f"pr-evidence: --head {head} is not the head of PR #{args.pr}, {real}")
+        if head and not at_head(real, head):
+            sys.exit(f"pr-evidence: --head {head} is not the head of PR #{args.pr}, {real}, "
+                     "nor its first 7 or more hex digits")
         head = real
         commits = pr_commits(args.pr)
 
@@ -1030,6 +1118,11 @@ def main(argv: list[str]) -> int:
     for found in running:
         print(f"a run not ended as a result, {found}: fill in its result, or move it "
               "under ## Still open")
+    credited = lead_choices(body)
+    for found in credited:
+        print(f"rests a choice on the lead's message, {found}: cite the decision it rests on "
+              "and the ticket instead (`D10`, `#272`), since a reviewer sees no message from "
+              "the lead (plan/AGENT-BRIEF.md)")
     local = local_paths(body)
     for found in local:
         print(f"a local file no reviewer can open, {found}: paste what it holds in a fence "
@@ -1058,8 +1151,8 @@ def main(argv: list[str]) -> int:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or local or stale or stale_heads or refused or claims_failed
-                 or ranking_failed) else 0
+                 or running or credited or local or stale or stale_heads or refused
+                 or claims_failed or ranking_failed) else 0
 
 
 if __name__ == "__main__":

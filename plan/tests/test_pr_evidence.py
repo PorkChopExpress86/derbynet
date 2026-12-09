@@ -397,6 +397,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         for fields, why in (
                 ({'display_title': f'CI load at {"0" * 40} (flake ticket)'}, "is not at the PR's head"),
                 ({'display_title': trial}, "is not at the PR's head"),
+                ({'display_title': None}, "None is not at the PR's head"),
                 ({'display_title': flake + ' '}, "is not at the PR's head"),
                 ({'display_title': flake, 'run_attempt': 2}, 'attempt 2, not the first'),
                 ({'display_title': flake, 'conclusion': 'failure'}, 'completed, failure: not passed'),
@@ -428,6 +429,39 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         done = self.check_at(f'- CI load: {RUN}108\n', head=HEAD, pr='421')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn(f'--head {HEAD} is not the head of PR #421, {PR_HEAD}', done.stderr)
+
+    def test_a_short_head_counts_as_the_prs_head_it_starts(self):
+        """PR 716's `--head 2d7d39ff --pr 716` was refused as not the head
+        2d7d39ff1eba...; a short head is 7 hex digits or more, as a hand-off
+        header's sha is (#556 module 15 retro)."""
+        self.runs(**{'108': {**CI_LOAD_RUN, 'display_title': f'CI load at {PR_HEAD}'}})
+        for head in (PR_HEAD[:7], PR_HEAD[:8], PR_HEAD[:12].upper()):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'CI load at {PR_HEAD}, passed: {RUN}108', done.stdout)
+        for head in (PR_HEAD[:6], PR_HEAD[:7] + '0', PR_HEAD + '0', PR_HEAD[1:9]):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}108\n', head=head, pr='421')
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f'--head {head} is not the head of PR #421, {PR_HEAD}, nor its '
+                              'first 7 or more hex digits', done.stderr)
+
+    def test_a_short_head_with_no_pr_accepts_the_run_at_the_head_it_starts(self):
+        """A run's name holds the full sha; `--head 0a68d752` with no `--pr`
+        refused it as not at the PR's head (#556 module 15 retro)."""
+        self.runs(**{'109': CI_LOAD_RUN})
+        for head in (HEAD[:7], HEAD[:8], HEAD.upper()):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}109\n', head=head)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f'CI load at {HEAD}, passed: {RUN}109', done.stdout)
+        for head in (HEAD[:6], HEAD[1:9], HEAD[:7] + '0'):
+            with self.subTest(head=head):
+                done = self.check_at(f'- CI load: {RUN}109\n', head=head)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f"not load evidence, 'CI load at {HEAD}' is not at the PR's head "
+                              f"{head}: {RUN}109", done.stdout)
 
     def test_a_body_naming_only_commits_before_the_last_is_refused(self):
         """#347's draft named c355c7c5 and described its barrier after
@@ -718,6 +752,86 @@ class CheckRefuses(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ['unfilled placeholder, line 11: LOOP-OUTPUT'])
+
+
+class LeadChoice(IssueStandIn, unittest.TestCase):
+    # A line that rests a choice on the lead's message: #272's docstring
+    # (AGENT-BRIEF quotes it), PR 716's draft, and PR 711's merged line,
+    # which cites D148 as PR 716's first line does (#556 module 15 retro).
+    REFUSED = (
+        "- The banner title wraps on a phone (the lead's choice B).",
+        "- The loop body moves to `_standings_line()` (D148; the lead chose this split, option A).",
+        "- It takes `groups` and `subgroups` apart, since the lead preferred the two maps.",
+        "- `import_derbynet()` calls three helpers (D148; the lead approved the split and the names):",
+    )
+
+    def test_272s_716s_and_711s_wordings_are_refused(self):
+        for line in self.REFUSED:
+            with self.subTest(line=line):
+                done = self.check(evidence(KEYS) + '\n' + line + '\n')
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.splitlines()[1:], [
+                    f"rests a choice on the lead's message, line 10: {line}: cite the decision "
+                    "it rests on and the ticket instead (`D10`, `#272`), since a reviewer sees "
+                    "no message from the lead (plan/AGENT-BRIEF.md)"])
+
+    def test_a_bare_option_letter_is_refused(self):
+        for line in ('Option B wraps the title.', 'We took choice C.', "The lead picked it."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
+
+    def test_each_word_for_the_lead_s_choice_is_refused(self):
+        for words in ("the lead chose", "the lead's chosen", "the lead's choice", "the lead picked",
+                      "the lead's pick", "the lead preferred", "the lead prefers",
+                      "the lead's preference", "the lead approved", "the lead's approval",
+                      "the lead’s choice"):
+            with self.subTest(words=words):
+                self.assertEqual(TOOL.lead_choices(f'It is as {words} it.\n'),
+                                 [f'line 1: It is as {words} it.'])
+
+    def test_a_ruling_a_decision_and_the_present_tense_are_refused(self):
+        # From merged bodies, PRs 280 (two), 428, 353 and 313; 428's and 313's cut down.
+        for line in ("That is the lead's ruling on #273.",
+                     "The lead ruled each of these under D10/ADR-10 on #273.",
+                     "They ran on CI's arm runner (no arm64 binfmt handler, lead's decision).",
+                     "- **Calls approved by the lead (D101 doesn't spell these out):**",
+                     "Per the lead, it is read as the pages of #41 to #50.",
+                     "(D148; the lead decided this split)", "(D148; lead chose it)",
+                     "It is as the lead chooses.", "It is as the lead picks.",
+                     "It is as the lead approves.", "It was chosen by the lead.",
+                     "It was picked by the lead.", "It was preferred by the lead.",
+                     "It was decided by the lead.", "It was ruled by the lead."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
+
+    def test_a_line_indented_under_a_list_item_is_read(self):
+        # `gh api markdown` draws each line of the first four bodies inside
+        # the item, and the indented line after a paragraph and a blank as code.
+        for body, n in (("- Outer item:\n    - the lead chose option A for the split.\n", 2),
+                        ("- Outer item.\n\n    the lead chose this split.\n", 3),
+                        ("- Outer item.\n\n\n    the lead chose this split.\n", 4),
+                        ("- Outer item\nlazy line\n\tthe lead chose this split.\n", 3)):
+            with self.subTest(body=body):
+                self.assertEqual([found.split(':')[0] for found in TOOL.lead_choices(body)],
+                                 [f'line {n}'])
+        for body in ("A paragraph.\n\n    the lead chose this split.\n",
+                     "- An item.\n\nA paragraph.\n\n    the lead chose this split.\n"):
+            with self.subTest(body=body):
+                self.assertEqual(TOOL.lead_choices(body), [])
+
+    def test_other_lines_that_name_the_lead_or_an_option_pass(self):
+        """The first three are merged bodies' lines (PRs 701, 690, 708)."""
+        body = ("The lead's wait loops were blocked by the hook.\n"
+                "They are listed in the lead's report.\n"
+                "Memory: `lead-blocking-wait` is folded into `lead-waits-in-turn`.\n"
+                'PR 716\'s draft said "the lead preferred the two maps".\n'
+                "It said “the lead chose this split” too.\n"
+                "AGENT-BRIEF's example, `the lead's choice B`, is in a code span.\n"
+                "The choice I see is D148, and option -n stays.\n"
+                "A mislead decision could lead to a ruling.\n"
+                "```\nthe lead chose option A\n```\n"
+                "~~~\nthe lead chose option A\n~~~\n")
+        self.assertEqual(TOOL.lead_choices(body), [])
 
 
 class LocalPaths(IssueStandIn, unittest.TestCase):
