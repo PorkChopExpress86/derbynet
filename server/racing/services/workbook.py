@@ -216,39 +216,49 @@ def standings_rows(layout: Layout, standings, entry) -> list:
     rows.append(headers)
 
     for row in standings.rows:
-        outcome = row.outcome
-        if entry.key not in outcome:
-            continue
-        racer = row.racer
-        line = [
-            outcome[entry.key],
-            racer.car_number,
-            mangled_name(racer.first_name, racer.last_name, layout.name_style),
-        ]
-        if layout.show_car_name:
-            line.append(racer.car_name)
-        if use_groups:
-            line.append(standings.groups[racer.group_id].name)
-            in_round = entry.presentation in ("ff", "class", "subgroup")
-            line.append(outcome.get(round_key(row.round.id)) if in_round else "")
-        if layout.use_subgroups:
-            line.append(standings.subgroups[racer.subgroup_id].name)
-            line.append(
-                outcome.get(round_subgroup_key(row.round.id, racer.subgroup_id))
+        if entry.key in row.outcome:
+            rows.append(
+                _standings_line(
+                    layout,
+                    standings.groups,
+                    standings.subgroups,
+                    entry,
+                    row,
+                    use_groups,
+                )
             )
-        if entry.presentation == "subgroup":
-            line.append(outcome.get(FULL_FIELD, ""))
-        summary = row.summary
-        line.append(summary.base)
-        if layout.use_points:
-            line.append(summary.avg)
-            line.append(ordinal(summary.best))
-            line.append(ordinal(summary.worst))
-        else:
-            for value in (summary.avg, summary.best, summary.worst):
-                line.append(float(format_time(layout.finish_formatting, value)))
-        rows.append(line)
     return rows
+
+
+def _standings_line(layout: Layout, groups, subgroups, entry, row, use_groups) -> list:
+    outcome = row.outcome
+    racer = row.racer
+    line = [
+        outcome[entry.key],
+        racer.car_number,
+        mangled_name(racer.first_name, racer.last_name, layout.name_style),
+    ]
+    if layout.show_car_name:
+        line.append(racer.car_name)
+    if use_groups:
+        line.append(groups[racer.group_id].name)
+        in_round = entry.presentation in ("ff", "class", "subgroup")
+        line.append(outcome.get(round_key(row.round.id)) if in_round else "")
+    if layout.use_subgroups:
+        line.append(subgroups[racer.subgroup_id].name)
+        line.append(outcome.get(round_subgroup_key(row.round.id, racer.subgroup_id)))
+    if entry.presentation == "subgroup":
+        line.append(outcome.get(FULL_FIELD, ""))
+    summary = row.summary
+    line.append(summary.base)
+    if layout.use_points:
+        line.append(summary.avg)
+        line.append(ordinal(summary.best))
+        line.append(ordinal(summary.worst))
+    else:
+        for value in (summary.avg, summary.best, summary.worst):
+            line.append(float(format_time(layout.finish_formatting, value)))
+    return line
 
 
 def _award_line(layout: Layout, use_groups, name, kind, group, subgroup, racer):
