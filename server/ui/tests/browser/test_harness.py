@@ -2515,14 +2515,27 @@ def test_the_renderer_guard_stops_when_the_close_raises(
     assert guards_running() == []
 
 
+def running(pid) -> bool:
+    """Whether process `pid` still runs: neither gone, nor ended and waiting
+    for its parent to reap it."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(") ")[2][0] != "Z"
+    except FileNotFoundError, ProcessLookupError:
+        return False
+
+
 def test_a_renderer_that_never_answers_the_close_ends_with_its_page(
     browser, live_server, page_errors, event
 ):
     """WebKit closes a context without waiting for its renderers. A
-    renderer that never answers the close, here stopped, as a renderer that
-    hangs as it closes (#702), would live on under every later test, whose
-    guard takes it for an earlier test's and never kills it: the page's
-    teardown ends it. A Chromium page has no such renderer."""
+    renderer that never answers the close, here stopped, would live on
+    under every later test, whose guard takes it for an earlier test's and
+    never kills it (#702): the page's teardown kills it. A killed renderer
+    has ended once it is gone or a zombie, which the browser reaps in its
+    own time. The teardown sends the kill before it returns, so the 5 s
+    each of the page's renderers has to end in are all to spare, for the
+    kernel on a loaded machine. A Chromium page has no such renderer."""
     opened = open_page(browser, live_server, page_errors)
     page = next(opened)
     page.goto("/login/")
@@ -2534,10 +2547,9 @@ def test_a_renderer_that_never_answers_the_close_ends_with_its_page(
     page.timed_out = True
     with pytest.raises(StopIteration):
         next(opened)
-    # A killed renderer is still listed until the browser reaps it.
-    reaped_by = time.monotonic() + 5
-    while own & set(renderers(os.getpid())):
-        assert time.monotonic() < reaped_by, f"{own} outlived the page's close"
+    ended_by = time.monotonic() + 5
+    while left := sorted(filter(running, own)):
+        assert time.monotonic() < ended_by, f"{left} outlived the page's close"
         time.sleep(0.1)
 
 

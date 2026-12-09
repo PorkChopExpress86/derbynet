@@ -137,16 +137,13 @@ def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
 
 
 def test_the_cap_kills_a_hung_renderer_before_1_gb():
-    """A renderer growing as fast as #702's did, GROWTH_KB_S, is killed
-    before 1 GB even when the poll that finds it past CAP_KB comes as late
-    as the latest seen under load, WORST_GAP_S, which is no shorter than
-    POLL_S. The largest healthy renderer seen, HEALTHY_KB, is under the
-    cap."""
-    reached_kb = (
-        renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * renderer_guard.WORST_GAP_S
-    )
+    """A renderer growing by GROWTH_KB_S is killed before 1 GB even when the
+    poll that finds it past CAP_KB comes as late as a poll has under load:
+    POLL_S after the check before it returned, and CHECK_DELAY_S more. The
+    largest healthy renderer seen, HEALTHY_KB, is under the cap."""
+    latest_poll_s = renderer_guard.POLL_S + renderer_guard.CHECK_DELAY_S
+    reached_kb = renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * latest_poll_s
     assert reached_kb < 1_000_000
-    assert renderer_guard.POLL_S <= renderer_guard.WORST_GAP_S
     assert renderer_guard.HEALTHY_KB < renderer_guard.CAP_KB
 
 
@@ -169,11 +166,11 @@ def test_a_renderer_there_before_the_guard_is_never_killed(guard, stand_in):
 
 
 def test_a_stopped_guard_leaves_none_of_its_tests_renderers(guard, stand_in):
-    """WebKit closes a context without waiting for its renderers, and one
-    that hangs as it closes lives on and grows through the tests after it,
-    whose guards take it for an earlier test's (#702). stop() kills every
-    renderer its test started, under the cap or not, reports none, and
-    leaves a renderer from before the guard alone."""
+    """WebKit closes a context without waiting for its renderers, and a
+    renderer still running after the close is in the `before` set of every
+    later test's guard, which never kills it (#702). stop() kills every renderer
+    its test started, under the cap or not, reports none, and leaves a
+    renderer from before the guard alone."""
     earlier = stand_in(UNDER_MB)
     watching = guard()
     renderer = stand_in(UNDER_MB)
@@ -181,6 +178,22 @@ def test_a_stopped_guard_leaves_none_of_its_tests_renderers(guard, stand_in):
     assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
     assert watching.report() is None
     assert earlier.poll() is None
+
+
+def test_a_stop_passes_over_a_renderer_that_ended_as_it_was_listed(
+    guard, stand_in, monkeypatch
+):
+    """A renderer can end between stop()'s listing and its kill: stop()
+    returns all the same. Here the listing names a stand-in that has ended
+    and been reaped, whose pid no process holds."""
+    watching = guard()
+    ended = stand_in(UNDER_MB)
+    ended.kill()
+    ended.wait()
+    with monkeypatch.context() as patched:
+        patched.setattr(renderer_guard, "renderers", lambda *_: {ended.pid: 0})
+        watching.stop()
+    assert watching.report() is None
 
 
 def test_another_process_trees_renderer_is_never_killed(guard, stand_in):
