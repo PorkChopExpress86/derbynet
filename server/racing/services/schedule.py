@@ -4,6 +4,7 @@
 belong to the handler and the view.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import NoReturn
@@ -168,18 +169,7 @@ def generate_schedule(round: Round, n_times_per_lane: int) -> int:
                 continue
             HeatLane.objects.filter(round=round).delete()
             EmptiedHeat.objects.filter(round=round).delete()
-            HeatLane.objects.bulk_create(
-                HeatLane(
-                    event_id=round.event_id,
-                    round=round,
-                    heat=heat,
-                    lane=lane,
-                    racer_id=racer_id,
-                )
-                for heat, racers in enumerate(chart, start=1)
-                for lane, racer_id in enumerate(racers, start=1)
-                if racer_id is not None
-            )
+            _create_heat_lanes(round, chart)
             after_chart_change(round)
             # A new chart is built on the lanes in force, with no lane closed.
             Round.objects.filter(pk=round.pk).update(chart_mask=0)
@@ -212,6 +202,27 @@ def unschedule(round: Round) -> int:
         EmptiedHeat.objects.filter(round=round).delete()
         after_chart_change(round, cancel_current=True)
     return deleted
+
+
+def _create_heat_lanes(
+    round: Round, chart: Sequence[Sequence[int | None] | None]
+) -> None:
+    """Write a `HeatLane` row for each racer of `chart`, numbering heats and
+    lanes from 1. A None heat and a None lane get no row. It runs under the
+    caller's race lock."""
+    HeatLane.objects.bulk_create(
+        HeatLane(
+            event_id=round.event_id,
+            round=round,
+            heat=heat,
+            lane=lane,
+            racer_id=racer_id,
+        )
+        for heat, racers in enumerate(chart, start=1)
+        if racers is not None
+        for lane, racer_id in enumerate(racers, start=1)
+        if racer_id is not None
+    )
 
 
 def after_chart_change(

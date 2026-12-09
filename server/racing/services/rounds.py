@@ -40,6 +40,7 @@ from roster.services.groups import (
     is_aggregate,
     reset_full_field,
 )
+from roster.services.structure import aggregate_constituents
 
 
 class Failure(StrEnum):
@@ -427,13 +428,7 @@ def ready_aggregate_groups(event) -> list[Group]:
         .distinct()
         .order_by("sort_order", "id")
     )
-    links: dict[int, list[int]] = {}
-    for aggregate_id, constituent_id in (
-        GroupConstituent.objects.filter(event=event)
-        .order_by("id")
-        .values_list("aggregate_id", "constituent_id")
-    ):
-        links.setdefault(aggregate_id, []).append(constituent_id)
+    links = aggregate_constituents(event)
     graph = [Aggregate(g.id, tuple(links[g.id])) for g in aggregates]
     racing = set(Round.objects.filter(event=event).values_list("group_id", flat=True))
     unfinished = set(
