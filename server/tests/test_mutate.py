@@ -119,11 +119,15 @@ def test_a_killed_mutant_exits_0_and_the_file_is_restored(project):
 
 def test_the_verdict_comes_before_pytest_s_output_too(project):
     """#463's round kept `grep ... | head -6` of the tool's output, which held
-    pytest's `E` lines and cut the verdict after them (#463 retro)."""
+    pytest's `E` lines and cut the verdict after them (#463 retro). Only the
+    last line starts with the verdict, so #702's `grep -c '^KILLED'` of a
+    round counts each mutant once, where it read 4 KILLED for 3 (#702
+    retro)."""
     run = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound")
     lines = run.stdout.splitlines()
-    assert lines[0] == lines[-1], run.stdout
-    assert lines[0].startswith("KILLED  mod.py")
+    assert lines[0] == f"mutate.py: {lines[-1]}", run.stdout
+    assert lines[-1].startswith("KILLED  mod.py")
+    assert [line for line in lines if line.startswith("KILLED")] == [lines[-1]]
 
 
 @pytest.mark.parametrize(
