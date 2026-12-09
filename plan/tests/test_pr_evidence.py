@@ -2064,7 +2064,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
             asked.append(head)
             return [OLDER]
 
-        self.assertEqual(self.unlogged('`5 passed`\n', [log_at(OLDER[:10], '5 passed')],
+        self.assertEqual(self.unlogged('`5 passed`\n', [log_at(OLDER[:10], '5 passed'),
+                                                         log_at('aaaaaaa1', '4 passed')],
                                        chain=chain), [])
         self.assertEqual(asked, [CURRENT])
         asked.clear()
@@ -2098,6 +2099,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 '**Reproduction** [before run]:\n3 failed, 5 passed\n',
                 '- Red first [before run]:\n  `3 failed, 5 passed`\n',
                 f'- Red first [before run]:\n\n  ```\n  HEAD {OLDER}\n  3 failed, 5 passed\n  ```\n',
+                'A diff [before run]:\n\n```diff\n- 3 failed, 5 passed\n```\n',
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.unlogged(body, logs), [])
@@ -2106,13 +2108,16 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         """Below the line, two captions up, on a caption that holds a result
         or a header of its own, on the list item before the line's own (PR
         708's "Red first `[before run]`" item), on a header of another fence
-        or above another header in the fence, or the words alone."""
+        or above another header in the fence, below the line in its fence, or
+        the words alone."""
         logs = [log_at(OLDER, '3 failed, 5 passed')]
         for body in (
                 '`3 failed, 5 passed`\n[before run]\n',
                 '[before run]\nAt the head:\n`3 failed, 5 passed`\n',
                 '- At the base `[before run]`: `1 failed`\n- At the head: `3 failed, 5 passed`\n',
                 '- Red first `[before run]`: on master.\n- At the head: `3 failed, 5 passed`\n',
+                'At the base `1 failed` [before run].\nAt the head `3 failed, 5 passed`.\n',
+                f'```\n3 failed, 5 passed\nHEAD {OLDER} [before run]\n```\n',
                 f'HEAD {OLDER} [before run]\n`3 failed, 5 passed`\n',
                 f'```\nHEAD {OLDER} [before run]\n```\n```\n3 failed, 5 passed\n```\n',
                 f'```\nHEAD {OLDER} [before run]\nHEAD {CURRENT}\n3 failed, 5 passed\n```\n',
@@ -2140,7 +2145,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
 
     def test_the_command_line_reads_the_logs_folder(self):
         """Each .log, .out, .txt and .err file under --logs, in subfolders
-        too; no .md, so a body draft vouches for nothing, and no other file."""
+        too; no .md, so a body draft vouches for nothing, no other file, and
+        no folder named like a log."""
         logs = self.tmp / 'drafts'
         (logs / 'round2').mkdir(parents=True)
         (logs / 'round2' / 'handoff.log').write_text(log_at(CURRENT, '5 passed in 1.00s'))
@@ -2149,6 +2155,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         (logs / 'b.err').write_text(log_at(CURRENT, '8 passed'))
         (logs / 'pr-body.md').write_text(log_at(CURRENT, '9 passed'))
         (logs / 'run.json').write_text(log_at(CURRENT, '10 passed'))
+        (logs / 'old.log').mkdir()
         body = evidence(KEYS) + ''.join(f'- run {n}: `{n} passed`\n' for n in range(5, 11))
         done = self.check(body, '--head', CURRENT, '--logs', str(logs))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)

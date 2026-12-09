@@ -773,6 +773,24 @@ def handoff_headers(body: str) -> list[Header]:
     return found
 
 
+def merge_chain(head: str, root: str = ROOT) -> list[str]:
+    """The commits D113 lets a header name for a `head` that is a merge: its
+    first parent while the commit is a merge, down to the first that is none,
+    which is the branch's own last commit. Empty when git cannot read `head`,
+    and for a commit that is no merge."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    chain, commit = [], head
+    for _ in range(100):
+        done = subprocess.run(["git", "-C", root, "rev-list", "--parents", "-n", "1", commit],
+                              capture_output=True, text=True, env=env)
+        parents = done.stdout.split()[1:]
+        if len(parents) < 2:
+            break
+        commit = parents[0]
+        chain.append(commit)
+    return chain
+
+
 def caption_of(lines: list[str], openers: dict[int, int], i: int) -> str:
     """The caption of line `i`: the nearest non-blank line above it or, for
     a line in a code fence (`openers`, from `read_lines`), above the fence's
@@ -798,8 +816,6 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
             claims = "</details>" not in line.lower()
             continue
         quoted = results(line)
-        if not quoted:
-            continue
         caption = caption_of(lines, openers, i)
         if HEADER.match(caption) or results(caption) or (i not in openers and LIST_ITEM.match(line)):
             caption = ""
@@ -818,9 +834,11 @@ def log_head(log: str) -> str | None:
     for line in log.splitlines():
         if line[:1].isspace():
             continue
-        if header := HEADER.match(line):
+        header = HEADER.match(line)
+        if header:
             return None if EDITS.search(line, header.end()) else header["sha"].casefold()
-        if push := PUSH_HEADER.match(line):
+        push = PUSH_HEADER.match(line)
+        if push:
             return push["sha"]
     return None
 
@@ -833,14 +851,12 @@ def read_logs(folder: str) -> list[str]:
 
 
 def unlogged_results(body: str, logs: list[str], head: str | None,
-                     chain=None) -> list[str]:
+                     chain=merge_chain) -> list[str]:
     """A line for each result `quoted_results` finds that no log of `logs`
     at `head` printed (`printed`), `line N: `<result>`: ` and why. A log is at
     `head` when `log_head` names it, or a commit before a merge at it
     (`chain`), as a hand-off header is; with no head, each result is refused."""
     quoted = quoted_results(body)
-    if not quoted:
-        return []
     if not head:
         return [f"line {n}: `{r.text}`: no --head or --pr to check it at" for n, r in quoted]
     head, before = head.casefold(), None
@@ -851,7 +867,7 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
             continue
         if not (head.startswith(sha) or sha.startswith(head)):
             if before is None:
-                before = [c.casefold() for c in (chain or merge_chain)(head)]
+                before = [c.casefold() for c in chain(head)]
             if not any(c.startswith(sha) for c in before):
                 continue
         seen += [r for line in log.splitlines() for r in results(line)]
@@ -859,24 +875,6 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
             "from a log at the head (start the log with the hand-off header, or run pytest "
             f"without -q), or mark the line {BEFORE_RUN} if it is at another head on purpose"
             for n, r in quoted if not any(printed(r, p) for p in seen)]
-
-
-def merge_chain(head: str, root: str = ROOT) -> list[str]:
-    """The commits D113 lets a header name for a `head` that is a merge: its
-    first parent while the commit is a merge, down to the first that is none,
-    which is the branch's own last commit. Empty when git cannot read `head`,
-    and for a commit that is no merge."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    chain, commit = [], head
-    for _ in range(100):
-        done = subprocess.run(["git", "-C", root, "rev-list", "--parents", "-n", "1", commit],
-                              capture_output=True, text=True, env=env)
-        parents = done.stdout.split()[1:]
-        if len(parents) < 2:
-            break
-        commit = parents[0]
-        chain.append(commit)
-    return chain
 
 
 def stale_headers(body: str, head: str | None, chain=merge_chain) -> list[str]:
