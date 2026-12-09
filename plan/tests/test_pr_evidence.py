@@ -1563,6 +1563,8 @@ class HandOffHeads(IssueStandIn, unittest.TestCase):
                 'with uncommitted changes',  # #456
                 '(probe testing/zz-probe-406.sh uncommitted; PHP unchanged)',  # #410
                 '+ scratch edit:',  # #416
+                '3 modified',  # the brief's header (#719)
+                '12 modified',
         ):
             with self.subTest(tail=tail):
                 header = f'cwd /x HEAD {CURRENT} {tail}'
@@ -1576,7 +1578,8 @@ class HandOffHeads(IssueStandIn, unittest.TestCase):
         for tail in ('; uncommitted: 0 files', '; uncommitted: no', 'dirty=0 port 18399',
                      'changed: 0', 'status: 0 changes', 'load 19.41 18.95 16.63',
                      '(no uncommitted changes)', 'uncommitted: none', '0 uncommitted files',
-                     'nothing staged', 'staged: none', '(committed, git status clean: 0 files)'):
+                     'nothing staged', 'staged: none', '(committed, git status clean: 0 files)',
+                     '0 modified'):
             with self.subTest(tail=tail):
                 self.assertEqual(self.stale(fenced(f'cwd /x HEAD {CURRENT} {tail}')), [])
 
@@ -1944,10 +1947,6 @@ class RankingCheck(unittest.TestCase):
         self.assertIn('run `git fetch origin` and check again', out)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 def log_at(sha, *lines):
     """A hand-off log at `sha`: its header line, then `lines`."""
     return '\n'.join([f'cwd /x/server HEAD {sha} 0 modified', *lines]) + '\n'
@@ -1995,6 +1994,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                      '1 error', '3 errors', '5 passed in 0.75s', '2361 passed in 241.71s',
                      '2 failed, 1423 passed, 425 skipped, 1 error in 1730.02s',
                      '5 passed, 2 warnings in 3.10s', '2 passed, 1 deselected',
+                     '74 passed, 63 subtests passed in 29.42s',
                      '71 listed: 71 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR',
                      '71 listed: 68 KILLED, 3 SURVIVED', '14 listed: 14 KILLED',
                      '1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR; 2 skipped, not run'):
@@ -2003,12 +2003,15 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                     self.assertEqual([r.text for r in TOOL.results(line)], [text])
 
     def test_figures_in_other_words_are_no_result(self):
-        """Out of scope: a figure a sentence means in other words."""
+        """Out of scope: a figure a sentence means in other words. And a
+        mutate.py row's count of the tests a mutant passed, which PR 714's
+        body quotes in a KILLED row, is no summary."""
         for line in ('all 25 pass', '25 counts under load', 'about 1 in 1,850 items',
                      '1,850 passed', 'Ran 137 tests', 'FAILED (failures=21)', '4 runners',
                      'a rate of 4%', '2 warnings in 3.10s', 'test_5 passed', '2/5 passed',
                      '0 listed: none for the diff, so the round is hand mutants',
-                     'passed 25 times', '1.5 passed'):
+                     'passed 25 times', '1.5 passed', '63 subtests passed',
+                     "KILLED  x.py: 'a' -> 'b'  (by t.py::test_c; 3 passed with the mutant in: t.py::d)"):
             with self.subTest(line=line):
                 self.assertEqual(TOOL.results(line), [])
 
@@ -2046,6 +2049,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         for log in ('bringing up nodes...\n5 passed in 1.00s\n',
                     f'head: {CURRENT} with uncommitted changes\n5 passed\n',
                     f'cwd /x HEAD {CURRENT} + staged edits\n5 passed\n',
+                    f'cwd /x HEAD {CURRENT} 3 modified\n5 passed\n',
                     f'Waiting for the load lock, held by:\n  head {CURRENT}\n5 passed\n',
                     f'KILLED  x.py\n    head: {CURRENT}\n5 passed\n',
                     f'[before run] cwd /x HEAD {CURRENT}\n5 passed\n',
@@ -2056,6 +2060,48 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         tally = log_at(CURRENT, f'head: {CURRENT} with uncommitted changes',
                        '1 failed, 3 passed in 0.33s', '4 listed: 4 KILLED')
         self.assertEqual(self.unlogged('`4 listed: 4 KILLED`\n', [tally]), [])
+        clean = f'cwd /x HEAD {CURRENT} 0 modified\n5 passed\n'
+        self.assertEqual(TOOL.log_head(clean), CURRENT)
+        self.assertEqual(self.unlogged('`5 passed`\n', [clean]), [])
+
+    def test_only_a_log_line_that_is_a_whole_summary_at_the_first_column_counts(self):
+        """pytest's summary, in its banner or not, with its `(h:mm:ss)` or
+        not, and mutate.py's tally, alone or after a hand-off script's label
+        (the drafts folders' handoff.log and chain.log lines). A count a line
+        only echoes is no run's result: mutate.py's indented pytest output
+        and its KILLED row, pytest's `E ` line, a refusal that quotes the
+        body, a source line, or a summary with words after it."""
+        for line in ('5 passed', '5 passed in 1.00s', '========== 5 passed in 1.00s ==========',
+                     '= 1 failed, 5 passed, 2 warnings in 132.36s (0:02:12) =',
+                     '5 passed in 132.36s (0:02:12)', '5 passed  \r',
+                     'sqlite exit 0: ===== 5 passed in 1.00s =====', 'pytest exit=0 5 passed',
+                     'end a-webkit 18:09:32 exit 1 load 29.74 40.00 42.61: ===== 5 passed =====',
+                     'pg: 5 passed in 1.00s', 'new 1 exit 0 head 08af152c wall 29.5 | 5 passed',
+                     '5 passed, 1 deselected, 63 subtests passed in 29.42s'):
+            with self.subTest(line=line):
+                self.assertEqual(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)]), [])
+        for line in ('    5 passed in 1.00s',
+                     'KILLED    x.py:7  operand  a  ->  True  (5 passed with the mutant in: t.py::T)',
+                     'line 3: `5 passed`: no log at the head 19fea1fb printed it',
+                     "        log = log_at(CURRENT, '5 passed')", 'RESULT = "5 passed"',
+                     "it = '5 passed'", 'E         ===== 5 passed in 1.00s =====',
+                     'drive: ok, 5 passed', '5 passed (on master)',
+                     '========== 5 passed in 1.00s ========== x'):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(CURRENT, line)])), 1)
+        tally = '4 listed: 4 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR'
+        self.assertEqual(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, tally)]), [])
+        self.assertEqual(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, f'mutate x exit 0 {tally}')]),
+                         [])
+        for line in (f'  {tally}', f'mutate.py {tally}'):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.unlogged(f'`{tally}`\n', [log_at(CURRENT, line)])), 1)
+
+    def test_a_logs_colour_codes_are_taken_out(self):
+        """pytest's summary as `--color=yes` writes it."""
+        log = log_at(CURRENT, '\x1b[32m========== \x1b[32m\x1b[1m5 passed\x1b[0m\x1b[32m in 1.00s'
+                              '\x1b[0m\x1b[32m ==========\x1b[0m')
+        self.assertEqual(self.unlogged('`5 passed in 1.00s`\n', [log]), [])
 
     def test_a_log_at_the_commit_before_a_merge_at_the_head_counts(self):
         asked = []
@@ -2105,8 +2151,9 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 self.assertEqual(self.unlogged(body, logs), [])
 
     def test_a_marker_elsewhere_does_not_pass_it(self):
-        """Below the line, two captions up, on a caption that holds a result
-        or a header of its own, on the list item before the line's own (PR
+        """Below the line, two captions up, above a blank line outside a
+        fence, on a table row above the line's row, on a caption that holds a
+        result or a header of its own, on the list item before the line's own (PR
         708's "Red first `[before run]`" item), on a header of another fence
         or above another header in the fence, below the line in its fence, or
         the words alone."""
@@ -2122,6 +2169,9 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 f'```\nHEAD {OLDER} [before run]\n```\n```\n3 failed, 5 passed\n```\n',
                 f'```\nHEAD {OLDER} [before run]\nHEAD {CURRENT}\n3 failed, 5 passed\n```\n',
                 'At the base, a before run: `3 failed, 5 passed`\n',
+                '[before run] at the base:\n\nAt the head `3 failed, 5 passed`.\n',
+                '[before run] at the base:\n\n| head | `3 failed, 5 passed` |\n',
+                '| a | b |\n|---|---|\n| base [before run] | on master |\n| head | `3 failed, 5 passed` |\n',
         ):
             with self.subTest(body=body):
                 line = next(n for n, text in enumerate(body.splitlines(), 1)
@@ -2132,7 +2182,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
 
     def test_the_claims_block_is_not_read_and_other_details_are(self):
         """A claims row quotes a test's expected string (PR 701's "asserts `6
-        listed: 6 KILLED`"), not a run's result."""
+        listed: 6 KILLED`"), not a run's result. Only a block that closes,
+        whose summary ends in claims, is left out."""
         claims = ('<details><summary>Docstring claims</summary>\n\n'
                   '- `test_listed` asserts `6 listed: 6 KILLED`\n</details>\n')
         self.assertEqual(self.unlogged(claims + 'After.\n', []), [])
@@ -2142,6 +2193,11 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(self.unlogged(apart, []), [])
         output = '<details><summary>Hand-off output</summary>\n\n```\n5 passed\n```\n</details>\n'
         self.assertEqual(len(self.unlogged(output, [])), 1)
+        unclosed = '<details><summary>Docstring claims</summary>\n\n- `2 failed`\n\nAfter: `5 passed`.\n'
+        self.assertEqual(len(self.unlogged(unclosed, [])), 2)
+        mentions = ('<details><summary>The claims each run makes</summary>\n\n```\n5 passed\n```\n'
+                    '</details>\n')
+        self.assertEqual(len(self.unlogged(mentions, [])), 1)
 
     def test_the_command_line_reads_the_logs_folder(self):
         """Each .log, .out, .txt and .err file under --logs, in subfolders
@@ -2182,3 +2238,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('--head, --pr, --flake-ticket, --closes and --logs go with --check',
                       done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
