@@ -15,9 +15,17 @@ from django.conf import settings
 from django.core.management import CommandError, call_command
 
 from awards.models import Award
-from core.models import ActionLog, Event, RaceSettings, RaceState, SiteState
+from core.models import (
+    ActionLog,
+    Event,
+    RaceSettings,
+    RaceState,
+    SiteState,
+    event_scoped_models,
+)
 from kiosks.models import Kiosk
 from roster.models import Group, GroupConstituent, Partition, Racer
+from transfer.importer import LATEST_SCHEMA, ImportFailed, import_derbynet
 from transfer.legacy import photos
 from transfer.legacy.folders import FOLDERS
 from transfer.legacy.source import read_source
@@ -967,6 +975,42 @@ def test_an_unknown_time_zone_is_refused(tmp_path):
     with pytest.raises(CommandError, match="Mars/Olympus"):
         _import(tmp_path, legacy_folder(tmp_path, "v9"), "--time-zone", "Mars/Olympus")
     assert not Event.objects.exists()
+
+
+@pytest.mark.parametrize("version", [0, LATEST_SCHEMA + 1])
+def test_a_schema_version_outside_1_to_the_latest_is_refused(
+    tmp_path, data_dir, version
+):
+    """#712: a database whose schema version is outside 1 to `LATEST_SCHEMA`
+    is refused with a message naming the version, and leaves no event, no row
+    and no media folder behind."""
+    source = legacy_folder(
+        tmp_path,
+        "v10",
+        sql=[f"UPDATE RaceInfo SET itemvalue = '{version}' WHERE itemkey = 'schema'"],
+    )
+
+    with pytest.raises(ImportFailed, match=rf"\b{version}\b"):
+        import_derbynet(source)
+
+    assert not Event.objects.exists()
+    assert not SiteState.objects.exists()
+    rows = {m._meta.label: m.objects.count() for m in event_scoped_models()}
+    assert rows == dict.fromkeys(rows, 0)
+    assert list(data_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(("fixture", "version"), [("v1", 1), ("v10", LATEST_SCHEMA)])
+def test_schema_versions_1_and_the_latest_pass_the_version_check(
+    tmp_path, fixture, version
+):
+    """#712: a database at schema version 1 (no `schema` key) or at
+    `LATEST_SCHEMA` imports."""
+    report = import_derbynet(legacy_folder(tmp_path, fixture))
+
+    assert report.source["version"] == version
+    assert report.outcome == "committed"
+    assert Event.objects.filter(pk=report.event["id"]).exists()
 
 
 def test_a_check_in_in_the_autumn_fold_reads_as_the_first_and_is_reported(tmp_path):
