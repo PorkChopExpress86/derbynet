@@ -32,10 +32,11 @@ in flight before any fixture tears down (#45 and
 #53 retros), so a late reply or a late poll never meets a flushed database
 or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
-In WebKit, a page's renderer that passes 900 MB, or that leaves the settle
+In WebKit, a page's renderer that passes 800 MB, or that leaves the settle
 or the teardown's read waiting past its bound, is killed and fails its test
 with a message naming the kill and #702, where a renderer under load stopped
-answering and grew without bound (`renderer_guard.py`).
+answering and grew without bound (`renderer_guard.py`). A renderer still running
+once its page has closed is killed too, and fails no test.
 `wait_for_load_state("networkidle")` waits for a page load only, and returns
 at once after an htmx request. A swap that leaves an `hx-get` or `hx-post`
 control unbound once its task ends fails the test (#46 retro).
@@ -1295,8 +1296,10 @@ def _open_page(browser, live_server, size, page_errors, guard):
 def page(browser, live_server, size, page_errors):
     # The guard starts before the context, so the page's renderers are new
     # to it, and stops whatever the setup or the teardown raises: one left
-    # running would kill a later test's renderer (#702). A kill nothing has
-    # reported yet, such as one during the close, fails the test then.
+    # running would kill a later test's renderer (#702). Its stop, after the
+    # close, kills the page's renderers still running, which a later test's
+    # guard would take for no page of its own. A kill nothing has reported
+    # yet, such as one during the close, fails the test then.
     guard = RendererGuard() if browser.browser_type.name == "webkit" else _NoGuard()
     try:
         tab = yield from _open_page(browser, live_server, size, page_errors, guard)

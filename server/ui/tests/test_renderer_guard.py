@@ -138,13 +138,16 @@ def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
 
 def test_the_cap_kills_a_hung_renderer_before_1_gb():
     """A renderer growing as fast as #702's did, GROWTH_KB_S, is killed
-    within a poll of passing CAP_KB, so before 1 GB, and a healthy one, the
-    largest seen at 808 MB (test_replay.py), is never."""
+    before 1 GB even when the poll that finds it past CAP_KB comes as late
+    as the latest seen under load, WORST_GAP_S, which is no shorter than
+    POLL_S. The largest healthy renderer seen, HEALTHY_KB, is under the
+    cap."""
     reached_kb = (
-        renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * renderer_guard.POLL_S
+        renderer_guard.CAP_KB + renderer_guard.GROWTH_KB_S * renderer_guard.WORST_GAP_S
     )
     assert reached_kb < 1_000_000
-    assert renderer_guard.CAP_KB > 808_000
+    assert renderer_guard.POLL_S <= renderer_guard.WORST_GAP_S
+    assert renderer_guard.HEALTHY_KB < renderer_guard.CAP_KB
 
 
 def test_a_renderer_under_the_cap_is_left_alone(guard, stand_in):
@@ -168,9 +171,9 @@ def test_a_renderer_there_before_the_guard_is_never_killed(guard, stand_in):
 def test_a_stopped_guard_leaves_none_of_its_tests_renderers(guard, stand_in):
     """WebKit closes a context without waiting for its renderers, and one
     that hangs as it closes lives on and grows through the tests after it,
-    whose guards take it for an earlier test's: one held 968 MB for 15 s
-    (#702). stop() kills every renderer its test started, under the cap or
-    not, reports none, and leaves one from before the guard alone."""
+    whose guards take it for an earlier test's (#702). stop() kills every
+    renderer its test started, under the cap or not, reports none, and
+    leaves a renderer from before the guard alone."""
     earlier = stand_in(UNDER_MB)
     watching = guard()
     renderer = stand_in(UNDER_MB)

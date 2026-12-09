@@ -13,25 +13,32 @@ of its own, so a page stuck in a call is still seen, it kills a renderer
 once its resident memory passes `cap_kb`, and every renderer of the test
 once a `bounded()` block outlasts its seconds, which ends the call the page
 left waiting. `report()` names what it killed, each pid once, for the
-harness to fail the test with.
+harness to fail the test with. `stop()` kills every renderer of the test
+still running and reports none: WebKit closes a context without waiting
+for its renderers, and a renderer left over would grow under no guard.
 """
 
 import os
 import signal
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 RENDERER = "WPEWebProcess"
-# The largest healthy renderer seen was 808 MB, 92 MB under this, in
-# test_replay.py's whole-file run under load at 5dec6b9a (#702's host RSS
-# log). A hung one, growing 95 MB a second, is killed within POLL_S of passing
-# it, by 900 + 95 x 0.5, about 950 MB, under 1 GB.
-CAP_KB = 900_000
+# #702 lets no renderer pass 1 GB. A hung renderer grows by GROWTH_KB_S, and
+# under load a guard's poll has come WORST_GAP_S after its last, not POLL_S:
+# killed at that poll, it has reached CAP_KB + GROWTH_KB_S x WORST_GAP_S,
+# about 945 MB. The cap is over HEALTHY_KB.
+CAP_KB = 800_000
 POLL_S = 0.5
-# The fastest growth seen, in kB a second (1280 x 720 frames, #702).
-GROWTH_KB_S = 95_000
+# A hung renderer's growth under load, in kB a second, as #702 measured it.
+GROWTH_KB_S = 98_000
+# The longest time from a guard's poll to its next, in the whole-file runs
+# of test_replay.py under load that #702 measured.
+WORST_GAP_S = 1.48
+# The largest renderer of a page that still answered, in those runs, in kB.
+HEALTHY_KB = 607_000
 
 
 def _children(pid: int) -> list[int]:
@@ -151,8 +158,15 @@ class RendererGuard:
             self._deadline = None
 
     def stop(self):
+        """Ends the watch, and with it every renderer the test started.
+        WebKit closes a context without waiting for its renderers, and one
+        that hangs as it closes would live on, and grow, under the guards of
+        the tests after it, each of which takes it for an earlier test's."""
         self._stop.set()
         self._thread.join()
+        for pid in self._own():
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
     def report(self) -> str | None:
         """What the guard killed, the first time it is asked after a kill."""
