@@ -32,6 +32,11 @@ in flight before any fixture tears down (#45 and
 #53 retros), so a late reply or a late poll never meets a flushed database
 or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
+In WebKit, a page's renderer that passes 800 MB, or that leaves the settle
+or the teardown's read waiting past its bound, is killed and fails its test
+with a message naming the kill and #702, where a renderer under load stopped
+answering and grew without bound (`renderer_guard.py`). A renderer still running
+once its page has closed is killed too, and fails no test.
 `wait_for_load_state("networkidle")` waits for a page load only, and returns
 at once after an htmx request. A swap that leaves an `hx-get` or `hx-post`
 control unbound once its task ends fails the test (#46 retro).
@@ -62,6 +67,7 @@ from accounts.models import Role  # noqa: E402
 from awards.models import AwardType  # noqa: E402
 from core.tests.factories import EventFactory  # noqa: E402
 from ui.tests.browser.helpers import dismiss_toasts, htmx_settled  # noqa: E402, F401
+from ui.tests.browser.renderer_guard import RendererGuard  # noqa: E402
 from ui.tests.roles import PASSWORDS  # noqa: E402
 
 SIZES = {
@@ -1102,21 +1108,30 @@ def pytest_runtest_call(item):
     was flushed."""
     page = item.funcargs.get("page")
     in_flight = getattr(page, "in_flight", None)
+    guard = _guard(page)
     try:
         result = yield
     except BaseException as error:
         if in_flight is not None and not _timed_out(page, error):
             try:
-                _settle(page)
+                with guard.bounded(SETTLE_BOUND_S, "the settle"):
+                    _settle(page)
             except Exception:  # noqa: BLE001, S110 - the test's own error wins
                 pass
+        _raise_kill(page, guard, error)
         raise
-    if in_flight is None:
+    _raise_kill(page, guard)
+    # A body that took the guard's report itself, as
+    # test_the_renderer_guard_kills_the_pages_own_renderer_past_its_cap
+    # does, marked its killed page timed out: the settle would read it.
+    if in_flight is None or getattr(page, "timed_out", False):
         return result
     try:
-        stuck = _settle(page)
+        with guard.bounded(SETTLE_BOUND_S, "the settle"):
+            stuck = _settle(page)
     except BaseException as error:
         _timed_out(page, error)
+        _raise_kill(page, guard, error)
         raise
     if in_flight.closed_with:
         raise AssertionError(
@@ -1126,6 +1141,43 @@ def pytest_runtest_call(item):
     if stuck:
         raise AssertionError(f"still in flight after 10 s: {stuck}")
     return result
+
+
+# How long the settle and the teardown's read may wait on a WebKit page
+# before its renderer is taken as hung and killed (#702): twice their own
+# waits, the barrier's and the drain's for the settle, and the barrier's,
+# which the teardown's read gives up after, for the read.
+SETTLE_BOUND_S = 2 * (BARRIER_TIMEOUT_MS + InFlight.TIMEOUT_MS) / 1000
+TEARDOWN_BOUND_S = 2 * BARRIER_TIMEOUT_MS / 1000
+
+
+class _NoGuard:
+    """Chromium's pages, which nothing has seen hang (#702)."""
+
+    @contextmanager
+    def bounded(self, seconds, what):
+        yield
+
+    def report(self):
+        return None
+
+    def stop(self):
+        pass
+
+
+def _guard(page):
+    return getattr(page, "renderer_guard", None) or _NoGuard()
+
+
+def _raise_kill(page, guard, error=None):
+    """Fails the test, once, when its guard killed a renderer, whatever the
+    test body did with the error the kill raised in it, and marks the page
+    so nothing reads it again."""
+    failure = guard.report()
+    if failure is None:
+        return
+    page.timed_out = True
+    raise AssertionError(failure) from error
 
 
 def engine_options(browser) -> dict:
@@ -1138,8 +1190,8 @@ def engine_options(browser) -> dict:
     return {"permissions": ["camera", "microphone"]}
 
 
-@pytest.fixture
-def page(browser, live_server, size, page_errors):
+def _open_page(browser, live_server, size, page_errors, guard):
+    """The `page` fixture's page, yielded, then read and closed; returns it."""
     context = browser.new_context(
         **SIZES[size], **engine_options(browser), base_url=live_server.url
     )
@@ -1161,6 +1213,7 @@ def page(browser, live_server, size, page_errors):
     page = context.new_page()
     page.size = size
     page.in_flight = in_flight
+    page.renderer_guard = guard
 
     def page_error(error):
         text = str(error)
@@ -1231,12 +1284,28 @@ def page(browser, live_server, size, page_errors):
     page.on("dialog", lambda dialog: page_errors.add(f"dialog: {dialog.message}"))
     yield page
     try:
-        if page.url.startswith("http") and not getattr(page, "timed_out", False):
-            _teardown_scroll(page)
+        _teardown_read(page, guard)
     finally:
         # Before the close, whose own cancels are no page's.
         in_flight.report_held()
         context.close()
+    return page
+
+
+@pytest.fixture
+def page(browser, live_server, size, page_errors):
+    # The guard starts before the context, so the page's renderers are new
+    # to it, and stops whatever the setup or the teardown raises: one left
+    # running would kill a later test's renderer (#702). Its stop, after the
+    # close, kills the page's renderers still running, which a later test's
+    # guard would take for no page of its own. A kill nothing has reported
+    # yet, such as one during the close, fails the test then.
+    guard = RendererGuard() if browser.browser_type.name == "webkit" else _NoGuard()
+    try:
+        tab = yield from _open_page(browser, live_server, size, page_errors, guard)
+    finally:
+        guard.stop()
+    _raise_kill(tab, guard)
     errors = page_errors.final()
     # Every item, one per line: pytest's diff names only the first, and
     # tools/network_changed.py reruns a load run only when each item is a
@@ -1299,6 +1368,20 @@ def no_sideways_scroll(page):
 def _fits(page, width):
     viewport = page.viewport_size["width"]
     assert width <= viewport, f"{page.url} is {width} px wide in {viewport} px"
+
+
+def _teardown_read(page, guard):
+    """The teardown's read of an http page the test left answering, which
+    `guard` ends by killing the page's renderer once it outlasts
+    TEARDOWN_BOUND_S (#702)."""
+    if not page.url.startswith("http") or getattr(page, "timed_out", False):
+        return
+    try:
+        with guard.bounded(TEARDOWN_BOUND_S, "the teardown's read"):
+            _teardown_scroll(page)
+    except BaseException as error:
+        _raise_kill(page, guard, error)
+        raise
 
 
 def _teardown_scroll(page):

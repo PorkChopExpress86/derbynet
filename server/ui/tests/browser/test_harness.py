@@ -2,11 +2,13 @@
 
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +29,7 @@ from ui.tests.browser.conftest import (
     stop_timers,
 )
 from ui.tests.browser.helpers import pause_clock_at
+from ui.tests.browser.renderer_guard import RendererGuard, renderers
 from ui.tests.browser.tab_closing import after_the_stop, at_the_server
 
 
@@ -2387,3 +2390,271 @@ def test_a_fetch_as_the_page_leaves_is_no_page_error(page, page_errors, event):
         assert refused and all(map(conftest.WEBKIT_LEFT_FETCH.fullmatch, refused))
     # one read: the refusals came before the commit the goto waited for.
     assert page_errors.errors == []
+
+
+# ----- the renderer guard (#702) ---------------------------------------------------
+
+
+def test_the_renderer_guard_kills_the_pages_own_renderer_past_its_cap(page, event):
+    """A WebKit page has a renderer guard, a Chromium page none (#702). The
+    guard's cap, lowered to 1 MB, kills the page's own renderer, and the
+    harness fails the test naming it."""
+    guard = page.renderer_guard
+    if engine(page) != "webkit":
+        assert isinstance(guard, conftest._NoGuard)
+        return
+    page.goto("/login/")
+    with page.expect_event("crash", timeout=10_000):
+        guard.cap_kb = 1000
+    with pytest.raises(AssertionError, match=r"WPEWebProcess \d+ passed 1 MB.*#702"):
+        conftest._raise_kill(page, guard)
+
+
+def open_page(browser, live_server, page_errors):
+    """The `page` fixture run by hand, at the desktop size: its generator."""
+    return conftest.page.__wrapped__(browser, live_server, "desktop", page_errors)
+
+
+def guards_running() -> list:
+    return [t for t in threading.enumerate() if t.name == "renderer-guard"]
+
+
+def test_the_page_fixture_ends_a_teardown_read_the_page_never_answers(
+    browser, live_server, page_errors, event, monkeypatch
+):
+    """A page stuck in a script, as a renderer deadlocked in GStreamer is
+    stuck (#702), never answers the teardown's read: once TEARDOWN_BOUND_S,
+    here 1 s, has passed, the guard kills its renderer, which ends the read,
+    and the teardown fails saying the page stopped answering."""
+    if browser.browser_type.name != "webkit":
+        return
+    monkeypatch.setattr(conftest, "TEARDOWN_BOUND_S", 1)
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.goto("/login/")
+    # The teardown's read must come once the script spins: under load, a
+    # read sent just after the timer was set ran before it fired, and got
+    # its answer.
+    with page.expect_console_message(lambda message: message.text == "spinning"):
+        page.evaluate(
+            "() => { setTimeout(() => { console.log('spinning'); for (;;) {} }, 0); }"
+        )
+    with pytest.raises(
+        AssertionError, match=r"stopped answering for 1 s \(the teardown's read\)"
+    ):
+        next(opened)
+    assert guards_running() == []
+
+
+def test_a_renderer_kill_the_teardown_reads_nothing_after_fails_the_test(
+    browser, live_server, page_errors, event
+):
+    """A kill that comes where nothing reads the page, here on a page that
+    never left about:blank, whose teardown reads nothing, still fails the
+    test once the guard stops."""
+    if browser.browser_type.name != "webkit":
+        return
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    with page.expect_event("crash", timeout=10_000):
+        page.renderer_guard.cap_kb = 1000
+    with pytest.raises(AssertionError, match=r"WPEWebProcess \d+ passed 1 MB"):
+        next(opened)
+    # The kill fails the test only after the close: raised before it, it
+    # would leave the context open.
+    assert page.is_closed()
+    assert guards_running() == []
+
+
+def test_the_teardown_reads_nothing_from_a_page_closed_off_http(
+    browser, live_server, page_errors, event
+):
+    """A page that is no http document is not the server's to read, and a
+    closed page can't be read: the teardown of a page closed on about:blank
+    ends clean."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.close()
+    with pytest.raises(StopIteration):
+        next(opened)
+
+
+def test_the_teardown_reads_nothing_from_a_page_whose_test_timed_out(
+    browser, live_server, page_errors, event
+):
+    """A page whose test timed out may never answer, so the teardown reads
+    nothing from it: a page wider than its viewport, which the read fails,
+    ends its teardown clean once marked `timed_out`."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.goto("/login/")
+    page.evaluate("() => { document.body.style.width = '3000px'; }")
+    page.timed_out = True
+    with pytest.raises(StopIteration):
+        next(opened)
+
+
+def test_the_renderer_guard_stops_when_the_close_raises(
+    browser, live_server, page_errors, event
+):
+    """A guard left running would kill a later test's renderer. A WebKit
+    page's own guard runs while the page is open, and stops though the
+    close raises."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    assert len(guards_running()) == (browser.browser_type.name == "webkit")
+    close = page.context.close
+
+    def close_then_raise():
+        close()
+        raise RuntimeError("the close failed")
+
+    page.context.close = close_then_raise
+    with pytest.raises(RuntimeError, match="the close failed"):
+        next(opened)
+    assert guards_running() == []
+
+
+def running(pid) -> bool:
+    """Whether process `pid` still runs: neither gone, nor ended and waiting
+    for its parent to reap it."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(") ")[2][0] != "Z"
+    except FileNotFoundError, ProcessLookupError:
+        return False
+
+
+def test_a_renderer_that_never_answers_the_close_ends_with_its_page(
+    browser, live_server, page_errors, event
+):
+    """WebKit closes a context without waiting for its renderers. A
+    renderer that never answers the close, here stopped, would live on
+    under every later test, whose guard takes it for an earlier test's and
+    never kills it (#702): the page's teardown kills it. A killed renderer
+    has ended once it is gone or a zombie, which the browser reaps in its
+    own time. The teardown sends the kill before it returns, so the 5 s
+    each of the page's renderers has to end in are all to spare, for the
+    kernel on a loaded machine. A Chromium page has no such renderer."""
+    opened = open_page(browser, live_server, page_errors)
+    page = next(opened)
+    page.goto("/login/")
+    own = set(renderers(os.getpid())) - getattr(page.renderer_guard, "before", set())
+    assert bool(own) == (browser.browser_type.name == "webkit")
+    for pid in own:
+        os.kill(pid, signal.SIGSTOP)
+    # A stopped page answers no read.
+    page.timed_out = True
+    with pytest.raises(StopIteration):
+        next(opened)
+    ended_by = time.monotonic() + 5
+    while left := sorted(filter(running, own)):
+        assert time.monotonic() < ended_by, f"{left} outlived the page's close"
+        time.sleep(0.1)
+
+
+def test_the_renderer_guard_stops_when_the_setup_raises(
+    browser, live_server, page_errors, event, monkeypatch
+):
+    def refuse(**options):
+        raise RuntimeError("no context")
+
+    monkeypatch.setattr(browser, "new_context", refuse)
+    with pytest.raises(RuntimeError, match="no context"):
+        next(open_page(browser, live_server, page_errors))
+    assert guards_running() == []
+
+
+def killed_guard():
+    """A stopped guard with one kill to report."""
+    guard = RendererGuard()
+    guard.stop()
+    guard.killed.append("WPEWebProcess 7 passed 900 MB (1000 MB)")
+    return guard
+
+
+def call_hook(page, error=None):
+    """Runs the harness's `pytest_runtest_call` around a test body that
+    returns "result", or raises `error`, and returns what the hook returns."""
+    hook = conftest.pytest_runtest_call(SimpleNamespace(funcargs={"page": page}))
+    next(hook)
+    try:
+        if error is None:
+            hook.send("result")
+        else:
+            hook.throw(error)
+    except StopIteration as stop:
+        return stop.value
+    raise AssertionError("the hook yielded twice")
+
+
+GUARD_HOOK = "the harness's hook, whatever the engine"
+
+
+@pytest.mark.sizes("desktop", reason=GUARD_HOOK)
+def test_a_renderer_kill_fails_a_test_whose_body_passed(page, event):
+    """A body that caught the error the kill raised in it, or never read
+    the page again, still fails, and the teardown then reads nothing."""
+    page.goto("/login/")
+    page.renderer_guard = killed_guard()
+    with pytest.raises(AssertionError, match="WPEWebProcess 7 passed 900 MB"):
+        call_hook(page)
+    assert page.timed_out
+
+
+@pytest.mark.sizes("desktop", reason=GUARD_HOOK)
+def test_a_renderer_kill_fails_a_test_with_its_error_as_the_cause(page, event):
+    page.goto("/login/")
+    page.renderer_guard = killed_guard()
+    error = RuntimeError("Target crashed")
+    with pytest.raises(AssertionError, match="WPEWebProcess 7") as raised:
+        call_hook(page, error)
+    assert raised.value.__cause__ is error
+
+
+@pytest.mark.sizes("desktop", reason=GUARD_HOOK)
+def test_a_renderer_kill_fails_its_test_once(page, event):
+    """The second hook does not fail again."""
+    page.goto("/login/")
+    page.renderer_guard = killed_guard()
+    with pytest.raises(AssertionError):
+        call_hook(page)
+    assert call_hook(page) == "result"
+
+
+@pytest.mark.sizes("desktop", reason=GUARD_HOOK)
+def test_a_test_with_no_renderer_kill_keeps_its_outcome(page, event):
+    page.goto("/login/")
+    page.renderer_guard = conftest._NoGuard()
+    assert call_hook(page) == "result"
+    error = RuntimeError("the test's own")
+    with pytest.raises(RuntimeError) as raised:
+        call_hook(page, error)
+    assert raised.value is error
+
+
+@pytest.mark.parametrize("body", ["passed", "failed"])
+def test_the_settle_runs_inside_the_renderer_guards_bound(monkeypatch, body):
+    """After the body, passed or failed, the settle reads the page under
+    SETTLE_BOUND_S, so a page that stopped answering ends it (#702)."""
+    seen, bounds = [], []
+
+    class Recording(conftest._NoGuard):
+        @contextmanager
+        def bounded(self, seconds, what):
+            seen.append("bound")
+            bounds.append(f"{seconds} s, {what}")
+            yield
+            seen.append("end")
+
+    monkeypatch.setattr(conftest, "_settle", lambda page: seen.append("settle") or [])
+    page = SimpleNamespace(
+        in_flight=SimpleNamespace(closed_with=[]), renderer_guard=Recording()
+    )
+    if body == "passed":
+        call_hook(page)
+    else:
+        with pytest.raises(RuntimeError):
+            call_hook(page, RuntimeError("the test's own"))
+    assert seen == ["bound", "settle", "end"]
+    assert bounds == [f"{conftest.SETTLE_BOUND_S} s, the settle"]
