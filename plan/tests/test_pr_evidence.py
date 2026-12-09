@@ -2170,6 +2170,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                 '- Red first [before run]:\n  `3 failed, 5 passed`\n',
                 f'- Red first [before run]:\n\n  ```\n  HEAD {OLDER}\n  3 failed, 5 passed\n  ```\n',
                 'A diff [before run]:\n\n```diff\n- 3 failed, 5 passed\n```\n',
+                '- A diff [before run]:\n\n  ```diff\n  - 3 failed, 5 passed\n  ```\n',
                 'Red first, on master [before run]:\n- `9 failed, 7 passed`\n',
                 '### Reproduction on the base [before run]\n- `3 failed, 5 passed`\n',
         ):
@@ -2210,7 +2211,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         """A claims row quotes a test's expected string (PR 701's "asserts `6
         listed: 6 KILLED`"), not a run's result. Only a block that closes,
         whose summary ends in claims or goes on from it only after a
-        parenthesis or a colon, as PR 683's merged one does, is left out."""
+        parenthesis or a colon, as PR 683's merged block does, is left out."""
         claims = ('<details><summary>Docstring claims</summary>\n\n'
                   '- `test_listed` asserts `6 listed: 6 KILLED`\n</details>\n')
         self.assertEqual(self.unlogged(claims + 'After.\n', []), [])
