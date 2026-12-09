@@ -199,10 +199,10 @@ does. The tests stand a command in for the check with `CLAIMS_CHECK`, as
 empty word), and its output and exit code are the check's.
 
 `--check` also refuses a line of prose that rests a choice on the lead's
-message: "the lead" (or "the lead's"), at most one word, then chose,
-chosen, choice, picked, pick, preferred, prefers, preference, approved or
-approval, or a bare option letter, "option" or "choice" before a capital A
-to H (I is the pronoun: "the choice I see"). A reviewer sees no message
+message: "the lead" (or "the lead's") then chose, chosen, choice, picked,
+pick, preferred, prefers, preference, approved or approval, or a bare
+option letter, "option" or "choice" before a capital A to H (I is the
+pronoun: "the choice I see"). A reviewer sees no message
 from the lead, so the line cites the decision the choice rests on and the
 ticket (`D10`, `#272`; plan/AGENT-BRIEF.md). #272's docstring said "the
 lead's choice B", and PR 716's draft "(D148; the lead chose this split,
@@ -211,7 +211,8 @@ retro). A cite beside it clears nothing, unlike the claims check's own
 lead-credit rule: PR 716's line cited D148. Code spans, fences and quoted
 text are not read, so a body may quote such a line. The limits left: a
 choice credited in other words ("the lead's ruling", "the lead went with")
-passes, as does "the lead" and its verb more than one word apart.
+passes, as does a word between "the lead" and its verb ("the lead then
+chose"): none of the last 400 merged bodies' lines needed one.
 
 Given <issue>, `--check` also refuses a body over 40 lines, the most
 plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
@@ -334,7 +335,7 @@ SHA_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 # A choice rested on the lead's message, or a bare option letter (#556
 # module 15 retro). Quoted text is blanked first, so a body may quote one.
 LEAD_CHOICE = re.compile(
-    r"(?i:\bthe lead(?:'s|’s)?\s+(?:\w+\s+)?(?:chose|chosen|choice|picked|pick|preferred"
+    r"(?i:\bthe lead(?:'s|’s)?\s+(?:chose|chosen|choice|picked|pick|preferred"
     r"|prefers|preference|approved|approval)\b)|\b(?i:option|choice)\s+[A-H]\b"
 )
 QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')

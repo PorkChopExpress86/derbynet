@@ -763,15 +763,26 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(TOOL.lead_choices(line + '\n'), [f'line 1: {line}'])
 
+    def test_each_word_for_the_lead_s_choice_is_refused(self):
+        for words in ("the lead chose", "the lead's chosen", "the lead's choice", "the lead picked",
+                      "the lead's pick", "the lead preferred", "the lead prefers",
+                      "the lead's preference", "the lead approved", "the lead's approval",
+                      "the lead’s choice"):
+            with self.subTest(words=words):
+                self.assertEqual(TOOL.lead_choices(f'It is as {words} it.\n'),
+                                 [f'line 1: It is as {words} it.'])
+
     def test_other_lines_that_name_the_lead_or_an_option_pass(self):
         """The first three are merged bodies' lines (PRs 701, 690, 708)."""
         body = ("The lead's wait loops were blocked by the hook.\n"
                 "They are listed in the lead's report.\n"
                 "Memory: `lead-blocking-wait` is folded into `lead-waits-in-turn`.\n"
                 'PR 716\'s draft said "the lead preferred the two maps".\n'
+                "It said “the lead chose this split” too.\n"
                 "AGENT-BRIEF's example, `the lead's choice B`, is in a code span.\n"
                 "The choice I see is D148, and option -n stays.\n"
-                "```\nthe lead chose option A\n```\n")
+                "```\nthe lead chose option A\n```\n"
+                "~~~\nthe lead chose option A\n~~~\n")
         self.assertEqual(TOOL.lead_choices(body), [])
 
 
