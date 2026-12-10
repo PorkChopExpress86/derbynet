@@ -703,12 +703,16 @@ STALLED_RING = (STALL_RING_STREAMS % 2, "delete window.MediaStreamTrackProcessor
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize(
-    ("init_scripts", "ring_streams"),
-    [((), None), (STALLED_RING, 3)],
-    ids=["ring", "stalled-ring"],
+    ("init_scripts", "ring_streams", "skipback_ms", "post_roll_ms", "max_clip_ms"),
+    [
+        ((), None, 3000, 1000, 12000),
+        (STALLED_RING, 3, 3000, 1000, 12000),
+        ((), None, 4000, 2000, 5000),
+    ],
+    ids=["ring", "stalled-ring", "cut"],
 )
 def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
-    login, event, init_scripts, ring_streams
+    login, event, init_scripts, ring_streams, skipback_ms, post_roll_ms, max_clip_ms
 ):
     """Acceptance (D18, kept by D159): `replay.trigger` sends a REPLAY with
     no RACE_STARTS, so the clip runs from `skipback` before the finish to
@@ -721,13 +725,17 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
     after the oldest frame. The wait allows
     `15000 - (2 * STALL_MS + 4500) = 6500 ms` for the camera and the
     encoder's setup. The frames get the slack of
-    `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`."""
+    `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`.
+    `cut` takes #53's acceptance (D18): with a skipback of 4 s, a post-roll
+    of 2 s and a longest clip of 5 s, the clip runs 5 s and ends 2 s after
+    the finish, so the longest clip cuts its start to the same 3000 ms
+    before the finish."""
     fast_replays(
         event,
-        replay_skipback_ms=3000,
+        replay_skipback_ms=skipback_ms,
         replay_pre_roll_ms=1000,
-        replay_post_roll_ms=1000,
-        replay_max_clip_ms=12000,
+        replay_post_roll_ms=post_roll_ms,
+        replay_max_clip_ms=max_clip_ms,
     )
     page = login("RaceCoordinator")
     for script in init_scripts:
@@ -746,7 +754,7 @@ def test_a_replay_with_no_race_starts_plays_from_skipback_before_the_finish(
     clip = page.evaluate("g_last_clip")
     assert clip["race_start"] is None, clip
     assert clip["start"] == clip["finish"] - 3000, clip
-    assert clip["end"] == clip["finish"] + 1000, clip
+    assert clip["end"] == clip["finish"] + post_roll_ms, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
     # one read: the stalled ring got two empty streams, then the camera's
