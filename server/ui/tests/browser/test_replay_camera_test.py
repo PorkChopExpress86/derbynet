@@ -787,6 +787,27 @@ def test_a_camera_changed_while_the_test_measures_it_opens_at_the_new_size(
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_the_test_reopens_after_a_measurement_opens_at_the_new_size(
+    login, event
+):
+    """Find the best setting reopens the camera for each setting and keeps
+    the ring for a replay (`on_device_selection(false, true)`), so the
+    clones of the ring's video stop with the camera, after the clones of
+    the measurement before it, or the camera opened next at the old size
+    (#723)."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.get_by_role("button", name="Test this setting").click()
+    finished_one(page)
+    page.evaluate(
+        "() => { g_choice = {deviceId: g_choice.deviceId, label: g_choice.label,"
+        " width: 1280, height: 720, frameRate: 30};"
+        " on_device_selection(false, true); }"
+    )
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
     """Without MediaStreamTrackProcessor and requestVideoFrameCallback the
     ring keeps a frame each animation frame, at most its 30 fps, and the
