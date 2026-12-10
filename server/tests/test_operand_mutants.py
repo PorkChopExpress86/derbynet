@@ -644,17 +644,23 @@ def test_a_javascript_if_places_its_condition_held_twice_on_its_line(tmp_path):
     """A JavaScript `if (...)` condition whose text its line holds again
     outside the condition is placed in the condition, as #723's
     `if (stream) stop_camera(stream);`, and stays placed beside another
-    `if (` on its line, closed or not. One the condition holds twice, and
-    one a `.filter()` on its line lists too, stay unplaced (#723 retro)."""
+    `if (` on its line, closed or not, behind an `else`, and around nested
+    brackets. One the condition holds twice, one a `.filter()` on its line
+    lists too, and one two of the line's `if (`s list, a string's included,
+    stay unplaced (#723 retro)."""
     js = (
         "  if (stream) stop_camera(stream);\n"
         "  if (a && b.a) go(a);\n"
         "  if (x && y) ys.filter(z => x && z);\n"
         "  if (s) go(s); if (s\n"
         "  if (s) go(s); if (t) go(s);\n"
+        "  if (g(s)) go(g(s));\n"
+        "  } else if (s) go(s);\n"
+        "  if (s) go(s); if (s) x(s);\n"
+        "  log('if (s)'); if (s) go(s);\n"
     )
     (tmp_path / "a.js").write_text(js)
-    diff = "+++ b/a.js\n@@ -0,0 +1,5 @@\n" + "".join(f"+{x}\n" for x in js.splitlines())
+    diff = "+++ b/a.js\n@@ -0,0 +1,9 @@\n" + "".join(f"+{x}\n" for x in js.splitlines())
     placed = {
         (m.line, m.kind, m.old, m.new): m.span and js[m.span[0] : m.span[1] + 1]
         for m in om.mutants(diff, tmp_path)
@@ -684,7 +690,59 @@ def test_a_javascript_if_places_its_condition_held_twice_on_its_line(tmp_path):
         (5, "condition", "s", "false"): "s)",
         (5, "condition", "t", "true"): "t)",
         (5, "condition", "t", "false"): "t)",
+        (6, "condition", "g(s)", "true"): "g(s))",
+        (6, "condition", "g(s)", "false"): "g(s))",
+        (7, "condition", "s", "true"): "s)",
+        (7, "condition", "s", "false"): "s)",
+        (8, "condition", "s", "true"): None,
+        (8, "condition", "s", "false"): None,
+        (9, "condition", "s", "true"): None,
+        (9, "condition", "s", "false"): None,
     }
+
+
+def test_a_python_or_shell_line_beside_an_if_keeps_its_spans(tmp_path):
+    """line_column() places nothing new in Python or shell. A Python
+    `if (s):` whose string holds a JavaScript `if (s)` reads as two ifs, and
+    the string's mutants stay unplaced; a call or a shell condition its line
+    holds twice stays unplaced beside an `if (` (#723 retro)."""
+    files = {
+        "t.py": 'if (s): ev("if (s) go(s)")\ny = max(s, t) + max(s, t) if (s) else 0\n',
+        "t.sh": "#!/bin/bash\n"
+        "if (cd x); then (cd x); fi\n"
+        "if (( n )); then echo $(( n )); fi\n",
+    }
+    diff = ""
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+        diff += f"+++ b/{name}\n@@ -0,0 +1,{text.count(chr(10))} @@\n"
+        diff += "".join(f"+{x}\n" for x in text.splitlines())
+    placed = [
+        (
+            m.path,
+            m.line,
+            m.old,
+            m.new,
+            m.span and files[m.path][m.span[0] : m.span[1] + 1],
+        )
+        for m in om.mutants(diff, tmp_path)
+    ]
+    assert placed == [
+        ("t.py", 1, "s", "true", None),
+        ("t.py", 1, "s", "false", None),
+        ("t.py", 1, "s", "True", "s)"),
+        ("t.py", 1, "s", "False", "s)"),
+        ("t.py", 2, "max(s, t)", "s", None),
+        ("t.py", 2, "max(s, t)", "t", None),
+        ("t.py", 2, "max(s, t)", "s", None),
+        ("t.py", 2, "max(s, t)", "t", None),
+        ("t.py", 2, "s", "True", "s)"),
+        ("t.py", 2, "s", "False", "s)"),
+        ("t.sh", 2, "(cd x)", "true", None),
+        ("t.sh", 2, "(cd x)", "false", None),
+        ("t.sh", 3, "(( n ))", "true", None),
+        ("t.sh", 3, "(( n ))", "false", None),
+    ]
 
 
 def test_a_python_file_that_does_not_parse_is_read_by_line(tmp_path):

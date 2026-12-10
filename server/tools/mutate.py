@@ -96,9 +96,9 @@ three test files. A test file that
 `--file` names has the mutants of its helpers run, outside its test
 functions, for a guard that lives beside its tests, such as #345's scanner
 in `tests/test_docker_checks.py` (#345 retro). A mutant whose text occurs
-more than once on its line is refused, to be run by hand, but for a
-JavaScript if's condition that holds it once (replay.js's `stream` guard
-on `stop_camera(stream)`, #723 retro), and so is one
+more than once on its line is refused, to be run by hand (not one a
+JavaScript if's condition holds once, such as replay.js's `stream` guard
+on `stop_camera(stream)`: #723 retro), and so is one
 that no longer parses where its file did, with the line Python stops at:
 its tests would fail at collection, an ERROR that names no line (#449),
 and one that changes the arguments a %-formatted string takes, such as
