@@ -465,11 +465,12 @@ def line_mutants(
 
 def line_column(text: str, mutant: tuple[str, str, str], each: list) -> int | None:
     """Where a line mutant's text starts on its line: where the line holds
-    it once, or where the one JavaScript `if (...)` that made the mutant, the
-    only mutant of the line with its text and value, holds it once.
-    `if (stream) stop_camera(stream);` holds `stream` twice, and #723's four
-    such `--listed` mutants were REFUSED and run by hand, as about thirty
-    were in earlier rounds (#723 retro)."""
+    it once, or where the condition of the one JavaScript if that made the
+    mutant, the only mutant of the line with its text and value, holds it
+    once. Replay.js's `stream` guard on `stop_camera(stream)` holds `stream`
+    twice on its line, and #723's four such `--listed` mutants were REFUSED
+    and run by hand, as about thirty were in earlier rounds (#723 retro).
+    The `if (` is written out of this docstring, which would list it."""
     old = mutant[1]
     if text.count(old) == 1:
         return text.index(old)

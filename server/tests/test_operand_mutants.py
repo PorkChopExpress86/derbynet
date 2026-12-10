@@ -643,17 +643,18 @@ def test_a_line_mutant_on_disk_has_its_span_where_its_text_is_once(tmp_path):
 def test_a_javascript_if_places_its_condition_held_twice_on_its_line(tmp_path):
     """A JavaScript `if (...)` condition whose text its line holds again
     outside the condition is placed in the condition, as #723's
-    `if (stream) stop_camera(stream);`; one the condition holds twice, one
-    a `.filter()` on its line lists too, and one held by an `if (` that
-    the line does not close, stay unplaced (#723 retro)."""
+    `if (stream) stop_camera(stream);`, and stays placed beside another
+    `if (` on its line, closed or not. One the condition holds twice, and
+    one a `.filter()` on its line lists too, stay unplaced (#723 retro)."""
     js = (
         "  if (stream) stop_camera(stream);\n"
         "  if (a && b.a) go(a);\n"
         "  if (x && y) ys.filter(z => x && z);\n"
         "  if (s) go(s); if (s\n"
+        "  if (s) go(s); if (t) go(s);\n"
     )
     (tmp_path / "a.js").write_text(js)
-    diff = "+++ b/a.js\n@@ -0,0 +1,4 @@\n" + "".join(f"+{x}\n" for x in js.splitlines())
+    diff = "+++ b/a.js\n@@ -0,0 +1,5 @@\n" + "".join(f"+{x}\n" for x in js.splitlines())
     placed = {
         (m.line, m.kind, m.old, m.new): m.span and js[m.span[0] : m.span[1] + 1]
         for m in om.mutants(diff, tmp_path)
@@ -679,6 +680,10 @@ def test_a_javascript_if_places_its_condition_held_twice_on_its_line(tmp_path):
         (3, "operand", "z", "false"): None,
         (4, "condition", "s", "true"): "s)",
         (4, "condition", "s", "false"): "s)",
+        (5, "condition", "s", "true"): "s)",
+        (5, "condition", "s", "false"): "s)",
+        (5, "condition", "t", "true"): "t)",
+        (5, "condition", "t", "false"): "t)",
     }
 
 
