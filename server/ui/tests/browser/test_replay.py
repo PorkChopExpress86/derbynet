@@ -447,6 +447,16 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     wolves = scheduled(race_setup(event, groups=(("Wolves", 4),))["Wolves"], race=False)
     page = login("RaceCoordinator")
     page.context.add_init_script(RECORD_MESSAGES)
+    # Each value the frame's page gives `Kiosk.paused`, in `window.__pauses`.
+    page.context.add_init_script(
+        """window.__pauses = [];
+Object.defineProperty(window, 'Kiosk', {configurable: true, set(kiosk) {
+  let paused = kiosk.paused;
+  Object.defineProperty(kiosk, 'paused', {get: () => paused,
+    set: (value) => { paused = value; window.__pauses.push(value); }});
+  Object.defineProperty(window, 'Kiosk', {value: kiosk, writable: true});
+}});"""
+    )
     page.add_init_script(RECORD_RECORDER_OPTIONS)
     open_replay(page)
     proceed(page)
@@ -467,13 +477,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     expect(page.locator("#playback-background")).to_be_visible()
     # postMessage reaches the frame in a task of its own, which can come
     # after the page has drawn its state (#724).
-    frame.wait_for_function("window.__messages.length >= 1")
-    # one read: `replay-ended` comes only once the clip has played
-    assert frame.evaluate("window.__messages") == ["replay-started"]
-    # The frame's page is no now-racing page, so it does not pause (D140).
-    # one read: the frame's page heard the message in the task that
-    # recorded it, so a pause would already show
-    assert frame.evaluate("window.Kiosk.paused") is False
+    frame.wait_for_function("window.__messages.join() === 'replay-started'")
     # one read: its window is set at the finish and its frames in the task
     # that drew `playing`
     clip = page.evaluate("g_last_clip")
@@ -490,11 +494,23 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
         "data-replay-state", "watching", timeout=10000
     )
     expect(page.locator("#playback-background")).to_be_hidden()
-    frame.wait_for_function("window.__messages.length >= 2")
-    # one read: the clip has played once, so no message comes later
-    assert frame.evaluate("window.__messages") == ["replay-started", "replay-ended"]
-    # one read: as above, a pause would already show
-    assert frame.evaluate("window.Kiosk.paused") is False
+    # The ring records again from `replay-ended`, so once it holds 1 s the
+    # page has had 1 s to post more, and the test's message, posted from the
+    # page then, reaches the frame after each the page posted before it.
+    page.wait_for_function(
+        "g_recorder.oldest() !== null"
+        " && performance.now() - g_recorder.oldest() >= 1000"
+    )
+    page.evaluate(
+        "document.getElementById('interior').contentWindow.postMessage('read', '*')"
+    )
+    frame.wait_for_function("window.__messages.includes('read')")
+    # one read: what the frame recorded from its load to the test's message.
+    # Its page is no now-racing page, so it never pauses (D140).
+    assert frame.evaluate("[window.__messages, window.__pauses]") == [
+        ["replay-started", "replay-ended", "read"],
+        [],
+    ]
     if not upload:
         # one read: with uploads off `start_playback` records nothing
         # (its `on_precanvas`), so no upload can come later.
