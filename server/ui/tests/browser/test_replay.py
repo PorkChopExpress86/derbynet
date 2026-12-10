@@ -505,12 +505,12 @@ Object.defineProperty(window, 'Kiosk', {configurable: true, set(kiosk) {
         "document.getElementById('interior').contentWindow.postMessage('read', '*')"
     )
     frame.wait_for_function("window.__messages.includes('read')")
-    # one read: what the frame recorded from its load to the test's message.
-    # Its page is no now-racing page, so it never pauses (D140).
-    assert frame.evaluate("[window.__messages, window.__pauses]") == [
-        ["replay-started", "replay-ended", "read"],
-        [],
-    ]
+    # one read: what the frame recorded from its load to the test's message,
+    # and its `Kiosk.paused` then. Its page is no now-racing page, so it
+    # starts unpaused and never pauses (D140).
+    assert frame.evaluate(
+        "[window.__messages, window.__pauses, window.Kiosk.paused]"
+    ) == [["replay-started", "replay-ended", "read"], [], False]
     if not upload:
         # one read: with uploads off `start_playback` records nothing
         # (its `on_precanvas`), so no upload can come later.
