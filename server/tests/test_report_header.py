@@ -33,8 +33,45 @@ def test_the_header_names_the_folder_the_commit_and_uncommitted_changes(request)
         text=True,
         check=True,
     ).stdout.strip()
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=config.rootpath,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    if dirty:
+        head += " with uncommitted changes"
+    elif untracked:
+        head += f" with {len(untracked)} untracked file(s)"
     assert f"cwd: {os.getcwd()}" in lines
-    assert f"head: {head}" + (" with uncommitted changes" if dirty else "") in lines
+    assert f"head: {head}" in lines
+
+
+def test_an_untracked_file_under_the_rootdir_is_named(request, tmp_path):
+    """#702's probe ran from an untracked file in ui/tests/browser/ under a
+    clean head line, and a commit message quoted its 8 of 240 (#702 retro).
+    A file git ignores is no change, and nor is one outside the rootdir."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    root = tmp_path / "server"
+    root.mkdir()
+    (root / ".gitignore").write_text("var/\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", "."], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], cwd=tmp_path, check=True)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+    ).stdout.strip()
+    (root / "var").mkdir()
+    (root / "var" / "run.log").write_text("x\n")
+    (tmp_path / "notes.txt").write_text("x\n")
+    hook = _hook(request.config)
+    assert f"head: {head}" in hook(SimpleNamespace(rootpath=root))
+    (root / "probe_x.py").write_text("x = 1\n")
+    (root / "ui" / "tests" / "browser").mkdir(parents=True)
+    (root / "ui" / "tests" / "browser" / "probe_y.py").write_text("y = 1\n")
+    lines = hook(SimpleNamespace(rootpath=root))
+    assert f"head: {head} with 2 untracked file(s)" in lines
 
 
 def _hook(config):

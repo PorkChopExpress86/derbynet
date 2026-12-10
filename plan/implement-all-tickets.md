@@ -64,7 +64,7 @@ Hand the implementer's PR body draft path to both reviewers in Code review, sinc
 
 ## 5. Reset
 
-Run `git worktree remove ../derbynet-wt-N`, `git branch -D issue-N-<slug>`, and `git worktree prune`. Then, after every `dev.sh` call of the ticket, `pr-evidence --check`'s included, run `server/tools/remove-prefix.sh P` for each prefix the ticket used: #709's implementer cleaned up before its last call, which built the image again, and its second, hand-rolled cleanup removed a sibling prefix's (#709 retro). Run `git fetch origin`, and confirm origin/master holds the merge commit.
+First copy the worktree's ignored `server/var/` when the PR body, a follow-up ticket or the retro lists cite a log under it (load runs, probe logs, hang stacks): `cp -a ../derbynet-wt-N/server/var ~/.cache/derbynet-drafts/N/var-archive`, since `git worktree remove` deletes ignored files, and #702's logs that both its PR bodies cited survived only because the lead copied them by hand (#702 retro). Then run `git worktree remove ../derbynet-wt-N`, `git branch -D issue-N-<slug>`, and `git worktree prune`. Then, after every `dev.sh` call of the ticket, `pr-evidence --check`'s included, run `server/tools/remove-prefix.sh P` for each prefix the ticket used: #709's implementer cleaned up before its last call, which built the image again, and its second, hand-rolled cleanup removed a sibling prefix's (#709 retro). Run `git fetch origin`, and confirm origin/master holds the merge commit.
 
 ## 6. Retro
 

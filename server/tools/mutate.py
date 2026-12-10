@@ -107,7 +107,10 @@ still mutated by hand, one per call.
 
 Each run stops at its first failure (`-x`; a `--maxfail` given after it
 wins), since one failure kills the mutant (#344 retro). It prints one
-line, then pytest's output, then the same line again: `KILLED` (a test
+line, `mutate.py: ` and the verdict, then pytest's output, then the
+verdict alone, so a `grep -c '^KILLED'` of a round's runs counts each
+mutant once (#702's rounds counted 4 KILLED for 3 mutants: #702 retro):
+`KILLED` (a test
 failed; with `by NODE`, the first test pytest's short summary names as
 failed, or `by an error in NODE`, so a `grep '^KILLED'` of a round's runs
 keeps each mutant beside its test: #549's table of hand mutants, built from
@@ -1224,8 +1227,9 @@ def _main(argv: list[str] | None) -> int:
     verdict = f"{outcome}  {mutant}" + (f"  ({why})" if why else "")
     # Before pytest's output as well as after it: #437's and #463's rounds
     # piped the tool through `grep ... | head -6`, which kept pytest's `E`
-    # lines and cut the verdict (#463 retro).
-    print(verdict)
+    # lines and cut the verdict (#463 retro). The first carries a prefix, so
+    # a grep of `^KILLED` counts the mutant once (#702 retro).
+    print(f"mutate.py: {verdict}")
     print(output, end="")
     print(verdict)
     if outcome in ("REFUSED", "ERROR"):

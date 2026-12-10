@@ -132,7 +132,8 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines(),
                          [*(f'- {k.rstrip(".")}: ' for k in KEYS),
-                          '8 open lines of #61 ask for evidence in the PR'])
+                          '8 open lines of #61 ask for evidence in the PR, '
+                          'in a body of at most 40 lines'])
 
     def test_a_pull_request_s_number_is_refused(self):
         """#550's lead was briefed `pr-evidence 603 --check`; gh reads a PR
@@ -158,7 +159,8 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stdout.splitlines(), [
             'no evidence in the body: `dev-timer-protocol.md` lists every message.',
-            '7 of 8 open lines of #61 that ask for evidence in the PR have it in the body'])
+            '7 of 8 open lines of #61 that ask for evidence in the PR have it in the body, '
+            'of 9 lines of 40'])
 
     def test_each_line_given_evidence_or_left_open_passes(self):
         body = ('## Evidence\n\n' + evidence(KEYS[:2])
@@ -252,7 +254,7 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
             "- Each module's PR gives the evidence: ",
             '- Each fix passes its runs: ',
             '- Each command found is fixed or listed: ',
-            '3 open lines of #61 ask for evidence in the PR'])
+            '3 open lines of #61 ask for evidence in the PR, in a body of at most 40 lines'])
 
     def test_an_issue_gh_cannot_read_exits_with_its_message(self):
         gh = self.tmp / 'gh'
@@ -884,6 +886,45 @@ class LocalPaths(IssueStandIn, unittest.TestCase):
                          ['line 1: ~/.cache/derbynet-drafts/9/N.log'])
 
 
+class OwnerMachine(IssueStandIn, unittest.TestCase):
+    """PR 706's body kept its probes on the owner's machine, and PR 722's
+    first body followed it with counts from probes no commit held (#702
+    retro)."""
+
+    LINE_706 = ("- The stacks, the probe, the plugin, and an upstream report drafted but not "
+                "sent (contacting an outside project needs the owner's approval) are on the "
+                "owner's machine, not in this repository.")
+    LINE_722 = "- The probes and their logs are on the owner's machine, not in this repository."
+
+    def test_706s_and_722s_lines_are_refused(self):
+        done = self.check(evidence(KEYS) + '\n' + self.LINE_706 + '\n')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:], [
+            "evidence on the owner's machine, which no reviewer can open, line 10: "
+            f"{self.LINE_706}: commit the probe or script that gives each number "
+            "(plan/AGENT-BRIEF.md, Evidence), or paste its output in a <details> block; "
+            "a line that only names the phrase passes with it in double quotes or a "
+            "code span"])
+        # A line that only names the phrase, as a retro's does, is refused
+        # too, and the refusal names the way past it.
+        for line in (self.LINE_722, "It is on the owner\u2019s computer.",
+                     "Kept on the Owner's disk.",
+                     "No probe is kept on the owner's machine any more."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.owner_machine(line + '\n'), [f'line 1: {line}'])
+
+    def test_a_quote_a_comment_a_fence_and_other_owners_pass(self):
+        body = ("> The probes are on the owner's machine.\n"
+                "Text <!-- on the owner's machine --> here.\n"
+                "```\non the owner's machine\n```\n"
+                "The owner's approval is needed, and the machine is CI's.\n"
+                'PR 706 kept its probes "on the owner\'s machine", which is now refused.\n'
+                "PR 706 kept its probes `on the owner's machine`, which is now refused.\n"
+                "Text <!-- probes kept\non the owner's machine --> here.\n"
+                "`probe_webkit_hang.py` is committed.\n")
+        self.assertEqual(TOOL.owner_machine(body), [])
+
+
 # The lines of #444's body that named #434, which its merge left open (#434
 # retro), with #434 as the stand-in's #61.
 BODY_444 = ('## Why\n\n`test_kiosk_results_by_racer.py`\'s give-up test should pass every '
@@ -1048,11 +1089,15 @@ class BodyLength(IssueStandIn, unittest.TestCase):
         return evidence(KEYS) + ''.join(f'Line {n}.\n' for n in range(lines - 10))
 
     def test_40_lines_pass_and_41_are_refused(self):
+        """The summary line gives the count either way: #702's drafts found
+        the limit by trial, one at 52 lines (#702 retro)."""
         done = self.check(self.body(40))
         self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
                          done.stdout + done.stderr)
+        self.assertTrue(done.stdout.splitlines()[0].endswith(', of 40 lines of 40'), done.stdout)
         done = self.check(self.body(41))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.splitlines()[0].endswith(', of 41 lines of 40'), done.stdout)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ["the body runs 41 lines, over the 40 a ticket PR's body may run "
                           "(plan/implement-all-tickets.md, PR step 1): cut it"])
