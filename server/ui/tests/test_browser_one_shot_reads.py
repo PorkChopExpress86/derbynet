@@ -88,7 +88,6 @@ EVALUATE_KNOWN = {
     ("test_kiosks.py", "test_the_focus_comes_back_without_scrolling_the_page"): 1,
     ("test_photos.py", "test_sort_search_and_the_repository_switch"): 1,
     ("test_replay.py", "test_a_finish_during_a_clip_replays_again"): 3,
-    ("test_replay.py", "test_a_heat_replays_with_the_clip_window_and_uploads"): 5,
     (
         "test_replay.py",
         "test_a_message_sent_before_the_websocket_opens_is_sent_once_it_does",
@@ -112,8 +111,8 @@ EVALUATE_KNOWN = {
         "test_closing_from_another_session_shows_closed_within_six_seconds",
     ): 2,
 }
-KNOWN_TESTS = 46
-KNOWN_READS = 81
+KNOWN_TESTS = 45
+KNOWN_READS = 76
 
 MARK = "# one read:"
 
