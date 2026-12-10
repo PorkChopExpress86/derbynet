@@ -123,14 +123,10 @@ def score(png):
         float,
     )
     y = 16 + (65.481 * rgb[..., 0] + 128.553 * rgb[..., 1] + 24.966 * rgb[..., 2]) / 255
-    B = make_source.BLOCK
-    bits = [
-        y[8 : B - 8, b * B + 8 : (b + 1) * B - 8].mean() > 125
-        for b in range(make_source.BITS)
-    ]
-    k = sum(1 << b for b, on in enumerate(bits) if on)
-    if k >= make_source.N:
+    k = make_source.read_stamp(y)
+    if k is None:
         return None
+    B = make_source.BLOCK
     src = make_source.luma(k).astype(float)
     # A range mismatch (full vs limited) between the y4m and the browser's
     # RGB is a gain and offset; fit it out so only the coding loss counts.

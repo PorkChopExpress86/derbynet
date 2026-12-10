@@ -1,17 +1,28 @@
-"""The source probe_stream_bitrate.py plays, a 1280x720 30 fps y4m loop for
-Chromium's fake camera:
-a detailed static track, three textured cars crossing it fast, light sensor
-noise, and the frame index in 12 black/white blocks along the top left.
-`luma(k)` regenerates frame k's Y plane for scoring."""
+"""The y4m loop probe_stream_bitrate.py plays from Chromium's fake camera,
+and the frame stamp it scores frames by."""
+
+from typing import NamedTuple
 
 import numpy as np
 
 W, H, FPS, N = 1280, 720, 30, 60
 BLOCK, BITS = 48, 12
-CARS = [  # y, width, height, speed px/frame, start x
-    (200, 220, 90, 22, 0),
-    (360, 200, 80, 30, 500),
-    (520, 240, 100, 38, 900),
+LANE_YS = (170, 330, 490, 650)
+GRAIN = 8
+
+
+class Car(NamedTuple):
+    y: int
+    width: int
+    height: int
+    speed: int
+    start_x: int
+
+
+CARS = [
+    Car(200, 220, 90, 22, 0),
+    Car(360, 200, 80, 30, 500),
+    Car(520, 240, 100, 38, 900),
 ]
 
 
@@ -24,14 +35,14 @@ def _smooth(a, k):
 def _base():
     rng = np.random.default_rng(1)
     bg = 128 + 50 * _smooth(rng.standard_normal((H, W)), 3) * 3
-    bg += 8 * rng.standard_normal((H, W))  # fine grain: asphalt
-    for y in (170, 330, 490, 650):  # lane lines
+    bg += GRAIN * rng.standard_normal((H, W))
+    for y in LANE_YS:
         bg[y : y + 8, :] = 230
     textures = [
         110
-        + 70 * _smooth(rng.standard_normal((h, w)), 2) * 2
-        + 8 * rng.standard_normal((h, w))
-        for (_, w, h, _, _) in CARS
+        + 70 * _smooth(rng.standard_normal((car.height, car.width)), 2) * 2
+        + GRAIN * rng.standard_normal((car.height, car.width))
+        for car in CARS
     ]
     return np.clip(bg, 16, 235), [np.clip(t, 16, 235) for t in textures]
 
@@ -39,28 +50,47 @@ def _base():
 BG, TEXTURES = _base()
 
 
-def luma(k):
-    y = BG.copy()
-    for (cy, w, h, v, x0), tex in zip(CARS, TEXTURES, strict=True):
-        x = (x0 + v * k) % (W + w) - w
-        lo, hi = max(x, 0), min(x + w, W)
-        if hi > lo:
-            y[cy : cy + h, lo:hi] = tex[:, lo - x : hi - x]
-    y += 1.5 * np.random.default_rng(100 + k).standard_normal((H, W))
+def _x(car, k):
+    return (car.start_x + car.speed * k) % (W + car.width) - car.width
+
+
+def stamp(y, k):
     for b in range(BITS):
         y[0:BLOCK, b * BLOCK : (b + 1) * BLOCK] = 235 if (k >> b) & 1 else 16
+
+
+def read_stamp(y):
+    """Frame k of a decoded luma plane, or None when the stamp is no frame."""
+    bits = [
+        y[8 : BLOCK - 8, b * BLOCK + 8 : (b + 1) * BLOCK - 8].mean() > 125
+        for b in range(BITS)
+    ]
+    k = sum(1 << b for b, on in enumerate(bits) if on)
+    return k if k < N else None
+
+
+def luma(k):
+    y = BG.copy()
+    for car, tex in zip(CARS, TEXTURES, strict=True):
+        x = _x(car, k)
+        lo, hi = max(x, 0), min(x + car.width, W)
+        if hi > lo:
+            y[car.y : car.y + car.height, lo:hi] = tex[:, lo - x : hi - x]
+    y += 1.5 * np.random.default_rng(100 + k).standard_normal((H, W))
+    stamp(y, k)
     return np.clip(y, 16, 235).astype(np.uint8)
 
 
 def chroma(k):
     u = np.full((H // 2, W // 2), 128, np.uint8)
     v = u.copy()
-    for i, (cy, w, h, sp, x0) in enumerate(CARS):
-        x = (x0 + sp * k) % (W + w) - w
-        lo, hi = max(x, 0) // 2, min(x + w, W) // 2
+    for i, car in enumerate(CARS):
+        x = _x(car, k)
+        lo, hi = max(x, 0) // 2, min(x + car.width, W) // 2
+        rows = slice(car.y // 2, (car.y + car.height) // 2)
         if hi > lo:
-            u[cy // 2 : (cy + h) // 2, lo:hi] = (90, 170, 128)[i]
-            v[cy // 2 : (cy + h) // 2, lo:hi] = (170, 90, 200)[i]
+            u[rows, lo:hi] = (90, 170, 128)[i]
+            v[rows, lo:hi] = (170, 90, 200)[i]
     return u, v
 
 

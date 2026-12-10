@@ -27,14 +27,15 @@ function ice_candidate_key(candidate) {
 }
 
 // Each viewer's video keeps its frame rate and gives up size under load,
-// at send_bitrate() of the stream sent and the codec negotiated (D160).
-// With the browser's defaults, Chrome may lower the frame rate under load,
-// and a replay at half speed shows half as many.
+// capped by the codec negotiated (D158, D160). With the browser's
+// defaults, Chrome may lower the frame rate under load, and a replay at
+// half speed shows half as many.
 function set_send_parameters(sender) {
   var settings = sender.track.getSettings();
   var params = sender.getParameters();
   // Safari gives a sender no encodings before negotiation; the answer
-  // sets them again, and names the codec, the first of params.codecs.
+  // sets them again. libwebrtc sends the first of params.codecs, which the
+  // answer fills.
   if (!params.encodings || !params.encodings.length) return Promise.resolve();
   var codec = params.codecs && params.codecs.length ? params.codecs[0].mimeType : '';
   params.degradationPreference = 'maintain-framerate';
@@ -44,19 +45,19 @@ function set_send_parameters(sender) {
   return sender.setParameters(params);
 }
 
-// Ranks VP9 ahead of VP8 for a viewer's video, every other codec where the
-// browser ranks it: at one bitrate VP9 gives the better picture, so it
-// sends a moving car at full size on a link VP8 shrinks it on. A browser
-// that ranks H.264 first keeps it first.
-function prefer_vp9(transceiver) {
+// VP9 gives the better picture at one bitrate (D160). A viewer with no VP9
+// gets the codec the browser ranks first.
+function rank_vp9_before_vp8(transceiver) {
   if (!transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
   var codecs = RTCRtpSender.getCapabilities('video').codecs;
-  function vp(codec) { return /^video\/vp[89]$/i.test(codec.mimeType); }
-  function vp9(codec) { return /vp9$/i.test(codec.mimeType) ? 1 : 0; }
-  var ranked = codecs.filter(vp).sort(function (a, b) { return vp9(b) - vp9(a); });
-  transceiver.setCodecPreferences(codecs.map(function (codec) {
-    return vp(codec) ? ranked.shift() : codec;
-  }));
+  function is(name) {
+    return function (codec) { return codec.mimeType.toLowerCase() == 'video/' + name; };
+  }
+  var vp8 = codecs.findIndex(is('vp8'));
+  if (vp8 < 0) return;
+  var late_vp9 = codecs.filter(function (codec, i) { return i > vp8 && is('vp9')(codec); });
+  var rest = codecs.filter(function (codec) { return late_vp9.indexOf(codec) < 0; });
+  transceiver.setCodecPreferences(rest.slice(0, vp8).concat(late_vp9, rest.slice(vp8)));
 }
 
 // A viewer that has not connected this long after it solicited is gone
@@ -109,7 +110,7 @@ function ViewClient(recipient, poller, on_gone) {
       return pc.addTrack(track, stream);
     });
     pc.getTransceivers().forEach(function (transceiver) {
-      if (transceiver.sender.track && transceiver.sender.track.kind == 'video') prefer_vp9(transceiver);
+      if (transceiver.sender.track && transceiver.sender.track.kind == 'video') rank_vp9_before_vp8(transceiver);
     });
     set_video_parameters();
   };

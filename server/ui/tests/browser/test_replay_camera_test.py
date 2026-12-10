@@ -1077,35 +1077,39 @@ def test_the_camera_sends_at_its_frame_rate_and_bitrate(replay_and_camera):
     close_tab(page, camera)
 
 
+# What rank_vp9_before_vp8() sets for each list of capabilities.
+RANK = """(orders) => orders.map((order) => {
+  const real = RTCRtpSender.getCapabilities;
+  const codecs = order.map((m) => ({mimeType: m}));
+  RTCRtpSender.getCapabilities = () => ({codecs});
+  let chosen = null;
+  try {
+    const set = (c) => { chosen = c.map((x) => x.mimeType); };
+    rank_vp9_before_vp8({setCodecPreferences: set});
+  } finally {
+    RTCRtpSender.getCapabilities = real;
+  }
+  return chosen;
+})"""
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_camera_ranks_vp9_ahead_of_vp8_alone(replay_and_camera):
-    """VP9 moves ahead of VP8 and every other codec keeps its place, so a
-    browser that ranks H.264 first keeps it first."""
+def test_the_camera_ranks_vp9_just_ahead_of_vp8(replay_and_camera):
+    """VP9 moves to just ahead of VP8 and every other codec keeps its place,
+    so a viewer with no VP9 still gets VP8 where the browser ranks VP8
+    first, as Chromium does, and a browser that ranks H.264 first keeps it
+    first. A VP9 already ahead of VP8 stays where it is."""
     _, camera = replay_and_camera
-    # one read: prefer_vp9() ranks a list it is given, which nothing changes
-    ranked = camera.evaluate(
-        """(order) => {
-          const real = RTCRtpSender.getCapabilities;
-          const codecs = order.map((m) => ({mimeType: m}));
-          RTCRtpSender.getCapabilities = () => ({codecs});
-          let chosen = null;
-          try {
-            const set = (c) => { chosen = c.map((x) => x.mimeType); };
-            prefer_vp9({setCodecPreferences: set});
-          } finally {
-            RTCRtpSender.getCapabilities = real;
-          }
-          return chosen;
-        }""",
-        ["video/H264", "video/VP8", "video/rtx", "video/VP9", "video/VP9", "video/AV1"],
-    )
+    chromium = ["video/VP8", "video/rtx", "video/H264", "video/AV1"]
+    chromium += ["video/VP9", "video/VP9"]
+    h264_first = ["video/H264", "video/VP8", "video/rtx", "video/VP9"]
+    vp9_ahead = ["video/VP9", "video/H264", "video/VP8"]
+    # one read: rank_vp9_before_vp8() ranks the lists it is given
+    ranked = camera.evaluate(RANK, [chromium, h264_first, vp9_ahead])
     assert ranked == [
-        "video/H264",
-        "video/VP9",
-        "video/rtx",
-        "video/VP9",
-        "video/VP8",
-        "video/AV1",
+        ["video/VP9", "video/VP9", "video/VP8", "video/rtx", "video/H264", "video/AV1"],
+        ["video/H264", "video/VP9", "video/VP8", "video/rtx"],
+        ["video/VP9", "video/H264", "video/VP8"],
     ]
 
 
