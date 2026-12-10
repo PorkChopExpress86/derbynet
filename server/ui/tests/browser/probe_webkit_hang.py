@@ -9,6 +9,11 @@ holds it REOPEN_MS and closes it, again and again:
   detach-first  `srcObject = null`, then the tracks stop, as replay.js's
                 close_camera() did before #702
   stop-first    the tracks stop, then `srcObject = null`, in one task
+  own-clone     the video holds clones of the tracks, which stop, then
+                `srcObject = null` while the camera's own tracks are live,
+                and those stop as detach-first's do: the video gives up
+                stopped tracks of a live camera, as a page that does not
+                own its stream can (#723)
 
 It hangs when the page's 100 ms beat stops for STALL_S, or when the test's
 own loop stops for WATCHDOG_S, where a thread kills the worker's renderers
@@ -34,6 +39,14 @@ the source checks looping in a second container under another prefix:
     tools/dev.sh --lock tools/pytest-under-load.sh --loops 16 --browser webkit \\
         -m browser -n 8 --count 600 -p no:cacheprovider \\
         ui/tests/browser/probe_webkit_hang.py::test_the_replay_page
+
+and #723's, the no-app-code page's clone against its live give-up:
+
+    tools/dev.sh --lock -e PROBE_ARMS=detach-first,own-clone \\
+        -e PROBE_LOG=var/probe-723/clone.log tools/pytest-under-load.sh \\
+        --loops 16 --browser webkit -m browser -n 8 --count 600 \\
+        -p no:cacheprovider \\
+        ui/tests/browser/probe_webkit_hang.py::test_a_page_with_no_app_code
 
 and count a log by arm and by worker, with Fisher's exact test on its
 arms, on one side for the first by name:
@@ -70,6 +83,13 @@ setInterval(() => { window.__beat++; }, 100);
 const ARM = '%(arm)s', W = 640, H = 480, REOPEN_MS = %(reopen)d;
 const md = navigator.mediaDevices, preview = document.getElementById('preview');
 const step = (n) => console.log('[step] ' + n);
+// The video gives its stream up, and the page records which tracks it held
+// and the camera's, each [id, readyState], for the probe's own test.
+function give_up(s) {
+  const tracks = (x) => x.getTracks().map((t) => [t.id, t.readyState]);
+  window.__gave_up = {video: tracks(preview.srcObject), camera: tracks(s)};
+  preview.srcObject = null;
+}
 async function cycle() {
   step('enum');
   const d = await md.enumerateDevices();
@@ -78,17 +98,20 @@ async function cycle() {
   const video = {deviceId: {exact: id}, width: {exact: W}, height: {exact: H}};
   const s = await md.getUserMedia({video: video, audio: false});
   step('opened');
-  preview.srcObject = s;
+  const held = ARM == 'own-clone'
+    ? new MediaStream(s.getTracks().map((t) => t.clone())) : s;
+  preview.srcObject = held;
   await new Promise((r) => setTimeout(r, REOPEN_MS));
   step('close');
   if (ARM == 'stop-first') {
     s.getTracks().forEach((t) => t.stop());
-    preview.srcObject = null;
+    give_up(s);
     return;
   }
-  if (ARM != 'detach-first') throw new Error('no arm ' + ARM);
+  if (ARM == 'own-clone') held.getTracks().forEach((t) => t.stop());
+  else if (ARM != 'detach-first') throw new Error('no arm ' + ARM);
   const ended = Promise.resolve();
-  preview.srcObject = null;
+  give_up(s);
   await ended;
   s.getTracks().forEach((t) => t.stop());
 }

@@ -77,6 +77,20 @@ def test_a_log_is_counted_by_arm_and_by_worker():
     ]
 
 
+def test_723s_clone_is_tested_against_the_live_give_up_on_its_side():
+    """#723's run reads on one side for detach-first, its first arm by name:
+    the clone hangs less than the video that gives up live tracks."""
+    log = (
+        "10:00:00 gw0 detach-first HANG at ['[step] close'] 3.0 s; killed []\n"
+        "10:00:01 gw1 own-clone OK 140 cycles in 90.0 s\n"
+    )
+
+    assert probe.summarize(log).splitlines()[-1] == (
+        "Fisher's exact test, detach-first 1/1 against own-clone 0/1 not OK: "
+        "p = 1 two-sided, 0.5 one-sided (detach-first more)"
+    )
+
+
 def test_a_log_of_one_arm_gets_no_test():
     one_arm = "".join(line + "\n" for line in LOG.splitlines() if " head " in line)
 
