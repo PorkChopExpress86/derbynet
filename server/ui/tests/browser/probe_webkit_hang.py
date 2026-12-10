@@ -529,8 +529,12 @@ def summarize(text):
     return "\n".join(out)
 
 
+def main(argv):
+    """The report for the log `argv` names: a cost log's after `--cost`."""
+    if argv[0] == "--cost":
+        return costs(Path(argv[1]).read_text())
+    return summarize(Path(argv[0]).read_text())
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--cost":
-        print(costs(Path(sys.argv[2]).read_text()))
-    else:
-        print(summarize(Path(sys.argv[1]).read_text()))
+    print(main(sys.argv[1:]))

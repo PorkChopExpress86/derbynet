@@ -292,6 +292,33 @@ LIVE_GIVE_UPS = """(() => {
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_live_give_ups_counts_a_live_stream_given_up_and_no_other(login, event):
+    """`LIVE_GIVE_UPS` counts a video that gives up live tracks, and not one
+    given the stream it holds again or one that gives up stopped tracks."""
+    page = login("RaceCoordinator")
+    page.add_init_script(LIVE_GIVE_UPS)
+    open_replay(page)
+
+    # one read: the page function makes each give-up itself, in one task
+    gave_up = page.evaluate(
+        """() => {
+          const video = document.createElement('video');
+          video.id = 'checked';
+          const live = copy_of(g_stream);
+          video.srcObject = live;
+          video.srcObject = live;
+          video.srcObject = null;
+          const stopped = copy_of(g_stream);
+          video.srcObject = stopped;
+          stop_copy(video, stopped);
+          live.getTracks().forEach((t) => t.stop());
+          return window.live_give_ups;
+        }"""
+    )
+    assert gave_up == ["checked"]
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_camera_test_gives_up_no_live_track(login, event):
     """Test this setting measures the open camera in a video of its own,
     which it gives up at the end while the camera stays open for the
@@ -1844,6 +1871,29 @@ def test_a_remote_cameras_second_stream_gives_up_no_live_track(login, event):
     )
     # one read: the page takes each stream in the task that brings it
     assert page.evaluate("window.live_give_ups") == []
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_closed_remote_camera_leaves_the_preview_with_no_stream(login, event):
+    """The preview holds clones of a Remote Camera's track (#723), which
+    stop with the camera, and then the preview gives them up."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.goto("/replay/camera/?debug")
+    expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+
+    page.evaluate(
+        "() => { window.__old = document.getElementById('preview').srcObject;"
+        " close_camera(); }"
+    )
+    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
+    # one read: the preview gives its clones up in the task that stops them
+    assert page.evaluate("document.getElementById('preview').srcObject === null")
     close_tab(page, camera)
 
 

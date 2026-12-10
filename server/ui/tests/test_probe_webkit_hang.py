@@ -139,3 +139,13 @@ def test_a_cost_log_with_no_ok_case_in_an_arm_counts_it():
     log = "10:00:03 gw1 base ERR TimeoutError: Page.wait_for_function\n"
 
     assert probe.costs(log) == "base: 0 OK, 1 not OK"
+
+
+def test_the_command_reads_a_hang_log_or_after_cost_a_cost_log(tmp_path):
+    hangs = tmp_path / "hangs.log"
+    hangs.write_text(LOG)
+    cost = tmp_path / "cost.log"
+    cost.write_text("10:00:00 gw0 base ERR TimeoutError\n")
+
+    assert probe.main([str(hangs)]) == probe.summarize(LOG)
+    assert probe.main(["--cost", str(cost)]) == "base: 0 OK, 1 not OK"

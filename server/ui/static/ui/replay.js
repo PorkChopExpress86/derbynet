@@ -337,12 +337,7 @@ function close_camera(keep_ring) {
   var ended = g_recorder ? g_recorder.end_stream() : Promise.resolve();
   var stopped = ended.then(function () {
     if (stream) stop_camera(stream);
-    if (copy && g_preview_copy === copy) {
-      stop_copy(preview, copy);
-      g_preview_copy = null;
-    } else if (!copy && preview.srcObject === stream) {
-      preview.srcObject = null;
-    }
+    if (preview.srcObject === (copy || stream)) preview.srcObject = null;
   });
   g_camera_request = g_camera_request.then(function () { return stopped; });
   if (g_remote_poller) {
@@ -573,7 +568,7 @@ function test_setting(run, setting, reopen) {
       g_choice = {deviceId: replay_el('device-picker').value, label: g_choice.label,
                   width: setting.width, height: setting.height, frameRate: setting.frameRate};
       on_device_selection(false, true);
-    } else if (g_stream && g_recorder) {
+    } else if (g_stream) {
       measure(g_stream);
     }
   });

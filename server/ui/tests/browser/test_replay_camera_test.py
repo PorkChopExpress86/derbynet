@@ -808,6 +808,21 @@ def test_a_camera_the_test_reopens_after_a_measurement_opens_at_the_new_size(
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_test_this_setting_with_the_camera_closed_measures_nothing(login, event):
+    """With no camera open, as while one closes, Test this setting has no
+    stream to measure, so its one row shows no frame, as on origin/master
+    before #723, where it read the preview's stream."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.evaluate("close_camera()")
+    page.wait_for_function("document.getElementById('preview').srcObject === null")
+    page.get_by_role("button", name="Test this setting").click()
+    expect(results(page).locator('[data-field="delivered"]')).to_have_text(
+        "0 × 0, 0 fps", timeout=30000
+    )
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_browser_with_no_frame_callback_says_what_it_did_not_measure(login, event):
     """Without MediaStreamTrackProcessor and requestVideoFrameCallback the
     ring keeps a frame each animation frame, at most its 30 fps, and the
