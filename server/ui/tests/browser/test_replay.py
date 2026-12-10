@@ -379,6 +379,10 @@ def test_plain_http_away_from_localhost_links_to_https(
 
 
 def test_debug_shows_the_log_on_both_pages(login, event):
+    """The camera page's log has no box until its first line, the size of
+    the stream its camera opened, so the wait is for the camera: a loaded
+    machine took up to 4.7 s of the 5 s default (#724), and 15 s leaves
+    `15 - 4.7 = 10.3 s` past that."""
     page = login("RaceCoordinator")
     # The first page to poll gets HELLO; a second within 10 s does not.
     open_replay(page, "/replay/?debug")
@@ -386,6 +390,7 @@ def test_debug_shows_the_log_on_both_pages(login, event):
     page.goto("/replay/")
     expect(page.locator("#debug")).to_be_hidden()
     page.goto("/replay/camera/?debug")
+    expect(page.locator("#log")).to_contain_text("Video stream is", timeout=15000)
     expect(page.locator("#log")).to_be_visible()
 
 
@@ -421,9 +426,13 @@ def timer(page, message, **fields):
 )
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, upload):
-    """Acceptance (D18, changed by D159): with a pre-roll of 1 s, a
-    post-roll of 2 s and a longest clip of 5 s, the clip starts 1 s before
-    RACE_STARTS arrived, which STARTED sent, and ends 2 s after the finish.
+    """Acceptance (D18, changed by D159): with a pre-roll of 1 s and a
+    post-roll of 2 s, the clip starts 1 s before RACE_STARTS arrived, which
+    STARTED sent, and ends 2 s after the finish. The longest clip is
+    D159's default 12 s, which cuts the start only when the page hears the
+    finish more than `12 - 2 - 1 = 9 s` after RACE_STARTS: the timer sends
+    FINISHED 1 s after STARTED, and a loaded machine's page heard it 2.3 s
+    after, which a 5 s longest clip cut (#724).
     The kiosk frame hears `replay-started` and `replay-ended`, and its page,
     no now-racing page, does not pause (D140). With uploads on, the first
     showing is uploaded under the START name; with them off, nothing is."""
@@ -432,7 +441,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
         replay_skipback_ms=4000,
         replay_pre_roll_ms=1000,
         replay_post_roll_ms=2000,
-        replay_max_clip_ms=5000,
+        replay_max_clip_ms=12000,
         upload_videos=upload,
     )
     wolves = scheduled(race_setup(event, groups=(("Wolves", 4),))["Wolves"], race=False)
@@ -442,7 +451,7 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
     open_replay(page)
     proceed(page)
     frame = kiosk_frame(page)
-    # More than the 5 s clip in the ring before the finish.
+    # More than the 1 s pre-roll in the ring before RACE_STARTS.
     page.wait_for_timeout(3500)
 
     post(page, action="heat.select", roundid=str(wolves.pk), heat="1", now_racing="1")
@@ -456,9 +465,17 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
         "data-replay-state", "playing", timeout=5000
     )
     expect(page.locator("#playback-background")).to_be_visible()
+    # postMessage reaches the frame in a task of its own, which can come
+    # after the page has drawn its state (#724).
+    frame.wait_for_function("window.__messages.length >= 1")
+    # one read: `replay-ended` comes only once the clip has played
     assert frame.evaluate("window.__messages") == ["replay-started"]
     # The frame's page is no now-racing page, so it does not pause (D140).
+    # one read: the frame's page heard the message in the task that
+    # recorded it, so a pause would already show
     assert frame.evaluate("window.Kiosk.paused") is False
+    # one read: its window is set at the finish and its frames in the task
+    # that drew `playing`
     clip = page.evaluate("g_last_clip")
     assert clip["root"] == "Wolves_Round1_Heat01"
     assert clip["end"] - clip["finish"] == 2000
@@ -473,7 +490,10 @@ def test_a_heat_replays_with_the_clip_window_and_uploads(login, event, videos, u
         "data-replay-state", "watching", timeout=10000
     )
     expect(page.locator("#playback-background")).to_be_hidden()
+    frame.wait_for_function("window.__messages.length >= 2")
+    # one read: the clip has played once, so no message comes later
     assert frame.evaluate("window.__messages") == ["replay-started", "replay-ended"]
+    # one read: as above, a pause would already show
     assert frame.evaluate("window.Kiosk.paused") is False
     if not upload:
         # one read: with uploads off `start_playback` records nothing
@@ -605,10 +625,15 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     """Acceptance (D159): with `replay-max-clip-ms` 5000, a 9.999 s heat
     plays the last 5 s, ending at the post-roll. The RACE_STARTS timeout
     waits 10 s plus the 1 s post-roll, so the finish replays, not the
-    timeout: the page hears each command at its next 250 ms poll, so the
-    finish comes 9.999 s after RACE_STARTS, 500 ms either way, as in
-    test_replay_ring.py. A loaded machine skips some fake camera frames:
-    250 ms of slack at each end."""
+    timeout, whose clip would finish 11 s or more after RACE_STARTS. The
+    page hears each command at a poll after the server has taken it, which
+    a loaded machine delays by up to 0.9 s, so the finish comes 9.999 s
+    after RACE_STARTS give or take the difference: it came 0.7 s off
+    (#724). That leaves `11000 - 9999 = 1001 ms` for the finish to be
+    heard later than RACE_STARTS was. The longest clip cuts the start only
+    when the finish comes more than `5000 - 1000 - 1000 = 3000 ms` after
+    RACE_STARTS, which `start == end - 5000` reads. A loaded machine skips
+    some fake camera frames: 250 ms of slack at each end."""
     fast_replays(
         event,
         replay_pre_roll_ms=1000,
@@ -618,7 +643,7 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     page = login("RaceCoordinator")
     open_replay(page)
     clip = race_a_heat(page, event, HEAT_MS)
-    assert abs(clip["finish"] - clip["race_start"] - HEAT_MS) <= 500, clip
+    assert clip["finish"] - clip["race_start"] < 10000 + 1000, clip
     assert clip["end"] - clip["finish"] == 1000, clip
     assert clip["start"] == clip["end"] - 5000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
