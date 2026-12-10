@@ -418,13 +418,14 @@ def test_the_cost_of_the_clones(login, event):
             for path in CLONE_FILES
         }
         page = login("RaceCoordinator")
-        for path, source in sources.items():
-            page.route(
-                f"**/static/{path.removeprefix('ui/static/')}*",
-                lambda route, body=source: route.fulfill(
-                    body=body, content_type="text/javascript"
-                ),
+
+        def serve(body):
+            return lambda route: route.fulfill(
+                body=body, content_type="text/javascript"
             )
+
+        for path, source in sources.items():
+            page.route(f"**/static/{path.removeprefix('ui/static/')}*", serve(source))
         page.goto("/replay/")
         page.wait_for_function("window.g_recorder && g_recorder.frames_captured() > 0")
         page.wait_for_timeout(COST_WARM_S * 1000)
