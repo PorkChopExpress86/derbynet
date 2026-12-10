@@ -2,8 +2,8 @@
 pytest takes this file only when it is named. Each arm streams the moving
 source of probe_stream_source.py from Chromium's fake camera to the replay
 page for WARM_S, measures the replay page's inbound video for MEASURE_S,
-and scores CAPTURES decoded frames by luma PSNR against the source. One
-JSON line an arm goes to PROBE_LOG.
+and scores CAPTURES decoded frames by luma PSNR against the source. Each
+arm writes a JSON line to PROBE_LOG.
 
 PROBE_ARMS lists the arms, each `codec:scale`: the camera ranks `codec`
 first (empty for the page's own ranking) and scales the page's maxBitrate
@@ -20,7 +20,7 @@ its loopback from a sidecar that shares its network namespace:
         tc qdisc add dev lo root tbf rate 2500kbit burst 16kb latency 100ms'
     docker wait sbw-probe; docker rm sbw-probe; docker network rm sbw
 
-IMAGE is the dev image dev.sh built. The MTU keeps the loopback's 64 KiB
+IMAGE is the dev image dev.sh built. The MTU keeps the loopback's large
 packets from exceeding the bucket."""
 
 import base64
