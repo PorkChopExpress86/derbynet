@@ -106,6 +106,7 @@ Stop and report when:
 
 The final report lists the skipped tickets and what is waiting on the owner:
 
+- every open `waiting-on-owner` issue, with the owner's boxes it has left;
 - every open `needs-info` issue, for /mattpocock-skills:grill-with-docs, since the plan made these tickets and each waits on a decision;
 - every `kind:spec` that is `ready-for-agent`, for /mattpocock-skills:prototype when its question needs running code to answer;
 - every open issue outside the `django-migration` label, for /mattpocock-skills:triage.
