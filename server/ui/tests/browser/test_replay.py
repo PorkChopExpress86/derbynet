@@ -628,13 +628,17 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     whose clip would finish 12 s or more after RACE_STARTS with the 2 s
     post-roll here. The page hears each command at a poll after the server
     has taken it, which a loaded machine delayed by up to 1.5 s, so the
-    finish came 9.999 s after RACE_STARTS give or take 1.2 s, and 0.9 s
-    late at most (#724). The 2 s post-roll leaves `12000 - 9999 = 2001 ms`
-    for the finish to be heard later than RACE_STARTS was, where the 1 s
-    default left 1001 ms. The longest clip cuts the start only when the
-    finish comes more than `5000 - 1000 - 2000 = 2000 ms` after
-    RACE_STARTS, which `start == end - 5000` reads. A loaded machine skips
-    some fake camera frames: 250 ms of slack at each end."""
+    finish came from 1.14 s early to 0.9 s late against the 9.999 s heat
+    (#724). The bound gives it 2 s either way. The 2 s post-roll leaves
+    `12000 - 9999 = 2001 ms` for the finish to be heard later than
+    RACE_STARTS was, where the 1 s default left 1001 ms. The finish must
+    come more than `9999 - 2000 = 7999 ms` after RACE_STARTS, which the
+    earliest one passed by `2000 - 1136 = 864 ms`, so a RACE_STARTS time
+    taken 3 s late, or a heat of 6 s, fails. The longest clip cuts the
+    start only when the finish comes more than
+    `5000 - 1000 - 2000 = 2000 ms` after RACE_STARTS, which
+    `start == end - 5000` reads. A loaded machine skips some fake camera
+    frames: 250 ms of slack at each end."""
     fast_replays(
         event,
         replay_pre_roll_ms=1000,
@@ -644,7 +648,7 @@ def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event
     page = login("RaceCoordinator")
     open_replay(page)
     clip = race_a_heat(page, event, HEAT_MS)
-    assert clip["finish"] - clip["race_start"] < 10000 + 2000, clip
+    assert HEAT_MS - 2000 < clip["finish"] - clip["race_start"] < 10000 + 2000, clip
     assert clip["end"] - clip["finish"] == 2000, clip
     assert clip["start"] == clip["end"] - 5000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
