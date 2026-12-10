@@ -381,8 +381,8 @@ def test_plain_http_away_from_localhost_links_to_https(
 def test_debug_shows_the_log_on_both_pages(login, event):
     """The camera page's log has no box until its first line, the size of
     the stream its camera opened, so the wait is for the camera: a loaded
-    machine took up to 4.7 s of the 5 s default (#724), and 15 s leaves
-    `15 - 4.7 = 10.3 s` past that."""
+    machine took up to 6.9 s, past the 5 s default (#724), and 15 s leaves
+    `15 - 6.9 = 8.1 s` past that."""
     page = login("RaceCoordinator")
     # The first page to poll gets HELLO; a second within 10 s does not.
     open_replay(page, "/replay/?debug")
@@ -624,27 +624,28 @@ def race_a_heat(page, event, ms):
 def test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds(login, event):
     """Acceptance (D159): with `replay-max-clip-ms` 5000, a 9.999 s heat
     plays the last 5 s, ending at the post-roll. The RACE_STARTS timeout
-    waits 10 s plus the 1 s post-roll, so the finish replays, not the
-    timeout, whose clip would finish 11 s or more after RACE_STARTS. The
-    page hears each command at a poll after the server has taken it, which
-    a loaded machine delays by up to 0.9 s, so the finish comes 9.999 s
-    after RACE_STARTS give or take the difference: it came 0.7 s off
-    (#724). That leaves `11000 - 9999 = 1001 ms` for the finish to be
-    heard later than RACE_STARTS was. The longest clip cuts the start only
-    when the finish comes more than `5000 - 1000 - 1000 = 3000 ms` after
+    waits 10 s plus the post-roll, so the finish replays, not the timeout,
+    whose clip would finish 12 s or more after RACE_STARTS with the 2 s
+    post-roll here. The page hears each command at a poll after the server
+    has taken it, which a loaded machine delayed by up to 1.5 s, so the
+    finish came 9.999 s after RACE_STARTS give or take 1.2 s, and 0.9 s
+    late at most (#724). The 2 s post-roll leaves `12000 - 9999 = 2001 ms`
+    for the finish to be heard later than RACE_STARTS was, where the 1 s
+    default left 1001 ms. The longest clip cuts the start only when the
+    finish comes more than `5000 - 1000 - 2000 = 2000 ms` after
     RACE_STARTS, which `start == end - 5000` reads. A loaded machine skips
     some fake camera frames: 250 ms of slack at each end."""
     fast_replays(
         event,
         replay_pre_roll_ms=1000,
-        replay_post_roll_ms=1000,
+        replay_post_roll_ms=2000,
         replay_max_clip_ms=5000,
     )
     page = login("RaceCoordinator")
     open_replay(page)
     clip = race_a_heat(page, event, HEAT_MS)
-    assert clip["finish"] - clip["race_start"] < 10000 + 1000, clip
-    assert clip["end"] - clip["finish"] == 1000, clip
+    assert clip["finish"] - clip["race_start"] < 10000 + 2000, clip
+    assert clip["end"] - clip["finish"] == 2000, clip
     assert clip["start"] == clip["end"] - 5000, clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 250, clip
