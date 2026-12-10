@@ -41,7 +41,7 @@ Leave the `Co-Authored-By` line out of a brief: each agent's own session instruc
 
 While a subagent runs, read its notifications: when they show the same background wait for over an hour with no new tool uses, list its processes with `ps -eo pid,etime,args` instead of waiting on. #247's implementer waited about 10 h on a probe that had hung, and the lead looked only when the owner asked, after about 6 h. When a subagent resends a report unchanged, TaskStop it without messaging it.
 
-Hand the implementer's PR body draft path to both reviewers in Code review, since the draft PR's body is a placeholder until step 3: #307's Standards reviewer ran the claims check on the placeholder and sent back what the draft already held; a reviewer runs `plan/bin/pr-evidence N --check <draft>` from the worktree, which runs it (D151).
+Hand the implementer's PR body draft path to both reviewers in Code review, since the draft PR's body is a placeholder until step 3: #307's Standards reviewer ran the claims check on the placeholder and sent back what the draft already held; a reviewer runs `plan/bin/pr-evidence N --check <draft>` from the worktree, which runs it (D151). At each hand-off, run `../derbynet-wt-N/plan/bin/pr-evidence N --check <draft> --logs ~/.cache/derbynet-drafts/N/ --head <sha>` yourself, with the worktree's `DERBYNET_TEST_PREFIX`, before review or the fix round starts, and send a nonzero exit back with the lines it names: #723's hand-off at 80fd6937 came with no run of it; the first run, about 5 h after the first push, found no `Part of #723` and 66 claim rows owed, and the session resumed after a pause wrote every row by hand (#723 retro).
 
 ## 2. Code review
 
@@ -85,7 +85,7 @@ When the loop must stop inside a ticket (a reboot, a stop condition), write `~/.
 
 - the worktree, the branch, the pushed head, and each commit that holds real work;
 - each local commit no remote has, as `git -C <worktree> log --oneline HEAD --not --remotes` prints it (on a branch with no upstream too): #366's merge of master (743255ea) was left unpushed across the 2026-11-18 reboot, and only its resume file's line brought it back;
-- each finished step with its result, every skip named (`25 skipped: <test ids or the reason>`);
+- each finished step with its result, every skip named (`25 skipped: <test ids or the reason>`), each result the line its log printed, pasted with the log's path: #723's file called the cost probe's memory read broken ("0.0 kB for every case") and made fixing it a step, where cost.log's WebKit lines read 597948.0 and 596980.8 kB, and only Chromium's, which the probe never reads, read 0.0;
 - each step left, as the exact command to run, with its folder and its `DERBYNET_TEST_PREFIX`;
 - each folder under `server/var/load-runs/` or elsewhere that a stopped run left half-written, marked to ignore or remove;
 - where the PR body draft lives, outside /tmp;

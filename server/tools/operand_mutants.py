@@ -156,7 +156,8 @@ class Mutant:
     new: str
     # Where `old` sits in the file, as (start, end) offsets into its text;
     # None when the file was not read, the line is past its end, or `old` is
-    # on its line more than once.
+    # on its line more than once and not once in the JavaScript `if (...)`
+    # that made the mutant (line_column()).
     span: tuple[int, int] | None = field(default=None, compare=False)
 
     def __str__(self) -> str:
@@ -460,6 +461,29 @@ def line_mutants(
                 )
             )
     return found
+
+
+def line_column(text: str, mutant: tuple[str, str, str], each: list) -> int | None:
+    """Where a line mutant's text starts on its line: where the line holds
+    it once, or where the one JavaScript `if (...)` that made the mutant, the
+    only mutant of the line with its text and value, holds it once.
+    `if (stream) stop_camera(stream);` holds `stream` twice, and #723's four
+    such `--listed` mutants were REFUSED and run by hand, as about thirty
+    were in earlier rounds (#723 retro)."""
+    old = mutant[1]
+    if text.count(old) == 1:
+        return text.index(old)
+    if each.count(mutant) != 1:
+        return None
+    found = []
+    for m in JS_IF.finditer(text):
+        end = closing(text, m.end())
+        if end is None:
+            continue
+        cond = text[m.end() : end]
+        if mutant in condition_mutants(cond.strip(), js=True):
+            found.append(m.end() + cond.index(old) if cond.count(old) == 1 else None)
+    return found[0] if len(found) == 1 else None
 
 
 def offsets(text: str) -> list[int]:
@@ -804,17 +828,15 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
                 each = line_mutants(path, row, python, by_ast, strings)
             for kind, old, new in each:
                 span = None
-                if (
-                    lines is not None
-                    and line <= len(lines)
-                    and lines[line - 1].count(old) == 1
-                ):
-                    start = starts[line] + lines[line - 1].index(old)
-                    span = (start, start + len(old))
-                    if check_shell and not shell_parses(
-                        text[:start] + new + text[start + len(old) :]
-                    ):
-                        continue
+                if lines is not None and line <= len(lines):
+                    col = line_column(lines[line - 1], (kind, old, new), each)
+                    if col is not None:
+                        start = starts[line] + col
+                        span = (start, start + len(old))
+                        if check_shell and not shell_parses(
+                            text[:start] + new + text[start + len(old) :]
+                        ):
+                            continue
                 found.append((line, 0, Mutant(path, line, kind, old, new, span)))
         for line, kind, old, new, span in conditions:
             found.append((line, 1, Mutant(path, line, kind, old, new, span)))

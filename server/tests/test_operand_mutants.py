@@ -640,6 +640,48 @@ def test_a_line_mutant_on_disk_has_its_span_where_its_text_is_once(tmp_path):
     assert [m.span for m in found[2:]] == [None] * 6
 
 
+def test_a_javascript_if_places_its_condition_held_twice_on_its_line(tmp_path):
+    """A JavaScript `if (...)` condition whose text its line holds again
+    outside the condition is placed in the condition, as #723's
+    `if (stream) stop_camera(stream);`; one the condition holds twice, one
+    a `.filter()` on its line lists too, and one held by an `if (` that
+    the line does not close, stay unplaced (#723 retro)."""
+    js = (
+        "  if (stream) stop_camera(stream);\n"
+        "  if (a && b.a) go(a);\n"
+        "  if (x && y) ys.filter(z => x && z);\n"
+        "  if (s) go(s); if (s\n"
+    )
+    (tmp_path / "a.js").write_text(js)
+    diff = "+++ b/a.js\n@@ -0,0 +1,4 @@\n" + "".join(f"+{x}\n" for x in js.splitlines())
+    placed = {
+        (m.line, m.kind, m.old, m.new): m.span and js[m.span[0] : m.span[1] + 1]
+        for m in om.mutants(diff, tmp_path)
+    }
+    assert placed == {
+        (1, "condition", "stream", "true"): "stream)",
+        (1, "condition", "stream", "false"): "stream)",
+        (2, "condition", "a && b.a", "true"): "a && b.a)",
+        (2, "condition", "a && b.a", "false"): "a && b.a)",
+        (2, "operand", "a", "true"): None,
+        (2, "operand", "a", "false"): None,
+        (2, "operand", "b.a", "true"): "b.a)",
+        (2, "operand", "b.a", "false"): "b.a)",
+        (3, "condition", "x && y", "true"): "x && y)",
+        (3, "condition", "x && y", "false"): "x && y)",
+        (3, "operand", "x", "true"): None,
+        (3, "operand", "x", "false"): None,
+        (3, "operand", "y", "true"): "y)",
+        (3, "operand", "y", "false"): "y)",
+        (3, "filter", "z => x && z", "z => true"): "z => x && z)",
+        (3, "filter", "z => x && z", "z => false"): "z => x && z)",
+        (3, "operand", "z", "true"): None,
+        (3, "operand", "z", "false"): None,
+        (4, "condition", "s", "true"): "s)",
+        (4, "condition", "s", "false"): "s)",
+    }
+
+
 def test_a_python_file_that_does_not_parse_is_read_by_line(tmp_path):
     (tmp_path / "t.py").write_text("if a and b:\n")
     diff = "+++ b/t.py\n@@ -0,0 +1 @@\n+if a and b:\n"
