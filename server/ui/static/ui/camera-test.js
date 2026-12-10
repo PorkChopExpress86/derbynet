@@ -44,7 +44,7 @@ function mbps(bits) { return (bits / 1e6).toFixed(1) + ' Mbps'; }
 function bandwidth_failure(m, setting) {
   var available = m.camera.available_bitrate;
   if (available === null || available === undefined) return 'The link was short of bandwidth.';
-  var cap = send_bitrate(setting);
+  var cap = send_bitrate(setting, m.link && m.link.codec);
   var figures = 'the camera estimated the link could carry ' + mbps(available) +
     ', and this setting sends up to ' + mbps(cap) + '.';
   return (available >= cap ? 'The camera was still raising its bitrate when the wait ended: '
@@ -162,7 +162,9 @@ function inbound_video(report) {
   var found = null;
   var pair = null;
   var pairs = {};
+  var codecs = {};
   report.forEach(function (stat) {
+    if (stat.type == 'codec') codecs[stat.id] = stat.mimeType;
     if (stat.type == 'inbound-rtp' && stat.kind == 'video' &&
         (!found || stat.bytesReceived > found.bytesReceived)) found = stat;
     if (stat.type == 'candidate-pair') pairs[stat.id] = stat;
@@ -170,7 +172,7 @@ function inbound_video(report) {
   });
   var selected = pairs[pair] || Object.keys(pairs).map(function (k) { return pairs[k]; })
     .filter(function (p) { return p.nominated && p.state == 'succeeded'; })[0] || {};
-  return {rtp: found || {}, pair: selected};
+  return {rtp: found || {}, pair: selected, codec: found ? codecs[found.codecId] : null};
 }
 
 function link_figures(start, end, seconds) {
@@ -185,6 +187,7 @@ function link_figures(start, end, seconds) {
     packets_lost: diff('packetsLost'),
     packets_received: diff('packetsReceived'),
     round_trip_ms: b.pair.currentRoundTripTime === undefined ? null : b.pair.currentRoundTripTime * 1000,
+    codec: b.codec,
   };
 }
 

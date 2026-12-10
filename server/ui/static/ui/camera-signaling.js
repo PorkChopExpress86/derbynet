@@ -27,20 +27,36 @@ function ice_candidate_key(candidate) {
 }
 
 // Each viewer's video keeps its frame rate and gives up size under load,
-// at send_bitrate() of the stream sent (D158). With the browser's
-// defaults, Chrome may lower the frame rate under load, and a replay at
-// half speed shows half as many.
+// at send_bitrate() of the stream sent and the codec negotiated (D160).
+// With the browser's defaults, Chrome may lower the frame rate under load,
+// and a replay at half speed shows half as many.
 function set_send_parameters(sender) {
   var settings = sender.track.getSettings();
   var params = sender.getParameters();
   // Safari gives a sender no encodings before negotiation; the answer
-  // sets them again.
+  // sets them again, and names the codec, the first of params.codecs.
   if (!params.encodings || !params.encodings.length) return Promise.resolve();
+  var codec = params.codecs && params.codecs.length ? params.codecs[0].mimeType : '';
   params.degradationPreference = 'maintain-framerate';
   params.encodings.forEach(function (encoding) {
-    encoding.maxBitrate = send_bitrate(settings);
+    encoding.maxBitrate = send_bitrate(settings, codec);
   });
   return sender.setParameters(params);
+}
+
+// Ranks VP9 ahead of VP8 for a viewer's video, every other codec where the
+// browser ranks it: at one bitrate VP9 gives the better picture, so it
+// sends a moving car at full size on a link VP8 shrinks it on. A browser
+// that ranks H.264 first keeps it first.
+function prefer_vp9(transceiver) {
+  if (!transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
+  var codecs = RTCRtpSender.getCapabilities('video').codecs;
+  function vp(codec) { return /^video\/vp[89]$/i.test(codec.mimeType); }
+  function vp9(codec) { return /vp9$/i.test(codec.mimeType) ? 1 : 0; }
+  var ranked = codecs.filter(vp).sort(function (a, b) { return vp9(b) - vp9(a); });
+  transceiver.setCodecPreferences(codecs.map(function (codec) {
+    return vp(codec) ? ranked.shift() : codec;
+  }));
 }
 
 // A viewer that has not connected this long after it solicited is gone
@@ -91,6 +107,9 @@ function ViewClient(recipient, poller, on_gone) {
     senders.forEach(function (sender) { pc.removeTrack(sender); });
     senders = stream.getTracks().map(function (track) {
       return pc.addTrack(track, stream);
+    });
+    pc.getTransceivers().forEach(function (transceiver) {
+      if (transceiver.sender.track && transceiver.sender.track.kind == 'video') prefer_vp9(transceiver);
     });
     set_video_parameters();
   };
