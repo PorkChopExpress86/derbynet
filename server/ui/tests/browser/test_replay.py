@@ -268,11 +268,14 @@ def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
     assert page.evaluate("document.getElementById('preview').srcObject === __next")
 
 
-# Keeps each give-up of a stream whose tracks were live in
-# `window.live_give_ups`, by the video that gave it up: its id, or
-# `unnamed` for the ring's video and the camera test's. Playwright's WebKit
-# hung for good, now and then under load, when a video did (#702, #723).
-LIVE_GIVE_UPS = """(() => {
+def record_live_give_ups(page):
+    """Keeps each give-up of a stream whose tracks were live in
+    `window.live_give_ups`, by the video that gave it up: its id, or
+    `unnamed` for the ring's video and the camera test's. Playwright's
+    WebKit hung for good, now and then under load, when a video did (#702,
+    #723)."""
+    page.add_init_script(
+        """(() => {
   const media = HTMLMediaElement.prototype;
   const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
   window.live_give_ups = [];
@@ -289,14 +292,16 @@ LIVE_GIVE_UPS = """(() => {
     },
   });
 })()"""
+    )
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_live_give_ups_counts_a_live_stream_given_up_and_no_other(login, event):
-    """`LIVE_GIVE_UPS` counts a video that gives up live tracks, and not one
-    given the stream it holds again or one that gives up stopped tracks."""
+    """`record_live_give_ups()` counts a video that gives up live tracks,
+    and not one given the stream it holds again or one that gives up
+    stopped tracks."""
     page = login("RaceCoordinator")
-    page.add_init_script(LIVE_GIVE_UPS)
+    record_live_give_ups(page)
     open_replay(page)
 
     # one read: the page function makes each give-up itself, in one task
@@ -325,7 +330,7 @@ def test_a_camera_test_gives_up_no_live_track(login, event):
     preview and the ring. That video holds clones of the camera's tracks,
     which the test stops before it gives them up (#723)."""
     page = login("RaceCoordinator")
-    page.add_init_script(LIVE_GIVE_UPS)
+    record_live_give_ups(page)
     open_replay(page)
 
     page.get_by_role("button", name="Test this setting").click()
@@ -1429,7 +1434,7 @@ def test_a_ring_video_given_its_stream_again_gives_up_no_live_track(login, event
     holds clones of the camera's tracks, which the ring stops before the
     video gives them up (#723)."""
     page = login("RaceCoordinator")
-    page.add_init_script(LIVE_GIVE_UPS)
+    record_live_give_ups(page)
     # The ring's video shows no frame (readyState 0) until the ring gives
     # it a stream a second time, and counts those streams in
     # `window.ring_streams`.
@@ -1837,8 +1842,7 @@ KEEP_CONNECTIONS = """(() => {
   };
 })();"""
 
-# The replay page's camera is a track of its second connection, which the
-# preview shows in clones of its own (#723).
+# The replay page shows a track of its second connection.
 SHOWS_THE_SECOND_CONNECTION = """() => {
   const second = window.__connections[1];
   const shown = document.getElementById('preview').srcObject;
@@ -1861,7 +1865,7 @@ def test_a_remote_cameras_second_stream_gives_up_no_live_track(login, event):
     camera = page.context.new_page()
     camera.goto("/replay/camera/?debug")
     expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
-    page.add_init_script(LIVE_GIVE_UPS)
+    record_live_give_ups(page)
     open_replay(page, "/replay/?debug")
     page.get_by_label("Camera", exact=True).select_option("remote")
 
