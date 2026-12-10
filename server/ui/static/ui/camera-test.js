@@ -211,7 +211,10 @@ function measure_camera(stream, connection, ms, options) {
   video.setAttribute('aria-hidden', 'true');
   video.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
   document.body.appendChild(video);
-  video.srcObject = stream;
+  // The video's own clones of the stream's tracks (copy_of), which it
+  // stops at the end: the camera stays open for the preview and the ring.
+  var copy = copy_of(stream);
+  video.srcObject = copy;
   video.play().catch(function () {});
   var counts_frames = typeof video.requestVideoFrameCallback == 'function';
   var waits = !!connection && counts_frames;
@@ -304,7 +307,7 @@ function measure_camera(stream, connection, ms, options) {
       });
     });
   }).finally(function () {
-    video.srcObject = null;
+    stop_copy(video, copy);
     video.remove();
   });
 }

@@ -52,6 +52,15 @@ and count a log by arm and by worker, with Fisher's exact test on its
 arms, on one side for the first by name:
 
     tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py LOG
+
+`test_the_cost_of_the_clones` measures what #723's clones cost the replay
+page, with no load, in each engine:
+
+    tools/dev.sh -e PROBE_LOG=var/probe-723/cost-webkit.log uv run pytest \\
+        -m browser --browser webkit -n 2 --count 20 -p no:cacheprovider \\
+        ui/tests/browser/probe_webkit_hang.py::test_the_cost_of_the_clones
+    tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py \\
+        --cost var/probe-723/cost-webkit.log
 """
 
 import http.server
@@ -73,6 +82,9 @@ WATCHDOG_S = int(os.environ.get("PROBE_WATCHDOG_S", "30"))
 REOPEN_MS = int(os.environ.get("PROBE_REOPEN_MS", "200"))
 CHANGE_MS = int(os.environ.get("PROBE_CHANGE_MS", "200"))
 BASE = os.environ.get("PROBE_BASE", "a9290876ad2b")
+COST_BASE = os.environ.get("PROBE_COST_BASE", "bca7eaf17865")
+COST_WARM_S = int(os.environ.get("PROBE_COST_WARM_S", "10"))
+COST_S = int(os.environ.get("PROBE_COST_S", "20"))
 REPLAY_JS = "ui/static/ui/replay.js"
 SERVER = Path(__file__).resolve().parents[3]
 
@@ -356,6 +368,110 @@ def test_the_replay_page(login, event):
     assert result.startswith("OK"), result
 
 
+CLONE_FILES = [
+    "ui/static/ui/circular-frame-buffer.js",
+    "ui/static/ui/camera-test.js",
+    "ui/static/ui/replay.js",
+]
+
+# The ring's camera frames and the preview's presented frames a second over
+# `ms`, the preview's counted by requestVideoFrameCallback.
+RATES = """async (ms) => {
+  const preview = document.getElementById('preview');
+  let shown = 0;
+  let counting = true;
+  preview.requestVideoFrameCallback(function on_frame() {
+    if (!counting) return;
+    shown++;
+    preview.requestVideoFrameCallback(on_frame);
+  });
+  const ring = g_recorder;
+  const kept = ring.frames_captured();
+  const start = performance.now();
+  await new Promise((r) => setTimeout(r, ms));
+  counting = false;
+  const seconds = (performance.now() - start) / 1000;
+  return [(ring.frames_captured() - kept) / seconds, shown / seconds];
+}"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_cost_of_the_clones(login, event):
+    """#723's cost: the replay page with its camera open, served the three
+    files #723 changed from COST_BASE (`base`) or the worktree (`head`). It
+    waits COST_WARM_S, then counts COST_S of the ring's and the preview's
+    frame rates, and adds up this worker's WebKit renderers' resident
+    memory (none in Chromium)."""
+    arm = next_arm("cost", "base,head")
+    result = "ERR no result"
+    try:
+        sources = {
+            path: (SERVER / path).read_text()
+            if arm == "head"
+            else subprocess.run(
+                ["git", "show", f"{COST_BASE}:server/{path}"],
+                cwd=SERVER,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for path in CLONE_FILES
+        }
+        page = login("RaceCoordinator")
+        for path, source in sources.items():
+            page.route(
+                f"**/static/{path.removeprefix('ui/static/')}*",
+                lambda route, body=source: route.fulfill(
+                    body=body, content_type="text/javascript"
+                ),
+            )
+        page.goto("/replay/")
+        page.wait_for_function("window.g_recorder && g_recorder.frames_captured() > 0")
+        page.wait_for_timeout(COST_WARM_S * 1000)
+        ring, preview = page.evaluate(RATES, COST_S * 1000)
+        resident = sum(kb for kb, _ in my_renderers())
+        result = (
+            f"OK ring {ring:.1f} fps, preview {preview:.1f} fps, "
+            f"renderers {resident} kB"
+        )
+    except Exception as e:  # noqa: BLE001
+        result = f"ERR {type(e).__name__}: {str(e).splitlines()[0][:150]}"
+    finally:
+        write("cost", arm, result)
+    assert result.startswith("OK"), result
+
+
+def costs(text):
+    """Each arm's count of cases that did not end OK, and the mean, lowest
+    and highest of the figures of those that did."""
+    figures, bad = {}, Counter()
+    for line in text.splitlines():
+        _, _, arm, kind, *rest = line.split(" ", 4) + [""]
+        figures.setdefault(arm, [])
+        if kind != "OK":
+            bad[arm] += 1
+            continue
+        numbers = [float(word) for word in rest[0].replace(",", "").split()[1::3]]
+        figures[arm].append(numbers)
+    out = []
+    for arm in sorted(figures):
+        rows = figures[arm]
+        cells = []
+        if not rows:
+            out.append(f"{arm}: 0 OK, {bad[arm]} not OK")
+            continue
+        columns = zip(*rows, strict=True)
+        for name, column in zip(
+            ["ring fps", "preview fps", "renderers kB"], columns, strict=True
+        ):
+            cells.append(
+                f"{name} {sum(column) / len(column):.1f} "
+                f"({min(column):.1f} to {max(column):.1f})"
+            )
+        out.append(f"{arm}: {len(rows)} OK, {bad[arm]} not OK; " + ", ".join(cells))
+    return "\n".join(out)
+
+
 def fisher(a_bad, a_all, b_bad, b_all):
     """Fisher's exact test of the bad cases in arm a against arm b: (p on
     both sides, p that a has as many bad cases or more)."""
@@ -414,4 +530,7 @@ def summarize(text):
 
 
 if __name__ == "__main__":
-    print(summarize(Path(sys.argv[1]).read_text()))
+    if sys.argv[1] == "--cost":
+        print(costs(Path(sys.argv[2]).read_text()))
+    else:
+        print(summarize(Path(sys.argv[1]).read_text()))
