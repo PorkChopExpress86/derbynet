@@ -39,8 +39,9 @@ class FieldView:
 
     @property
     def publish_url(self) -> str:
-        """The livestream key's address for the camera's app (#736)."""
-        if self.field.kind is not Kind.LIVESTREAM_KEY or not self.value:
+        """The livestream key's address for the camera's app (#736), which
+        only the livestream key's template reads."""
+        if not self.value:
             return ""
         host = livestream.address() or "<this computer's address>"
         return livestream.rtmp_url(host, str(self.value))

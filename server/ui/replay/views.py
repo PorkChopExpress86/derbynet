@@ -142,7 +142,7 @@ def whep(request):
     except livestream.Unavailable as refused:
         return _refused(refused.error, refused.status)
     response = HttpResponse(
-        answer.body, status=answer.status, content_type=answer.content_type or None
+        answer.body, status=answer.status, content_type=answer.content_type
     )
     if answer.session:
         response["Location"] = reverse("livestream-session", args=[answer.session])

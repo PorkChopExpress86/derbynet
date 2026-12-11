@@ -310,8 +310,8 @@ stage_compose_start() {
     run_guide compose-start
     serves "http://$GUIDE_HOST/index.php"
     serves "https://$GUIDE_HOST/index.php" -k
-    [ "$(docker compose ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy server ' ] \
-        || fail "Compose does not run exactly the server and Caddy"
+    [ "$(docker compose ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media server ' ] \
+        || fail "Compose does not run exactly the server, Caddy and the livestream's media service (#736)"
 }
 
 stage_plain_http() {

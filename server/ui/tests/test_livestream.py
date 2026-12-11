@@ -221,6 +221,7 @@ def test_with_no_camera_publishing_the_offer_answers_204(login, keyed, media):
     response = offer(login("RaceCoordinator"))
     assert response.status_code == 204
     assert response.content == b""
+    assert response["Content-Type"] == "text/plain"
     assert "Location" not in response
     assert len(media.requests) == 1
 
@@ -335,3 +336,23 @@ def test_a_new_key_is_twelve_letters_an_operator_can_type():
     for key in keys:
         assert re.fullmatch(r"[a-km-np-z2-9]{12}", key), key
         assert livestream.key_text(key) == key
+
+
+def test_another_answer_to_the_delete_comes_back_as_it_is(login, keyed, media):
+    """Only a session ended or gone answers 204 (the test above); a failure
+    of the media service's DELETE reaches the page as it is."""
+    media.delete_status = 500
+    client = login("RaceCoordinator")
+    location = offer(client)["Location"]
+    assert client.delete(location).status_code == 500
+
+
+def test_with_no_media_service_a_signed_session_is_not_forwarded(
+    login, keyed, media, settings
+):
+    client = login("RaceCoordinator")
+    location = offer(client)["Location"]
+    settings.LIVESTREAM_MEDIA_URL = ""
+
+    assert client.delete(location).status_code == 404
+    assert len(media.requests) == 1

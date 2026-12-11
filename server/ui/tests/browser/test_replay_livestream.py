@@ -2,7 +2,8 @@
 media service: mediamtx, the binary of the image the compose files pin,
 asks the live server about each publish and read (`/livestream/auth`), and
 ffmpeg publishes a test pattern to it as H.264 High profile with no
-B-frames, as the DJI's stream is (#736's probe). The dev image ships both
+B-frames and a keyframe each second, as #736's Risks records the owner's
+camera's stream. The dev image ships both
 (server/docker/dev/Dockerfile), and CI's ui job copies them out of the same
 images; a run without them fails, never skips.
 
@@ -10,8 +11,8 @@ images; a run without them fails, never skips.
   waiting text again when it stops, plays it again when it comes back with
   no reload, and replays a heat from it.
 - A publish to another path than the key's is refused.
-- While no camera publishes, the page asks again every 2 s, one offer at a
-  time.
+- While no camera publishes, the page keeps asking, at most once each
+  `RETRY_MS`.
 - The choice is remembered, and a page whose key was cleared falls back to
   a camera of its own.
 - The camera test measures the livestream and offers no ladder.
@@ -43,6 +44,11 @@ KEY = "k3y"
 WIDTH, HEIGHT, FPS = 640, 480, 30
 # livestream.js's LIVESTREAM_RETRY_MS.
 RETRY_MS = 2000
+# How long the page may take to show the waiting text once the camera stops;
+# the PR body gives its slack.
+STOPPED_MS = 15000
+# The window the page's offers are counted over while no camera publishes.
+WINDOW_MS = 7000
 WAITING = "Waiting for the livestream to start..."
 
 # The media service of the compose files, on this machine's free ports. The
@@ -165,8 +171,8 @@ def keyed(event):
     return event
 
 
-# Measured at #736's first run under `--browser webkit`: the stream's size
-# stayed -1x-1 and the camera test measured 0 x 0 at 0 fps, as the Remote
+# Seen at #736's first run under `--browser webkit`: the stream's size
+# stayed unknown and the camera test measured no frame, as the Remote
 # Camera's stream does there (test_replay.py's REMOTE_STREAM).
 WEBKIT_WEBRTC_SIZE = (
     "a WebRTC stream's size and the frames of its clones: in Playwright's "
@@ -184,7 +190,7 @@ def waiting(page):
 
 
 # The preview shows frames of the livestream's size that keep coming: its
-# time moves on between two of its frames.
+# time moves on from one frame to the next.
 SHOWS_LIVE = """([w, h]) => new Promise((resolve) => {
   const v = document.getElementById('preview');
   if (v.videoWidth != w || v.videoHeight != h || v.paused) return resolve(false);
@@ -204,15 +210,15 @@ def choose_livestream(page):
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_livestream_plays_stops_comes_back_and_replays_a_heat(login, keyed, camera):
+def test_the_livestream_plays_stops_comes_back_and_replays_a_heat(camera, login, keyed):
     """Acceptance: the page lists Livestream and shows the waiting text
     until the camera publishes; it then shows the stream live. When the
-    stream stops it shows the waiting text again (the connection goes
-    `disconnected` about 5.6 s after the last frame, and the page asks
-    again 2 s later: 15 s allows twice that), and once the camera
-    publishes again it plays the stream with no reload. A heat then
-    replays from it."""
-    fast_replays(keyed, replay_pre_roll_ms=1000, replay_post_roll_ms=1000)
+    stream stops it shows the waiting text again within `STOPPED_MS`, and
+    once the camera publishes again it plays the stream with no reload. A
+    heat then replays from it. The camera is set up before the page, so the
+    page closes first."""
+    roll_ms = 1000
+    fast_replays(keyed, replay_pre_roll_ms=roll_ms, replay_post_roll_ms=roll_ms)
     wolves = scheduled(race_setup(keyed, groups=(("Wolves", 4),))["Wolves"], race=False)
     page = login("RaceCoordinator")
     open_replay(page)
@@ -228,7 +234,7 @@ def test_the_livestream_plays_stops_comes_back_and_replays_a_heat(login, keyed, 
     page.evaluate("window.__loaded_once = true")
 
     camera.stop()
-    expect(waiting(page)).to_be_visible(timeout=15000)
+    expect(waiting(page)).to_be_visible(timeout=STOPPED_MS)
     expect(waiting(page)).to_have_text(WAITING)
     camera.start()
     expect(waiting(page)).to_be_hidden(timeout=20000)
@@ -256,8 +262,9 @@ def test_the_livestream_plays_stops_comes_back_and_replays_a_heat(login, keyed, 
     )
     assert clip["root"] == "Wolves_Round1_Heat01"
     assert clip["choice"] == "livestream"
-    # The clip holds about 1 s before RACE_STARTS to 1 s after the finish.
-    assert clip["last"] - clip["first"] > 2000, clip
+    # The clip runs from the pre-roll before RACE_STARTS to the post-roll
+    # after the finish, which came later still: longer than the two rolls.
+    assert clip["last"] - clip["first"] > 2 * roll_ms, clip
 
 
 def test_a_publish_to_another_path_than_the_keys_is_refused(keyed, media):
@@ -280,10 +287,10 @@ def test_a_publish_to_another_path_than_the_keys_is_refused(keyed, media):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_while_no_camera_publishes_the_page_asks_every_two_seconds(login, keyed, media):
-    """The page asks again `RETRY_MS` after each 404, one offer at a time,
-    so in 7 s it sends at most `7000 // 2000 + 1 = 4` offers, and at least
-    2 show it keeps asking."""
+def test_while_no_camera_publishes_the_page_asks_every_two_seconds(media, login, keyed):
+    """The page asks again `RETRY_MS` after each answer with no stream, so
+    in `WINDOW_MS` it sends at most `WINDOW_MS // RETRY_MS + 1` offers, and
+    more than one shows it keeps asking."""
     page = login("RaceCoordinator")
     open_replay(page)
     offers = []
@@ -292,15 +299,15 @@ def test_while_no_camera_publishes_the_page_asks_every_two_seconds(login, keyed,
         lambda r: offers.append(r.method) if r.url.endswith("/livestream/whep") else 0,
     )
     choose_livestream(page)
-    page.wait_for_timeout(7000)
-    # one read: the offers counted over the 7 s window
-    assert 2 <= len(offers) <= 7000 // RETRY_MS + 1, offers
+    page.wait_for_timeout(WINDOW_MS)
+    # one read: the offers counted over the window
+    assert 1 < len(offers) <= WINDOW_MS // RETRY_MS + 1, offers
     assert set(offers) == {"POST"}
     expect(waiting(page)).to_be_visible()
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_livestream_choice_is_remembered_while_its_key_is_set(login, keyed, camera):
+def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login, keyed):
     """Scope: the choice is remembered as the Remote Camera's is. With the
     key cleared the page lists no Livestream and opens its own camera."""
     camera.start()
@@ -344,6 +351,6 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
     delivered = row.locator("[data-field=delivered]").inner_text()
     found = re.fullmatch(rf"{WIDTH} × {HEIGHT}, (\d+) fps", delivered)
     assert found, delivered
-    # ffmpeg sends 30 fps; a loaded machine shows fewer.
-    assert 10 <= int(found[1]) <= 31, delivered
+    # ffmpeg sends `FPS`; a loaded machine shows fewer.
+    assert FPS // 3 <= int(found[1]) <= FPS + 1, delivered
     expect(row.locator("[data-field=bitrate]")).to_have_text(re.compile(r"Mbps$"))

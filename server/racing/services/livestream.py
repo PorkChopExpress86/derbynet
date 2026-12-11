@@ -128,13 +128,14 @@ def _send(request: urllib.request.Request) -> tuple[int, str, bytes, str]:
         with urllib.request.urlopen(request, timeout=MEDIA_TIMEOUT_S) as reply:
             return (
                 reply.status,
-                reply.headers.get("Content-Type", ""),
+                reply.headers.get("Content-Type", "application/octet-stream"),
                 reply.read(),
                 reply.headers.get("Location", ""),
             )
     except urllib.error.HTTPError as error:
         with error:
-            return error.code, error.headers.get("Content-Type", ""), error.read(), ""
+            content_type = error.headers.get("Content-Type", "application/octet-stream")
+            return error.code, content_type, error.read(), ""
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
         raise Unavailable(502, f"The media service did not answer: {error}") from None
 
@@ -158,8 +159,8 @@ def offer(settings: RaceSettings, sdp: bytes) -> Answer:
     if status == 404:
         # No camera publishing now, which is no error for the page: it asks
         # again, and its browser logs no failed load each time.
-        return Answer(204, "", b"")
-    found = _SESSION_ID.search(location) if status == 201 else None
+        return Answer(204, "text/plain", b"")
+    found = _SESSION_ID.search(location)
     session = (
         signing.dumps({"key": key, "id": found.group(1)}, salt=_SESSION_SALT)
         if found
