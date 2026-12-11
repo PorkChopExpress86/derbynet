@@ -49,6 +49,38 @@ function replay_records() {
     typeof VideoFrame == 'function';
 }
 
+// A video given a camera's stream holds clones of its tracks, which the
+// page stops before the video gives them up (stop_copy): Playwright's
+// WebKit hung for good, now and then under load, when a video gave up a
+// stream whose tracks were live (#702), and the ring's video, the camera
+// test's and a Remote Camera's preview each give up a stream whose camera
+// stays open (#723; probe_webkit_hang.py's own-clone arm).
+function copy_of(stream) {
+  var copy = new MediaStream(stream.getTracks().map(function (track) { return track.clone(); }));
+  if (!copies_made.has(stream)) copies_made.set(stream, []);
+  copies_made.get(stream).push(copy);
+  return copy;
+}
+
+// The copies copy_of() made of each stream.
+var copies_made = new WeakMap();
+
+// Stops a camera's tracks and every copy of them, since a live clone keeps
+// the camera open: a camera opened next at another size opened at the old
+// one (test_replay_camera_test.py::
+// test_a_camera_chosen_during_the_replay_that_stopped_a_test_stands).
+function stop_camera(stream) {
+  (copies_made.get(stream) || []).concat([stream]).forEach(function (each) {
+    each.getTracks().forEach(function (track) { track.stop(); });
+  });
+}
+
+// Stops the clones `copy_of()` made and takes them out of `video`.
+function stop_copy(video, copy) {
+  copy.getTracks().forEach(function (track) { track.stop(); });
+  video.srcObject = null;
+}
+
 // The first encoder config of REPLAY_CODECS this browser says it takes for
 // `config`, or null.
 function choose_replay_config(config) {
@@ -218,7 +250,9 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // When the video last had a frame, or got its stream.
   var framed_at = performance.now();
 
-  offscreen_video.srcObject = stream;
+  // The video's own clones of the stream's tracks (copy_of).
+  var copy = copy_of(stream);
+  offscreen_video.srcObject = copy;
   watch_camera_frames();
   if (reads_track) read_track_frames();
   offscreen_video.play().then(
@@ -354,8 +388,9 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       } else if (!reads_track && ts - framed_at >= STALL_MS) {
         logstream('No camera frame for ' + STALL_MS + ' ms, so the ring starts its video again');
         framed_at = ts;
-        offscreen_video.srcObject = null;
-        offscreen_video.srcObject = stream;
+        stop_copy(offscreen_video, copy);
+        copy = copy_of(stream);
+        offscreen_video.srcObject = copy;
         watch_camera_frames();
         offscreen_video.play().catch(function () {});
       }
@@ -406,7 +441,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // (test_replay.py::test_a_stopped_ring_replaced_leaves_one_video, #553).
   this.release = function () {
     this_cfb.end_stream();
-    offscreen_video.srcObject = null;
+    stop_copy(offscreen_video, copy);
     offscreen_video.remove();
     if (encoder) encoder.close();
     encoder = null;

@@ -256,7 +256,14 @@ function start_playback(clip, upload) {
 
 var g_choice = load_camera_choice(CAMERA_CHOICE_KEY);
 
-function on_stream_ready(stream, fps) {
+// The clones of a Remote Camera's stream the preview holds (copy_of), or
+// null: a renegotiation brings a new stream while the old one's track is
+// live, and that track is the connection's, which the page does not stop
+// (#723). A camera of this browser's own is the page's, so the preview
+// holds its stream, which close_camera() stops first.
+var g_preview_copy = null;
+
+function on_stream_ready(stream, fps, remote) {
   replay_el('waiting-for-remote').hidden = true;
   if (g_recorder) g_recorder.release();
   // The ring holds the longest clip (D159).
@@ -264,7 +271,10 @@ function on_stream_ready(stream, fps) {
   g_recorder.on_error(camera_error);
   g_recorder.start_recording();
   g_stream = stream;
-  replay_el('preview').srcObject = stream;
+  var preview = replay_el('preview');
+  if (g_preview_copy) stop_copy(preview, g_preview_copy);
+  g_preview_copy = remote ? copy_of(stream) : null;
+  preview.srcObject = g_preview_copy || stream;
   if (g_camera_test.on_stream) g_camera_test.on_stream(stream);
 }
 
@@ -314,18 +324,20 @@ function close_camera(keep_ring) {
   show_stream_info('');
   var preview = replay_el('preview');
   var stream = g_stream;
+  var copy = g_preview_copy;
   g_stream = null;
   // The tracks stop once the ring's reader has ended (CircularFrameBuffer),
-  // and the next camera opens after that. The preview and the ring's video
-  // give the stream up only once its tracks have stopped: a video that
+  // and the next camera opens after that. The preview gives the stream,
+  // or its clones of a Remote Camera's, up only once those tracks have
+  // stopped, and the ring's video its own clones (release()): a video that
   // gave up a stream whose tracks were live hung Playwright's WebKit for
   // good, now and then under load (#702,
   // test_replay.py::test_a_camera_stops_while_its_videos_still_hold_it).
   // A preview that took another stream meanwhile keeps it.
   var ended = g_recorder ? g_recorder.end_stream() : Promise.resolve();
   var stopped = ended.then(function () {
-    if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
-    if (preview.srcObject === stream) preview.srcObject = null;
+    if (stream) stop_camera(stream);
+    if (preview.srcObject === (copy || stream)) preview.srcObject = null;
   });
   g_camera_request = g_camera_request.then(function () { return stopped; });
   if (g_remote_poller) {
@@ -354,7 +366,7 @@ function open_remote_camera(remember) {
   var id = make_id_string('viewer-');
   logstream('Viewer id is ' + id);
   g_remote_poller = new RemoteCamera(id, ideal, function (stream) {
-    on_stream_ready(stream, ideal.frameRate);
+    on_stream_ready(stream, ideal.frameRate, true);
     // -1x-1 says a stream came before its first frame (replay.php:181).
     var size = stream.getVideoTracks()[0].getSettings();
     show_stream_info(size.width ? size.width + 'x' + size.height : '-1x-1');
@@ -556,8 +568,8 @@ function test_setting(run, setting, reopen) {
       g_choice = {deviceId: replay_el('device-picker').value, label: g_choice.label,
                   width: setting.width, height: setting.height, frameRate: setting.frameRate};
       on_device_selection(false, true);
-    } else if (replay_el('preview').srcObject && g_recorder) {
-      measure(replay_el('preview').srcObject);
+    } else if (g_stream) {
+      measure(g_stream);
     }
   });
 }
