@@ -155,3 +155,18 @@ def test_the_address_names_the_rtmp_host_when_set_and_else_the_first_address(
     response = save(coordinator, LIVESTREAM, "k3y")
 
     assert re.search(r"data-publish-url>([^<]*)<", html(response))[1] == shown
+
+
+def test_new_key_posted_with_another_field_saves_that_field_alone(coordinator, event):
+    """Only the livestream key's field makes a new key; another field's post
+    that carries `new-key` saves its own value."""
+    RaceSettings.objects.filter(event=event).update(replay_livestream_key="k3y")
+    response = coordinator.post(
+        "/settings/save/",
+        {"key": "replay-rate", "value": "25", "new-key": "1"},
+        HTTP_HX_REQUEST="true",
+    )
+    assert "data-saved" in html(response)
+    row = RaceSettings.for_event(event)
+    assert row.replay_rate == 25
+    assert row.replay_livestream_key == "k3y"
