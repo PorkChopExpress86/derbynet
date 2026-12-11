@@ -32,11 +32,12 @@ function Livestream(url, csrf_token, stream_cb, waiting_cb) {
     session = null;
   }
 
+  // Only again() drops, for the connection of now, so `pc` is one.
   function drop() {
     var old = pc;
     pc = null;
     end_session();
-    if (old) old.close();
+    old.close();
   }
 
   function again() {
