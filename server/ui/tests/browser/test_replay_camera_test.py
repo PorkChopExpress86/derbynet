@@ -438,11 +438,13 @@ def test_a_camera_closed_as_the_page_is_held_up_leaves_no_frame_open(login, even
 
 SLOW_FRAMES_MS = 400
 
-# A camera whose frames come SLOW_FRAMES_MS apart, and a count of the
-# tracks stopped while a read of any stream waited.
+# A camera whose frames come SLOW_FRAMES_MS apart, and a count of its
+# tracks stopped, and of those stopped while a read of any stream waited.
+# The clones a video holds (#723) are not the camera's.
 SLOW_FRAMES_CAMERA = """(() => {
   window.tracks_stopped = 0;
   window.stopped_under_a_read = 0;
+  const cameras = new WeakSet();
   let waiting = 0;
   const read = ReadableStreamDefaultReader.prototype.read;
   ReadableStreamDefaultReader.prototype.read = function () {
@@ -451,8 +453,10 @@ SLOW_FRAMES_CAMERA = """(() => {
   };
   const stop = MediaStreamTrack.prototype.stop;
   MediaStreamTrack.prototype.stop = function () {
-    ++tracks_stopped;
-    if (waiting) ++stopped_under_a_read;
+    if (cameras.has(this)) {
+      ++tracks_stopped;
+      if (waiting) ++stopped_under_a_read;
+    }
     return stop.call(this);
   };
   navigator.mediaDevices.getUserMedia = async () => {
@@ -462,6 +466,7 @@ SLOW_FRAMES_CAMERA = """(() => {
     const context = canvas.getContext('2d');
     const stream = canvas.captureStream(0);
     const track = stream.getVideoTracks()[0];
+    cameras.add(track);
     const drawing = setInterval(() => {
       if (track.readyState == 'ended') return clearInterval(drawing);
       context.fillRect(0, 0, Math.random() * 320, 1);
@@ -548,17 +553,28 @@ MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
   const context = canvas.getContext('2d');
   const drawing = setInterval(() => context.fillRect(0, 0, Math.random() * 320, 1), 30);
   const stream = canvas.captureStream(30);
+  // The measurement's video holds clones of the stream's track (#723).
+  const track = stream.getVideoTracks()[0];
+  const copies = new WeakSet();
+  const clone = MediaStreamTrack.prototype.clone;
+  MediaStreamTrack.prototype.clone = function () {
+    const copy = clone.call(this);
+    if (this === track) copies.add(copy);
+    return copy;
+  };
+  const measured = (video) => !!video.srcObject &&
+    video.srcObject.getVideoTracks().some((t) => t === track || copies.has(t));
   const proto = HTMLVideoElement.prototype;
   const real = proto.requestVideoFrameCallback;
   const property = Object.getOwnPropertyDescriptor(proto, 'requestVideoFrameCallback');
   let given = 0;
   if (no_rvfc) {
     Object.defineProperty(proto, 'requestVideoFrameCallback', {configurable: true,
-      get() { return this.srcObject === stream ? undefined : real; }});
+      get() { return measured(this) ? undefined : real; }});
   }
   if (frames !== undefined) {
     proto.requestVideoFrameCallback = function (cb) {
-      if (this.srcObject !== stream) return real.call(this, cb);
+      if (!measured(this)) return real.call(this, cb);
       if (given++ < frames) {
         const meta = {presentedFrames: given, width: 320, height: 240};
         setTimeout(() => cb(performance.now(), meta), 50);
@@ -585,6 +601,7 @@ MEASURE = """async ({setting, frames, no_rvfc, delay, settle_ms}) => {
     return m && {...m, reached: reached.text(m)};
   } finally {
     clearInterval(drawing);
+    MediaStreamTrack.prototype.clone = clone;
     Object.defineProperty(proto, 'requestVideoFrameCallback', property);
     CAMERA_SETTLE_MS = saved_settle;
     stream.getTracks().forEach((t) => t.stop());
@@ -760,6 +777,59 @@ def test_test_this_setting_measures_the_open_camera_and_keeps_the_choice(login, 
     finished_one(page)
     expect(page.get_by_role("region", name="Camera test results")).to_be_visible()
     assert saved_choice(page) == before
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_changed_while_the_test_measures_it_opens_at_the_new_size(
+    login, event
+):
+    """The measurement's video holds clones of the camera's tracks (#723),
+    which stop with the camera, so a size chosen while it measures opens:
+    a live clone kept the camera open, and the camera opened next at the
+    old size."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.get_by_role("button", name="Test this setting").click()
+    # The camera test's own video, beside the preview and the ring's.
+    expect(page.locator("video")).to_have_count(3)
+    page.get_by_label("Resolution").select_option("1280x720")
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_the_test_reopens_after_a_measurement_opens_at_the_new_size(
+    login, event
+):
+    """Find the best setting reopens the camera for each setting and keeps
+    the ring for a replay (`on_device_selection(false, true)`), so the
+    clones of the ring's video stop with the camera, after the clones of
+    the measurement before it, or the camera opened next at the old size
+    (#723)."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.get_by_role("button", name="Test this setting").click()
+    finished_one(page)
+    page.evaluate(
+        "() => { g_choice = {deviceId: g_choice.deviceId, label: g_choice.label,"
+        " width: 1280, height: 720, frameRate: 30};"
+        " on_device_selection(false, true); }"
+    )
+    expect(stream_info(page)).to_have_text("1280x720, 30 fps")
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_test_this_setting_with_the_camera_closed_measures_nothing(login, event):
+    """With no camera open, as while one closes, Test this setting has no
+    stream to measure, so its one row shows no frame, as on origin/master
+    before #723, where it read the preview's stream."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    page.evaluate("close_camera()")
+    page.wait_for_function("document.getElementById('preview').srcObject === null")
+    page.get_by_role("button", name="Test this setting").click()
+    expect(results(page).locator('[data-field="delivered"]')).to_have_text(
+        "0 × 0, 0 fps", timeout=30000
+    )
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")

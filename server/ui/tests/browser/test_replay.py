@@ -190,14 +190,25 @@ def test_a_camera_stops_while_its_videos_still_hold_it(login, event):
     (#702)."""
     page = login("RaceCoordinator")
     first, second = cameras(page)
-    # Keeps, at each stop of a track, whether each video in the page holds
-    # a stream: the preview, then the ring's video.
+    # Keeps, at each stop of a camera's track, whether each video in the
+    # page holds a stream: the preview, then the ring's video. The clones
+    # the ring's video holds (#723) are not the camera's.
     page.add_init_script("""(() => {
       const stop = MediaStreamTrack.prototype.stop;
+      const clone = MediaStreamTrack.prototype.clone;
+      const clones = new WeakSet();
       window.__holding_at_stop = [];
+      MediaStreamTrack.prototype.clone = function () {
+        const copy = clone.call(this);
+        clones.add(copy);
+        return copy;
+      };
       MediaStreamTrack.prototype.stop = function () {
-        window.__holding_at_stop.push(
-          Array.from(document.querySelectorAll('video'), (v) => v.srcObject !== null));
+        if (!clones.has(this)) {
+          const videos = document.querySelectorAll('video');
+          const held = Array.from(videos, (v) => v.srcObject !== null);
+          window.__holding_at_stop.push(held);
+        }
         return stop.call(this);
       };
     })()""")
@@ -255,6 +266,83 @@ def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
     page.clock.fast_forward(60_000)
     # one read: the clock has run each timer due in those 60 s.
     assert page.evaluate("document.getElementById('preview').srcObject === __next")
+
+
+def record_live_give_ups(page):
+    """Keeps each give-up of a stream whose tracks were live in
+    `window.live_give_ups`, by the video that gave it up: its id, or
+    `unnamed` for the ring's video and the camera test's. Playwright's
+    WebKit hung for good, now and then under load, when a video did (#702,
+    #723)."""
+    page.add_init_script(
+        """(() => {
+  const media = HTMLMediaElement.prototype;
+  const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+  window.live_give_ups = [];
+  Object.defineProperty(media, 'srcObject', {
+    configurable: true,
+    get() { return srcObject.get.call(this); },
+    set(stream) {
+      const old = srcObject.get.call(this);
+      const live = old && old.getTracks().some((t) => t.readyState == 'live');
+      if (live && old !== stream) {
+        window.live_give_ups.push(this.id || 'unnamed');
+      }
+      srcObject.set.call(this, stream);
+    },
+  });
+})()"""
+    )
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_live_give_ups_counts_a_live_stream_given_up_and_no_other(login, event):
+    """`record_live_give_ups()` counts a video that gives up live tracks,
+    and not one given the stream it holds again or one that gives up
+    stopped tracks."""
+    page = login("RaceCoordinator")
+    record_live_give_ups(page)
+    open_replay(page)
+
+    # one read: the page function makes each give-up itself, in one task
+    gave_up = page.evaluate(
+        """() => {
+          const video = document.createElement('video');
+          video.id = 'checked';
+          const live = copy_of(g_stream);
+          video.srcObject = live;
+          video.srcObject = live;
+          video.srcObject = null;
+          const stopped = copy_of(g_stream);
+          video.srcObject = stopped;
+          stop_copy(video, stopped);
+          live.getTracks().forEach((t) => t.stop());
+          return window.live_give_ups;
+        }"""
+    )
+    assert gave_up == ["checked"]
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_test_gives_up_no_live_track(login, event):
+    """Test this setting measures the open camera in a video of its own,
+    which it gives up at the end while the camera stays open for the
+    preview and the ring. That video holds clones of the camera's tracks,
+    which the test stops before it gives them up (#723)."""
+    page = login("RaceCoordinator")
+    record_live_give_ups(page)
+    open_replay(page)
+
+    page.get_by_role("button", name="Test this setting").click()
+    expect(page.locator("[data-camera-test-status]")).to_have_text(
+        re.compile(
+            r"^This setting "
+            r"(passed every check|failed a check; the table says which)\.$"
+        ),
+        timeout=30000,
+    )
+    # one read: the measurement gives its video up before its result shows
+    assert page.evaluate("window.live_give_ups") == []
 
 
 def test_a_size_the_camera_cannot_give_says_so_and_opens_its_own(login, event):
@@ -1394,6 +1482,48 @@ def test_a_ring_video_with_no_frames_gets_its_stream_again(login, event):
     assert page.evaluate("g_last_clip.frames") > 0
 
 
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_video_given_its_stream_again_gives_up_no_live_track(login, event):
+    """A ring whose video has no frame for `STALL_MS` gives it its stream
+    again (#653) while the camera stays open for the preview, so the video
+    holds clones of the camera's tracks, which the ring stops before the
+    video gives them up (#723)."""
+    page = login("RaceCoordinator")
+    record_live_give_ups(page)
+    # The ring's video shows no frame (readyState 0) until the ring gives
+    # it a stream a second time, and counts those streams in
+    # `window.ring_streams`.
+    page.add_init_script("""(() => {
+      const media = HTMLMediaElement.prototype;
+      const srcObject = Object.getOwnPropertyDescriptor(media, 'srcObject');
+      const readyState = Object.getOwnPropertyDescriptor(media, 'readyState');
+      const ring = (video) => video.getAttribute('aria-hidden') === 'true';
+      window.ring_streams = 0;
+      Object.defineProperty(media, 'srcObject', {
+        configurable: true,
+        get() { return srcObject.get.call(this); },
+        set(stream) {
+          if (stream && ring(this)) window.ring_streams++;
+          srcObject.set.call(this, stream);
+        },
+      });
+      Object.defineProperty(media, 'readyState', {
+        configurable: true,
+        get() {
+          return ring(this) && window.ring_streams < 2 ? 0 : readyState.get.call(this);
+        },
+      });
+    })()""")
+    # As in WebKit's page: a ring that reads its track with a
+    # MediaStreamTrackProcessor takes no frame from its video.
+    page.add_init_script("delete window.MediaStreamTrackProcessor;")
+    open_replay(page)
+
+    page.wait_for_function("window.ring_streams == 2")
+    # one read: the ring gives its video up and the stream again in one task
+    assert page.evaluate("window.live_give_ups") == []
+
+
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
     `replay-started` and keeps heat 1 on the board; no animation pauses
@@ -1770,10 +1900,60 @@ KEEP_CONNECTIONS = """(() => {
 # The replay page shows a track of its second connection.
 SHOWS_THE_SECOND_CONNECTION = """() => {
   const second = window.__connections[1];
-  const stream = document.getElementById('preview').srcObject;
-  return second && second.connectionState == 'connected' && stream &&
-    stream.getVideoTracks()[0] === second.getReceivers()[0].track;
+  const shown = document.getElementById('preview').srcObject;
+  return second && second.connectionState == 'connected' && g_stream &&
+    g_stream.getVideoTracks()[0] === second.getReceivers()[0].track &&
+    shown && shown.getVideoTracks()[0].readyState == 'live';
 }"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remote_cameras_second_stream_gives_up_no_live_track(login, event):
+    """The camera reopens its own camera at the size the replay page asks
+    for, and its connection brings the replay page a second stream while
+    the first one's track is live: a track the connection holds, which the
+    page does not stop. The preview holds clones of each stream's tracks
+    and the ring's video clones too, and each is stopped before its video
+    gives it up (#723)."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.goto("/replay/camera/?debug")
+    expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
+    record_live_give_ups(page)
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+
+    page.wait_for_function(
+        "document.getElementById('log').textContent.split('ontrack').length > 2",
+        timeout=20000,
+    )
+    # one read: the page takes each stream in the task that brings it
+    assert page.evaluate("window.live_give_ups") == []
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_closed_remote_camera_leaves_the_preview_with_no_stream(login, event):
+    """The preview holds clones of a Remote Camera's track (#723), which
+    stop with the camera, and then the preview gives them up."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    page = login("RaceCoordinator")
+    camera = page.context.new_page()
+    camera.goto("/replay/camera/?debug")
+    expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
+    open_replay(page, "/replay/?debug")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
+
+    page.evaluate(
+        "() => { window.__old = document.getElementById('preview').srcObject;"
+        " close_camera(); }"
+    )
+    page.wait_for_function("__old.getTracks().every((t) => t.readyState == 'ended')")
+    # one read: the preview gives its clones up in the task that stops them
+    assert page.evaluate("document.getElementById('preview').srcObject === null")
+    close_tab(page, camera)
 
 
 @pytest.mark.chromium_only(reason=REMOTE_STREAM)

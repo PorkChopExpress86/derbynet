@@ -9,6 +9,11 @@ holds it REOPEN_MS and closes it, again and again:
   detach-first  `srcObject = null`, then the tracks stop, as replay.js's
                 close_camera() did before #702
   stop-first    the tracks stop, then `srcObject = null`, in one task
+  own-clone     the video holds clones of the tracks, which stop, then
+                `srcObject = null` while the camera's own tracks are live,
+                and those stop as detach-first's do: the video gives up
+                stopped tracks of a live camera, as a page that does not
+                own its stream can (#723)
 
 It hangs when the page's 100 ms beat stops for STALL_S, or when the test's
 own loop stops for WATCHDOG_S, where a thread kills the worker's renderers
@@ -35,10 +40,27 @@ the source checks looping in a second container under another prefix:
         -m browser -n 8 --count 600 -p no:cacheprovider \\
         ui/tests/browser/probe_webkit_hang.py::test_the_replay_page
 
+and #723's, the no-app-code page's clone against its live give-up:
+
+    tools/dev.sh --lock -e PROBE_ARMS=detach-first,own-clone \\
+        -e PROBE_LOG=var/probe-723/clone.log tools/pytest-under-load.sh \\
+        --loops 16 --browser webkit -m browser -n 8 --count 600 \\
+        -p no:cacheprovider \\
+        ui/tests/browser/probe_webkit_hang.py::test_a_page_with_no_app_code
+
 and count a log by arm and by worker, with Fisher's exact test on its
 arms, on one side for the first by name:
 
     tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py LOG
+
+`test_the_cost_of_the_clones` measures what #723's clones cost the replay
+page, with no load, in each engine:
+
+    tools/dev.sh -e PROBE_LOG=var/probe-723/cost-webkit.log uv run pytest \\
+        -m browser --browser webkit -n 2 --count 20 -p no:cacheprovider \\
+        ui/tests/browser/probe_webkit_hang.py::test_the_cost_of_the_clones
+    tools/dev.sh uv run python ui/tests/browser/probe_webkit_hang.py \\
+        --cost var/probe-723/cost-webkit.log
 """
 
 import http.server
@@ -60,6 +82,9 @@ WATCHDOG_S = int(os.environ.get("PROBE_WATCHDOG_S", "30"))
 REOPEN_MS = int(os.environ.get("PROBE_REOPEN_MS", "200"))
 CHANGE_MS = int(os.environ.get("PROBE_CHANGE_MS", "200"))
 BASE = os.environ.get("PROBE_BASE", "a9290876ad2b")
+COST_BASE = os.environ.get("PROBE_COST_BASE", "bca7eaf17865")
+COST_WARM_S = int(os.environ.get("PROBE_COST_WARM_S", "10"))
+COST_S = int(os.environ.get("PROBE_COST_S", "20"))
 REPLAY_JS = "ui/static/ui/replay.js"
 SERVER = Path(__file__).resolve().parents[3]
 
@@ -70,6 +95,13 @@ setInterval(() => { window.__beat++; }, 100);
 const ARM = '%(arm)s', W = 640, H = 480, REOPEN_MS = %(reopen)d;
 const md = navigator.mediaDevices, preview = document.getElementById('preview');
 const step = (n) => console.log('[step] ' + n);
+// The video gives its stream up, and the page records which tracks it held
+// and the camera's, each [id, readyState], for the probe's own test.
+function give_up(s) {
+  const tracks = (x) => x.getTracks().map((t) => [t.id, t.readyState]);
+  window.__gave_up = {video: tracks(preview.srcObject), camera: tracks(s)};
+  preview.srcObject = null;
+}
 async function cycle() {
   step('enum');
   const d = await md.enumerateDevices();
@@ -78,17 +110,20 @@ async function cycle() {
   const video = {deviceId: {exact: id}, width: {exact: W}, height: {exact: H}};
   const s = await md.getUserMedia({video: video, audio: false});
   step('opened');
-  preview.srcObject = s;
+  const held = ARM == 'own-clone'
+    ? new MediaStream(s.getTracks().map((t) => t.clone())) : s;
+  preview.srcObject = held;
   await new Promise((r) => setTimeout(r, REOPEN_MS));
   step('close');
   if (ARM == 'stop-first') {
     s.getTracks().forEach((t) => t.stop());
-    preview.srcObject = null;
+    give_up(s);
     return;
   }
-  if (ARM != 'detach-first') throw new Error('no arm ' + ARM);
+  if (ARM == 'own-clone') held.getTracks().forEach((t) => t.stop());
+  else if (ARM != 'detach-first') throw new Error('no arm ' + ARM);
   const ended = Promise.resolve();
-  preview.srcObject = null;
+  give_up(s);
   await ended;
   s.getTracks().forEach((t) => t.stop());
 }
@@ -333,6 +368,111 @@ def test_the_replay_page(login, event):
     assert result.startswith("OK"), result
 
 
+CLONE_FILES = [
+    "ui/static/ui/circular-frame-buffer.js",
+    "ui/static/ui/camera-test.js",
+    "ui/static/ui/replay.js",
+]
+
+# The ring's camera frames and the preview's presented frames a second over
+# `ms`, the preview's counted by requestVideoFrameCallback.
+RATES = """async (ms) => {
+  const preview = document.getElementById('preview');
+  let shown = 0;
+  let counting = true;
+  preview.requestVideoFrameCallback(function on_frame() {
+    if (!counting) return;
+    shown++;
+    preview.requestVideoFrameCallback(on_frame);
+  });
+  const ring = g_recorder;
+  const kept = ring.frames_captured();
+  const start = performance.now();
+  await new Promise((r) => setTimeout(r, ms));
+  counting = false;
+  const seconds = (performance.now() - start) / 1000;
+  return [(ring.frames_captured() - kept) / seconds, shown / seconds];
+}"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_cost_of_the_clones(login, event):
+    """#723's cost: the replay page with its camera open, served the three
+    files #723 changed from COST_BASE (`base`) or the worktree (`head`). It
+    waits COST_WARM_S, then counts COST_S of the ring's and the preview's
+    frame rates, and adds up this worker's WebKit renderers' resident
+    memory (none in Chromium)."""
+    arm = next_arm("cost", "base,head")
+    result = "ERR no result"
+    try:
+        sources = {
+            path: (SERVER / path).read_text()
+            if arm == "head"
+            else subprocess.run(
+                ["git", "show", f"{COST_BASE}:server/{path}"],
+                cwd=SERVER,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for path in CLONE_FILES
+        }
+        page = login("RaceCoordinator")
+
+        def serve(body):
+            return lambda route: route.fulfill(
+                body=body, content_type="text/javascript"
+            )
+
+        for path, source in sources.items():
+            page.route(f"**/static/{path.removeprefix('ui/static/')}*", serve(source))
+        page.goto("/replay/")
+        page.wait_for_function("window.g_recorder && g_recorder.frames_captured() > 0")
+        page.wait_for_timeout(COST_WARM_S * 1000)
+        ring, preview = page.evaluate(RATES, COST_S * 1000)
+        resident = sum(kb for kb, _ in my_renderers())
+        result = (
+            f"OK ring {ring:.1f} fps, preview {preview:.1f} fps, "
+            f"renderers {resident} kB"
+        )
+    except Exception as e:  # noqa: BLE001
+        result = f"ERR {type(e).__name__}: {str(e).splitlines()[0][:150]}"
+    finally:
+        write("cost", arm, result)
+    assert result.startswith("OK"), result
+
+
+def costs(text):
+    """Each arm's count of cases that did not end OK, and the mean, lowest
+    and highest of the figures of those that did."""
+    figures, bad = {}, Counter()
+    for line in text.splitlines():
+        _, _, arm, kind, *rest = line.split(" ", 4) + [""]
+        figures.setdefault(arm, [])
+        if kind != "OK":
+            bad[arm] += 1
+            continue
+        numbers = [float(word) for word in rest[0].replace(",", "").split()[1::3]]
+        figures[arm].append(numbers)
+    out = []
+    for arm in sorted(figures):
+        rows = figures[arm]
+        cells = []
+        if not rows:
+            out.append(f"{arm}: 0 OK, {bad[arm]} not OK")
+            continue
+        columns = zip(*rows, strict=True)
+        for name, column in zip(
+            ["ring fps", "preview fps", "renderers kB"], columns, strict=True
+        ):
+            cells.append(
+                f"{name} {sum(column) / len(column):.1f} "
+                f"({min(column):.1f} to {max(column):.1f})"
+            )
+        out.append(f"{arm}: {len(rows)} OK, {bad[arm]} not OK; " + ", ".join(cells))
+    return "\n".join(out)
+
+
 def fisher(a_bad, a_all, b_bad, b_all):
     """Fisher's exact test of the bad cases in arm a against arm b: (p on
     both sides, p that a has as many bad cases or more)."""
@@ -390,5 +530,12 @@ def summarize(text):
     return "\n".join(out)
 
 
+def main(argv):
+    """The report for the log `argv` names: a cost log's after `--cost`."""
+    if argv[0] == "--cost":
+        return costs(Path(argv[1]).read_text())
+    return summarize(Path(argv[0]).read_text())
+
+
 if __name__ == "__main__":
-    print(summarize(Path(sys.argv[1]).read_text()))
+    print(main(sys.argv[1:]))

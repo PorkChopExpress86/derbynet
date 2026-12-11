@@ -77,6 +77,20 @@ def test_a_log_is_counted_by_arm_and_by_worker():
     ]
 
 
+def test_723s_clone_is_tested_against_the_live_give_up_on_its_side():
+    """#723's run reads on one side for detach-first, its first arm by name:
+    the clone hangs less than the video that gives up live tracks."""
+    log = (
+        "10:00:00 gw0 detach-first HANG at ['[step] close'] 3.0 s; killed []\n"
+        "10:00:01 gw1 own-clone OK 140 cycles in 90.0 s\n"
+    )
+
+    assert probe.summarize(log).splitlines()[-1] == (
+        "Fisher's exact test, detach-first 1/1 against own-clone 0/1 not OK: "
+        "p = 1 two-sided, 0.5 one-sided (detach-first more)"
+    )
+
+
 def test_a_log_of_one_arm_gets_no_test():
     one_arm = "".join(line + "\n" for line in LOG.splitlines() if " head " in line)
 
@@ -103,3 +117,35 @@ def test_workers_are_listed_by_number():
     assert probe.summarize(log).splitlines()[1] == (
         "  not OK by worker: gw0 0/1, gw2 0/1, gw10 0/1"
     )
+
+
+def test_a_cost_log_gives_each_arms_mean_lowest_and_highest():
+    log = (
+        "10:00:00 gw0 base OK ring 30.0 fps, preview 29.0 fps, renderers 300 kB\n"
+        "10:00:01 gw1 head OK ring 28.0 fps, preview 30.0 fps, renderers 500 kB\n"
+        "10:00:02 gw0 head OK ring 26.0 fps, preview 28.0 fps, renderers 700 kB\n"
+        "10:00:03 gw1 base ERR TimeoutError: Page.wait_for_function\n"
+    )
+
+    assert probe.costs(log).splitlines() == [
+        "base: 1 OK, 1 not OK; ring fps 30.0 (30.0 to 30.0), "
+        "preview fps 29.0 (29.0 to 29.0), renderers kB 300.0 (300.0 to 300.0)",
+        "head: 2 OK, 0 not OK; ring fps 27.0 (26.0 to 28.0), "
+        "preview fps 29.0 (28.0 to 30.0), renderers kB 600.0 (500.0 to 700.0)",
+    ]
+
+
+def test_a_cost_log_with_no_ok_case_in_an_arm_counts_it():
+    log = "10:00:03 gw1 base ERR TimeoutError: Page.wait_for_function\n"
+
+    assert probe.costs(log) == "base: 0 OK, 1 not OK"
+
+
+def test_the_command_reads_a_hang_log_or_after_cost_a_cost_log(tmp_path):
+    hangs = tmp_path / "hangs.log"
+    hangs.write_text(LOG)
+    cost = tmp_path / "cost.log"
+    cost.write_text("10:00:00 gw0 base ERR TimeoutError\n")
+
+    assert probe.main([str(hangs)]) == probe.summarize(LOG)
+    assert probe.main(["--cost", str(cost)]) == "base: 0 OK, 1 not OK"
