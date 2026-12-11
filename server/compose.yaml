@@ -54,11 +54,33 @@ services:
       UV_PROJECT_ENVIRONMENT: /venv
       UV_CACHE_DIR: /uv-cache
       PYTHONDONTWRITEBYTECODE: "1"
+      # The media service below, for a camera's RTMP livestream (#736).
+      DERBYNET_MEDIA_URL: http://media:8889
+      DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
     volumes:
       - .:/server
       - django-data:/var/lib/derbynet
       - django-venv:/venv
       - uv-cache:/uv-cache
+
+  # A camera's RTMP livestream for runserver's replay page (#736), as the
+  # README's compose file runs it beside the image: RTMP on port 1935 only
+  # on the stream key's path, which it asks runserver about, and WebRTC on
+  # UDP 8189, naming DERBYNET_ADDRESS. Its WHEP port, 8889, is reached
+  # through runserver, so it is not published.
+  media:
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    ports:
+      - "${DERBYNET_RTMP_PORT:-1935}:1935"
+      - "8189:8189/udp"
+    environment:
+      MTX_RTSP: "no"
+      MTX_HLS: "no"
+      MTX_SRT: "no"
+      MTX_MOQ: "no"
+      MTX_AUTHMETHOD: http
+      MTX_AUTHHTTPADDRESS: http://django:8000/livestream/auth
+      MTX_WEBRTCADDITIONALHOSTS: ${DERBYNET_ADDRESS:-}
 
   # The production image (#58) running this checkout: server/ is mounted over
   # the image's copy, and gunicorn restarts its workers on a Python or

@@ -10,6 +10,7 @@ from core import diagnostics, settings_page
 from core.models import RaceSettings
 from core.settings_form import lanes_locked
 from core.settings_page import FIELDS, SECTION_TITLES, Field, Kind, Section
+from racing.services import livestream
 from roster.models import Partition
 from roster.services import weigh_in
 from ui.playlist import state as playlist_state
@@ -35,6 +36,18 @@ class FieldView:
     @property
     def kind(self) -> str:
         return self.field.kind.value
+
+    @property
+    def publish_url(self) -> str:
+        """The livestream key's address for the camera's app (#736)."""
+        if self.field.kind is not Kind.LIVESTREAM_KEY or not self.value:
+            return ""
+        host = livestream.address() or "<this computer's address>"
+        return livestream.rtmp_url(host, str(self.value))
+
+    @property
+    def media_service(self) -> bool:
+        return bool(django_settings.LIVESTREAM_MEDIA_URL)
 
 
 @dataclass

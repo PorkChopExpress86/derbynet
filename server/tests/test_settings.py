@@ -311,3 +311,39 @@ def test_max_upload_size_defaults_to_100m(load_settings):
 def test_max_upload_size_refuses_what_nginx_would_not_read(load_settings, value):
     with pytest.raises(ImproperlyConfigured, match="MAX_UPLOAD_SIZE"):
         load_settings(MAX_UPLOAD_SIZE=value)
+
+
+@pytest.mark.parametrize(
+    ("env", "media_url", "address", "port"),
+    [
+        ({}, "", "", "1935"),
+        (
+            {
+                "DERBYNET_MEDIA_URL": " http://media:8889/ ",
+                "DERBYNET_ADDRESS": "192.0.2.10, 192.0.2.11",
+                "DERBYNET_RTMP_PORT": " 1936 ",
+            },
+            "http://media:8889",
+            "192.0.2.10",
+            "1936",
+        ),
+        (
+            {"DERBYNET_ADDRESS": " , 192.0.2.11", "DERBYNET_RTMP_PORT": " "},
+            "",
+            "192.0.2.11",
+            "1935",
+        ),
+    ],
+)
+def test_the_livestream_takes_the_media_service_address_and_port_from_the_environment(
+    load_settings, monkeypatch, env, media_url, address, port
+):
+    """#736: the media service's WHEP address, the first of the compose
+    file's DERBYNET_ADDRESS, and the published RTMP port, 1935 unless set."""
+    for name in ("DERBYNET_MEDIA_URL", "DERBYNET_ADDRESS", "DERBYNET_RTMP_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    loaded = load_settings(**env)
+
+    assert loaded["LIVESTREAM_MEDIA_URL"] == media_url
+    assert loaded["LIVESTREAM_ADDRESS"] == address
+    assert loaded["LIVESTREAM_RTMP_PORT"] == port

@@ -1,0 +1,349 @@
+"""A camera's RTMP livestream on the replay page (#736), through a real
+media service: mediamtx, the binary of the image the compose files pin,
+asks the live server about each publish and read (`/livestream/auth`), and
+ffmpeg publishes a test pattern to it as H.264 High profile with no
+B-frames, as the DJI's stream is (#736's probe). The dev image ships both
+(server/docker/dev/Dockerfile), and CI's ui job copies them out of the same
+images; a run without them fails, never skips.
+
+- The page lists Livestream, waits for the stream, shows it, shows the
+  waiting text again when it stops, plays it again when it comes back with
+  no reload, and replays a heat from it.
+- A publish to another path than the key's is refused.
+- While no camera publishes, the page asks again every 2 s, one offer at a
+  time.
+- The choice is remembered, and a page whose key was cleared falls back to
+  a camera of its own.
+- The camera test measures the livestream and offers no ladder.
+"""
+
+import re
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+from core.models import RaceSettings
+from ui.tests.browser.test_replay import (
+    fast_replays,
+    open_replay,
+    proceed,
+    replay_state,
+    stream_info,
+    timer,
+)
+from ui.tests.browser.test_replay import post as legacy_post
+from ui.tests.race import race_setup, scheduled
+
+KEY = "k3y"
+WIDTH, HEIGHT, FPS = 640, 480, 30
+# livestream.js's LIVESTREAM_RETRY_MS.
+RETRY_MS = 2000
+WAITING = "Waiting for the livestream to start..."
+
+# The media service of the compose files, on this machine's free ports. The
+# compose files set the same through MTX_ variables.
+MEDIAMTX_CONFIG = """\
+logLevel: info
+rtsp: no
+hls: no
+srt: no
+moq: no
+rtmpAddress: 127.0.0.1:{rtmp}
+webrtcAddress: 127.0.0.1:{whep}
+webrtcLocalUDPAddress: :{udp}
+authMethod: http
+authHTTPAddress: {auth}
+paths:
+  all_others:
+"""
+
+
+def free_port(kind=socket.SOCK_STREAM) -> int:
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def tool(name: str) -> str:
+    found = shutil.which(name)
+    assert found, (
+        f"{name} is not on PATH: the livestream's tests need it; the dev image"
+        " and CI's ui job install it (#736)"
+    )
+    return found
+
+
+class Media:
+    def __init__(self, folder: Path, auth_url: str):
+        self.rtmp, self.whep = free_port(), free_port()
+        config = folder / "mediamtx.yml"
+        config.write_text(
+            MEDIAMTX_CONFIG.format(
+                rtmp=self.rtmp,
+                whep=self.whep,
+                udp=free_port(socket.SOCK_DGRAM),
+                auth=auth_url,
+            )
+        )
+        self.log = folder / "mediamtx.log"
+        with self.log.open("w") as out:
+            self.process = subprocess.Popen(
+                [tool("mediamtx"), str(config)], stdout=out, stderr=subprocess.STDOUT
+            )
+        deadline = time.monotonic() + 10
+        while True:
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", self.rtmp)) == 0:
+                    break
+            assert self.process.poll() is None, self.log.read_text()
+            assert time.monotonic() < deadline, self.log.read_text()
+            time.sleep(0.1)
+
+    def url(self, key: str) -> str:
+        return f"rtmp://127.0.0.1:{self.rtmp}/live/{key}"
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(10)
+
+
+@pytest.fixture
+def media(settings, live_server, tmp_path):
+    found = Media(tmp_path, f"{live_server.url}/livestream/auth")
+    settings.LIVESTREAM_MEDIA_URL = f"http://127.0.0.1:{found.whep}"
+    yield found
+    found.stop()
+
+
+def ffmpeg(url: str, *, seconds: float | None = None) -> list[str]:
+    """ffmpeg publishing a test pattern, H.264 High with no B-frames."""
+    length = ["-t", str(seconds)] if seconds else []
+    return [
+        tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re",
+        "-f", "lavfi", "-i", f"testsrc2=size={WIDTH}x{HEIGHT}:rate={FPS}",
+        *length,
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "ultrafast",
+        "-bf", "0", "-g", str(FPS), "-pix_fmt", "yuv420p",
+        "-f", "flv", url,
+    ]  # fmt: skip
+
+
+class Camera:
+    """A camera's app streaming to the media service, as ffmpeg."""
+
+    def __init__(self, url: str):
+        self.url = url
+        self.process = None
+
+    def start(self):
+        self.process = subprocess.Popen(
+            ffmpeg(self.url), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(10)
+        self.process = None
+
+
+@pytest.fixture
+def camera(media):
+    found = Camera(media.url(KEY))
+    yield found
+    found.stop()
+
+
+@pytest.fixture
+def keyed(event):
+    RaceSettings.objects.filter(event=event).update(replay_livestream_key=KEY)
+    return event
+
+
+# Measured at #736's first run under `--browser webkit`: the stream's size
+# stayed -1x-1 and the camera test measured 0 x 0 at 0 fps, as the Remote
+# Camera's stream does there (test_replay.py's REMOTE_STREAM).
+WEBKIT_WEBRTC_SIZE = (
+    "a WebRTC stream's size and the frames of its clones: in Playwright's "
+    "WebKit the ring and the camera test get none from the livestream's "
+    "track, as from the Remote Camera's (test_replay.py REMOTE_STREAM)"
+)
+
+
+def picker(page):
+    return page.get_by_label("Camera", exact=True)
+
+
+def waiting(page):
+    return page.locator("#waiting-for-remote")
+
+
+# The preview shows frames of the livestream's size that keep coming: its
+# time moves on between two of its frames.
+SHOWS_LIVE = """([w, h]) => new Promise((resolve) => {
+  const v = document.getElementById('preview');
+  if (v.videoWidth != w || v.videoHeight != h || v.paused) return resolve(false);
+  const t = v.currentTime;
+  v.requestVideoFrameCallback(() => resolve(v.currentTime > t));
+})"""
+
+
+def shows_live(page):
+    page.wait_for_function(SHOWS_LIVE, arg=[WIDTH, HEIGHT], timeout=20000)
+
+
+def choose_livestream(page):
+    page.get_by_label("Resolution").select_option(f"{WIDTH}x{HEIGHT}")
+    picker(page).select_option("livestream")
+
+
+@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_livestream_plays_stops_comes_back_and_replays_a_heat(login, keyed, camera):
+    """Acceptance: the page lists Livestream and shows the waiting text
+    until the camera publishes; it then shows the stream live. When the
+    stream stops it shows the waiting text again (the connection goes
+    `disconnected` about 5.6 s after the last frame, and the page asks
+    again 2 s later: 15 s allows twice that), and once the camera
+    publishes again it plays the stream with no reload. A heat then
+    replays from it."""
+    fast_replays(keyed, replay_pre_roll_ms=1000, replay_post_roll_ms=1000)
+    wolves = scheduled(race_setup(keyed, groups=(("Wolves", 4),))["Wolves"], race=False)
+    page = login("RaceCoordinator")
+    open_replay(page)
+    expect(picker(page).locator("option[value=livestream]")).to_have_text("Livestream")
+
+    choose_livestream(page)
+    expect(waiting(page)).to_have_text(WAITING)
+    expect(waiting(page)).to_be_visible()
+    camera.start()
+    expect(waiting(page)).to_be_hidden(timeout=20000)
+    expect(stream_info(page)).to_have_text(f"{WIDTH}x{HEIGHT}")
+    shows_live(page)
+    page.evaluate("window.__loaded_once = true")
+
+    camera.stop()
+    expect(waiting(page)).to_be_visible(timeout=15000)
+    expect(waiting(page)).to_have_text(WAITING)
+    camera.start()
+    expect(waiting(page)).to_be_hidden(timeout=20000)
+    shows_live(page)
+    # one read: a reload would have cleared it
+    assert page.evaluate("window.__loaded_once") is True
+
+    proceed(page)
+    page.wait_for_timeout(2500)
+    legacy_post(
+        page, action="heat.select", roundid=str(wolves.pk), heat="1", now_racing="1"
+    )
+    timer(page, "HELLO")
+    timer(page, "IDENTIFIED", lane_count="4", timer="Test", human="Test Timer")
+    timer(page, "STARTED")
+    page.wait_for_timeout(1000)
+    timer(page, "FINISHED", lane1="2.1", lane2="2.2", lane3="2.3", lane4="2.4")
+    expect(replay_state(page)).to_have_attribute(
+        "data-replay-state", "playing", timeout=10000
+    )
+    # one read: the clip's frames are set in the task that drew `playing`
+    clip = page.evaluate(
+        "({root: g_last_clip.root, first: g_last_clip.first,"
+        " last: g_last_clip.last, choice: g_choice.deviceId})"
+    )
+    assert clip["root"] == "Wolves_Round1_Heat01"
+    assert clip["choice"] == "livestream"
+    # The clip holds about 1 s before RACE_STARTS to 1 s after the finish.
+    assert clip["last"] - clip["first"] > 2000, clip
+
+
+def test_a_publish_to_another_path_than_the_keys_is_refused(keyed, media):
+    """Acceptance: the media service asks the server and refuses a publish
+    to any path but `live/<key>`; the key's path takes one."""
+    refused = subprocess.run(
+        ffmpeg(media.url("wrong"), seconds=1), capture_output=True, timeout=60
+    )
+    assert refused.returncode != 0, refused.stderr
+    taken = subprocess.run(
+        ffmpeg(media.url(KEY), seconds=3), capture_output=True, timeout=60
+    )
+    assert taken.returncode == 0, taken.stderr
+    log = media.log.read_text()
+    refusals = [line for line in log.splitlines() if "failed to authenticate" in line]
+    assert refusals, log
+    assert all(r.endswith("server replied with code 401") for r in refusals), log
+    assert "[path live/k3y] stream is available" in log, log
+    assert "[path live/wrong]" not in log, log
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_while_no_camera_publishes_the_page_asks_every_two_seconds(login, keyed, media):
+    """The page asks again `RETRY_MS` after each 404, one offer at a time,
+    so in 7 s it sends at most `7000 // 2000 + 1 = 4` offers, and at least
+    2 show it keeps asking."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    offers = []
+    page.on(
+        "request",
+        lambda r: offers.append(r.method) if r.url.endswith("/livestream/whep") else 0,
+    )
+    choose_livestream(page)
+    page.wait_for_timeout(7000)
+    # one read: the offers counted over the 7 s window
+    assert 2 <= len(offers) <= 7000 // RETRY_MS + 1, offers
+    assert set(offers) == {"POST"}
+    expect(waiting(page)).to_be_visible()
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_livestream_choice_is_remembered_while_its_key_is_set(login, keyed, camera):
+    """Scope: the choice is remembered as the Remote Camera's is. With the
+    key cleared the page lists no Livestream and opens its own camera."""
+    camera.start()
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    shows_live(page)
+
+    page.reload()
+    expect(picker(page)).to_have_value("livestream")
+    shows_live(page)
+
+    RaceSettings.objects.filter(event=keyed).update(replay_livestream_key="")
+    open_replay(page)
+    expect(picker(page).locator("option[value=livestream]")).to_have_count(0)
+    expect(picker(page)).not_to_have_value("livestream")
+    expect(picker(page)).not_to_have_value("remote")
+
+
+@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
+    camera, login, keyed
+):
+    """Scope: the camera test measures the livestream's frame rate as it
+    measures the Remote Camera's, with the link's figures, and offers no
+    ladder, since the camera's app sets the size and frame rate."""
+    camera.start()
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    shows_live(page)
+    expect(page.locator("#camera-test-ladder")).to_be_disabled()
+
+    page.locator("#camera-test-one").click()
+    row = page.locator("#camera-test-results tbody tr")
+    expect(row).to_have_count(1, timeout=30000)
+    expect(row).to_have_attribute("data-result", re.compile("pass|fail"), timeout=30000)
+    expect(page.locator("#camera-test-livestream-note")).to_be_visible()
+    expect(page.locator("#camera-test-remote-note")).to_be_hidden()
+    delivered = row.locator("[data-field=delivered]").inner_text()
+    found = re.fullmatch(rf"{WIDTH} × {HEIGHT}, (\d+) fps", delivered)
+    assert found, delivered
+    # ffmpeg sends 30 fps; a loaded machine shows fewer.
+    assert 10 <= int(found[1]) <= 31, delivered
+    expect(row.locator("[data-field=bitrate]")).to_have_text(re.compile(r"Mbps$"))

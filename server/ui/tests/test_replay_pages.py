@@ -104,6 +104,10 @@ def test_the_replay_page_gets_its_settings(login, event, caplog, settings):
         "action": "/action.php",
         "debug": False,
         "upload_max_bytes": 7_000_000,
+        # No key: no livestream (#736); the token is the page's own.
+        "livestream": False,
+        "livestream_url": "/livestream/whep",
+        "csrf_token": config(response)["csrf_token"],
     }
     html = response.content.decode()
     shown = dict(re.findall(r'data-setting="([\w-]+)">([^<]*)<', html))

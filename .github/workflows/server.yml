@@ -184,6 +184,23 @@ jobs:
           uv run playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends xvfb openbox
 
+      # The livestream's browser tests (#736) run mediamtx and publish to it
+      # with ffmpeg: the binaries the dev image copies, from the images its
+      # Dockerfile pins by digest.
+      - name: Install mediamtx and ffmpeg from the dev image's pins
+        run: |
+          set -euo pipefail
+          for binary in mediamtx ffmpeg; do
+            image=$(grep -A1 "^COPY --from=" docker/dev/Dockerfile |
+              grep -B1 " /$binary /usr/local/bin/$binary" | sed -n 's|^COPY --from=\([^ ]*\).*|\1|p')
+            test -n "$image"
+            id=$(docker create "$image")
+            sudo docker cp "$id:/$binary" "/usr/local/bin/$binary"
+            docker rm "$id"
+          done
+          mediamtx --help | sed -n 3p
+          ffmpeg -hide_banner -version | sed -n 1p
+
       # The browser timer's scripts and profiles.js for /timer.php (#50).
       # The runner's JDK compiles the timer's Java sources for AllProfiles;
       # no Ant.

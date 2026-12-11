@@ -1,0 +1,117 @@
+"""The settings page's livestream key (#736): the stream key a camera's
+RTMP livestream publishes under, the address to type into the camera's
+app, and the button that makes a new key."""
+
+import re
+
+import pytest
+
+from core.models import RaceSettings
+from ui.tests.test_settings_page import html, save
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def coordinator(login):
+    return login("RaceCoordinator")
+
+
+LIVESTREAM = "replay-livestream-key"
+
+
+def test_a_livestream_key_saves_and_the_page_shows_the_cameras_address(
+    coordinator, event, settings
+):
+    """#736: the settings page shows the address to type into the camera's
+    app, `rtmp://<DERBYNET_ADDRESS>:1935/live/<key>`."""
+    settings.LIVESTREAM_ADDRESS = "192.0.2.10"
+    response = save(coordinator, LIVESTREAM, "  Gate_cam-1 ")
+
+    assert "data-saved" in html(response), html(response)
+    assert RaceSettings.for_event(event).replay_livestream_key == "Gate_cam-1"
+    shown = re.search(r"data-publish-url>([^<]*)<", html(response))[1]
+    assert shown == "rtmp://192.0.2.10:1935/live/Gate_cam-1"
+    page = coordinator.get("/settings/")
+    assert re.search(r"data-publish-url>([^<]*)<", html(page))[1] == shown
+
+
+@pytest.mark.parametrize("typed", ["gate cam", "live/cam", "cam?x=1", "é", "a" * 65])
+def test_a_key_that_is_no_path_segment_is_refused_and_stays_to_be_corrected(
+    coordinator, event, typed
+):
+    RaceSettings.objects.filter(event=event).update(replay_livestream_key="k3y")
+    response = save(coordinator, LIVESTREAM, typed)
+
+    assert "data-saved" not in html(response)
+    assert "letters, digits, - and _ only" in html(response)
+    assert RaceSettings.for_event(event).replay_livestream_key == "k3y"
+    assert f'value="{typed}"' in html(response).replace("&#x27;", "'")
+
+
+def test_a_key_of_64_characters_is_taken(coordinator, event):
+    save(coordinator, LIVESTREAM, "a" * 64)
+    assert RaceSettings.for_event(event).replay_livestream_key == "a" * 64
+
+
+def test_an_empty_key_turns_the_livestream_off(coordinator, event):
+    """Scope: empty, the default, turns the livestream off."""
+    RaceSettings.objects.filter(event=event).update(replay_livestream_key="k3y")
+    response = save(coordinator, LIVESTREAM, "  ")
+
+    assert RaceSettings.for_event(event).replay_livestream_key == ""
+    assert "data-publish-url" not in html(response)
+    assert "The livestream is off." in html(response)
+
+
+def test_the_new_key_button_makes_a_random_key(coordinator, event, settings):
+    """Scope: a button that makes a new random key, whatever the box holds."""
+    settings.LIVESTREAM_ADDRESS = "192.0.2.10"
+    RaceSettings.objects.filter(event=event).update(replay_livestream_key="k3y")
+    first = coordinator.post(
+        "/settings/save/",
+        {"key": LIVESTREAM, "new-key": "1", "value": "typed"},
+        HTTP_HX_REQUEST="true",
+    )
+    key = RaceSettings.for_event(event).replay_livestream_key
+    assert re.fullmatch(r"[a-km-np-z2-9]{12}", key), key
+    assert f"rtmp://192.0.2.10:1935/live/{key}" in html(first)
+
+    coordinator.post(
+        "/settings/save/", {"key": LIVESTREAM, "new-key": "1"}, HTTP_HX_REQUEST="true"
+    )
+    assert RaceSettings.for_event(event).replay_livestream_key not in ("k3y", key)
+
+
+def test_the_new_key_button_posts_new_key_and_enter_saves_the_typed_one(coordinator):
+    """The button is no submit button, so Enter in the box submits the
+    typed key, not a new one; its own post names the field and new-key."""
+    body = html(coordinator.get("/settings/"))
+    start = body.index('id="field-replay-livestream-key"')
+    field = body[start : body.index("</form>", start)]
+    button = re.search(r'<button[^>]*data-action="new-livestream-key"[^>]*>', field)[0]
+    assert 'type="button"' in button
+    assert 'hx-vals=\'{"key": "replay-livestream-key", "new-key": "1"}\'' in button
+    assert 'type="submit"' not in field
+
+
+@pytest.mark.parametrize("media_url", ["", "http://media:8889"])
+def test_with_no_media_service_the_page_says_the_livestream_needs_one(
+    coordinator, settings, media_url
+):
+    settings.LIVESTREAM_MEDIA_URL = media_url
+    body = html(coordinator.get("/settings/"))
+    assert ("data-no-media-service" in body) is (not media_url)
+
+
+def test_with_no_address_the_page_says_where_it_goes(coordinator, event, settings):
+    settings.LIVESTREAM_ADDRESS = ""
+    response = save(coordinator, LIVESTREAM, "k3y")
+    assert "rtmp://&lt;this computer&#x27;s address&gt;:1935/live/k3y" in html(response)
+
+
+def test_the_rtmp_port_is_the_published_one(coordinator, event, settings):
+    settings.LIVESTREAM_ADDRESS = "192.0.2.10"
+    settings.LIVESTREAM_RTMP_PORT = "1936"
+    response = save(coordinator, LIVESTREAM, "k3y")
+    assert "rtmp://192.0.2.10:1936/live/k3y" in html(response)

@@ -172,6 +172,10 @@ class RaceSettings(PerEvent):
     replay_ice_servers = models.CharField(
         max_length=500, blank=True, default="stun:stun.l.google.com:19302"
     )
+    # The stream key of a camera's RTMP livestream, which the server's
+    # media service takes only on `live/<key>` (#736). Empty, the default,
+    # turns the livestream off.
+    replay_livestream_key = models.CharField(max_length=64, blank=True, default="")
 
     photo_directory = models.CharField(max_length=500, blank=True, default="")
     car_photo_directory = models.CharField(max_length=500, blank=True, default="")

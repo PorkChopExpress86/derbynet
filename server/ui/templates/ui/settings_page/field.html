@@ -1,4 +1,4 @@
-{% load ui %}{# One settings field (#48). It saves on change through settings-save (Enter fires change and submit; the second is dropped while the first is out) and comes back as itself, with Saved or the refusal. The help line replaces settings.php's title= tooltips. The ICE servers' text area (#241) saves on change, which fires when it loses focus. A number outside the field's range comes back refused, where PHP stores any (D80). #}
+{% load ui %}{# One settings field (#48). It saves on change through settings-save (Enter fires change and submit; the second is dropped while the first is out) and comes back as itself, with Saved or the refusal. The help line replaces settings.php's title= tooltips. The ICE servers' text area (#241) saves on change, which fires when it loses focus. The livestream key (#736) saves on change too, and its New key button posts new-key for a random one, so Enter in the key's box saves what was typed. A number outside the field's range comes back refused, where PHP stores any (D80). #}
 <div id="field-{{ fv.key }}" data-field="{{ fv.key }}" data-kind="{{ fv.kind }}" class="border-b border-line py-3 last:border-b-0">
   <form hx-post="{% url 'settings-save' %}" hx-trigger="change, submit" hx-target="#field-{{ fv.key }}" hx-swap="outerHTML" hx-include="this" hx-sync="this:drop" class="flex flex-col gap-2{% if fv.kind == 'switch' %} sm:flex-row sm:items-center sm:justify-between{% endif %}">
     <input type="hidden" name="key" value="{{ fv.key }}">
@@ -46,6 +46,15 @@
     <label for="set-{{ fv.key }}" class="font-medium">{{ fv.field.label }}</label>
     <p id="help-{{ fv.key }}" class="text-sm text-ink-muted">{{ fv.field.help }}</p>
     <textarea id="set-{{ fv.key }}" name="value" rows="3" autocomplete="off" spellcheck="false" aria-describedby="help-{{ fv.key }}" class="min-w-0 rounded-xl border border-field bg-surface px-3 py-2 font-mono text-sm sm:max-w-md">{{ fv.value }}</textarea>
+    {% elif fv.kind == "livestream-key" %}
+    <label for="set-{{ fv.key }}" class="font-medium">{{ fv.field.label }}</label>
+    <p id="help-{{ fv.key }}" class="text-sm text-ink-muted">{{ fv.field.help }}</p>
+    <div class="flex flex-wrap items-center gap-2">
+      <input type="text" id="set-{{ fv.key }}" name="value" value="{{ fv.value }}" autocomplete="off" spellcheck="false" aria-describedby="help-{{ fv.key }} publish-{{ fv.key }}" class="min-h-11 min-w-0 flex-1 basis-60 rounded-xl border border-field bg-surface px-3 font-mono text-sm sm:max-w-xs">
+      <button type="button" hx-post="{% url 'settings-save' %}" hx-vals='{"key": "{{ fv.key }}", "new-key": "1"}' hx-target="#field-{{ fv.key }}" hx-swap="outerHTML" hx-sync="closest form:drop" hx-include="this" data-action="new-livestream-key" class="min-h-11 rounded-xl border border-line px-4 font-semibold">New key</button>
+    </div>
+    <p id="publish-{{ fv.key }}" class="text-sm">{% if fv.publish_url %}Stream from the camera's app to <code class="break-all font-mono" data-publish-url>{{ fv.publish_url }}</code>{% else %}<span class="text-ink-muted">The livestream is off.</span>{% endif %}</p>
+    {% if not fv.media_service %}<p class="text-sm text-warn-ink" data-no-media-service>This server runs no media service, so the replay page offers no livestream. The README's compose file runs one.</p>{% endif %}
     {% else %}
     <label for="set-{{ fv.key }}" class="font-medium">{{ fv.field.label }}</label>
     <p id="help-{{ fv.key }}" class="text-sm text-ink-muted">{{ fv.field.help }}</p>

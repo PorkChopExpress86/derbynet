@@ -65,6 +65,12 @@ services:
       # `docker compose exec -u derbynet server python manage.py ...` uses
       # the same database as the server (#308).
       DERBYNET_POSTGRES_HOST: postgres
+      # A camera's RTMP livestream (#736): the media service below, which
+      # only the server reaches, and the address and port the settings
+      # page tells the camera's app to stream to.
+      DERBYNET_MEDIA_URL: http://media:8889
+      DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
+      DERBYNET_RTMP_PORT: ${DERBYNET_RTMP_PORT:-1935}
     volumes:
       - data:/var/lib/derbynet
     depends_on:
@@ -101,6 +107,29 @@ services:
       - source: caddy-start
         target: /etc/caddy/derbynet-start.sh
     entrypoint: ["sh", "/etc/caddy/derbynet-start.sh"]
+
+  # A camera's RTMP livestream for the replay page (#736). The camera's app
+  # streams to port 1935 on the path the settings page's stream key names;
+  # the media service asks the server about each publish and read, and
+  # refuses any other path. Its WebRTC goes to the replay page over UDP
+  # DERBYNET_WEBRTC_PORT, naming DERBYNET_ADDRESS, since this container's
+  # own address is not on the race's network. The replay page reaches its
+  # WHEP port, 8889, through the server, so that port is not published.
+  media:
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    restart: unless-stopped
+    ports:
+      - "${DERBYNET_RTMP_PORT:-1935}:1935"
+      - "${DERBYNET_WEBRTC_PORT:-8189}:${DERBYNET_WEBRTC_PORT:-8189}/udp"
+    environment:
+      MTX_RTSP: "no"
+      MTX_HLS: "no"
+      MTX_SRT: "no"
+      MTX_MOQ: "no"
+      MTX_AUTHMETHOD: http
+      MTX_AUTHHTTPADDRESS: http://server/livestream/auth
+      MTX_WEBRTCLOCALUDPADDRESS: :${DERBYNET_WEBRTC_PORT:-8189}
+      MTX_WEBRTCADDITIONALHOSTS: ${DERBYNET_ADDRESS:-}
 
   postgres:
     image: postgres:17@sha256:846a7ddaa67a4b354ae1d21087b683901aa6113a4ed626d3787cfbf6c85e3e07

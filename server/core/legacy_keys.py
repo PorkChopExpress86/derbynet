@@ -342,6 +342,7 @@ DJANGO_ONLY_KEYS = frozenset(
         "replay-post-roll-ms",
         "replay-max-clip-ms",
         "replay-ice-servers",
+        "replay-livestream-key",
     }
 )
 
@@ -401,6 +402,7 @@ REGISTRY: dict[str, Mapped | Dropped | Prefix] = {
     "replay-ice-servers": _setting(
         "replay_ice_servers", Str(), "stun:stun.l.google.com:19302"
     ),
+    "replay-livestream-key": _setting("replay_livestream_key", Str(), ""),
     # Folders.
     "photo-directory": _setting("photo_directory", Str(), EVENT_FOLDER),
     "car-photo-directory": _setting("car_photo_directory", Str(), EVENT_FOLDER),

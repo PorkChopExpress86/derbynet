@@ -56,6 +56,12 @@ var g_last_clip = null;
 
 var CAMERA_CHOICE_KEY = 'derbynet.replay.camera';
 var REMOTE = 'remote';
+// A camera's RTMP livestream through the server's media service (#736),
+// offered while the livestream key is set.
+var LIVESTREAM = 'livestream';
+var WAITING_TEXT = {};
+WAITING_TEXT[REMOTE] = 'Waiting for remote camera to connect...';
+WAITING_TEXT[LIVESTREAM] = 'Waiting for the livestream to start...';
 
 function replay_el(id) { return document.getElementById(id); }
 
@@ -349,11 +355,21 @@ function close_camera(keep_ring) {
   g_recorder = null;
 }
 
-function open_remote_camera(remember) {
-  replay_el('waiting-for-remote').hidden = false;
+function show_waiting(source) {
+  var waiting = replay_el('waiting-for-remote');
+  waiting.textContent = WAITING_TEXT[source];
+  waiting.hidden = false;
+}
+
+// The Remote Camera, or with `source` LIVESTREAM the livestream (#736).
+function open_remote_camera(remember, source) {
+  source = source || REMOTE;
+  show_waiting(source);
   show_stream_info('');
   // No capabilities to read from a camera not yet connected: offer every
-  // size, which the camera page asks of its own camera as ideal values.
+  // size, which the camera page asks of its own camera as ideal values. A
+  // livestream's size and frame rate are the camera app's: the operator
+  // picks what the app sends, which the ring and the camera test go by.
   fill_select(replay_el('resolution-picker'),
               REPLAY_RESOLUTIONS.map(function (r) { return [r[0] + 'x' + r[1], r[0] + ' × ' + r[1]]; }),
               (g_choice.width || 1280) + 'x' + (g_choice.height || 720));
@@ -361,10 +377,8 @@ function open_remote_camera(remember) {
               REPLAY_FRAME_RATES.map(function (f) { return [f, f + ' fps']; }),
               g_choice.frameRate || 30);
   var ideal = chosen_size();
-  g_choice = {deviceId: REMOTE, width: ideal.width, height: ideal.height, frameRate: ideal.frameRate};
+  g_choice = {deviceId: source, width: ideal.width, height: ideal.height, frameRate: ideal.frameRate};
   if (remember) save_camera_choice(CAMERA_CHOICE_KEY, g_choice);
-  var id = make_id_string('viewer-');
-  logstream('Viewer id is ' + id);
   // The camera connects while the camera before it closes, and its stream
   // waits for that close, so the preview gives up no stream whose tracks
   // are live (#702,
@@ -373,7 +387,7 @@ function open_remote_camera(remember) {
   // (test_replay.py::test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown).
   var opening = g_open_count;
   var closed_before = g_camera_request;
-  g_remote_poller = new RemoteCamera(id, ideal, function (stream) {
+  function on_stream(stream) {
     closed_before.then(function () {
       if (opening != g_open_count) return;
       on_stream_ready(stream, ideal.frameRate, true);
@@ -382,7 +396,20 @@ function open_remote_camera(remember) {
       show_stream_info(size.width ? size.width + 'x' + size.height : '-1x-1');
       g_recorder.on_resize(function (w, h) { show_stream_info(w + 'x' + h); });
     });
-  });
+  }
+  if (source == LIVESTREAM) {
+    // A stream that stops shows the waiting text again until it is back.
+    g_remote_poller = new Livestream(g_replay_config.livestream_url, g_replay_config.csrf_token,
+                                     on_stream, function () {
+                                       if (opening != g_open_count) return;
+                                       show_waiting(LIVESTREAM);
+                                       show_stream_info('');
+                                     });
+    return;
+  }
+  var id = make_id_string('viewer-');
+  logstream('Viewer id is ' + id);
+  g_remote_poller = new RemoteCamera(id, ideal, on_stream);
 }
 
 // Opens the chosen camera with exact constraints. A camera that cannot
@@ -445,8 +472,9 @@ function on_device_selection(remember, keep_ring) {
   close_camera(keep_ring);
   camera_error('');
   var device_id = replay_el('device-picker').value;
-  if (device_id == REMOTE) {
-    open_remote_camera(remember);
+  replay_el('camera-test-ladder').disabled = device_id == LIVESTREAM;
+  if (device_id == REMOTE || device_id == LIVESTREAM) {
+    open_remote_camera(remember, device_id);
   } else if (device_id) {
     if (device_id != g_choice.deviceId) g_choice = {deviceId: device_id};
     open_local_camera(device_id, true, remember);
@@ -465,6 +493,7 @@ function refresh_device_picker() {
   return video_devices().then(function (devices) {
     var choices = devices.map(function (d) { return [d.deviceId, d.label]; });
     choices.push([REMOTE, 'Remote Camera']);
+    if (g_replay_config.livestream) choices.push([LIVESTREAM, 'Livestream']);
     var current = picker.value || g_choice.deviceId;
     fill_select(picker, choices, current);
     return devices;
@@ -476,8 +505,8 @@ function build_device_picker() {
   return ready.then(refresh_device_picker).then(function (devices) {
     var picker = replay_el('device-picker');
     var known = find_device(devices, g_choice);
-    if (g_choice.deviceId == REMOTE) {
-      picker.value = REMOTE;
+    if (g_choice.deviceId == REMOTE || (g_choice.deviceId == LIVESTREAM && g_replay_config.livestream)) {
+      picker.value = g_choice.deviceId;
     } else if (known) {
       g_choice.deviceId = picker.value = known;
     } else {
@@ -593,7 +622,11 @@ function start_camera_test(ladder) {
   if (replay_busy() || replay_el('replay-setup').hidden) return;
   var device_id = replay_el('device-picker').value;
   if (!device_id) return;
-  var remote = device_id == REMOTE;
+  // The camera's app sets a livestream's size and frame rate, so there is
+  // no ladder to climb (#736).
+  var livestream = device_id == LIVESTREAM;
+  if (ladder && livestream) return;
+  var remote = device_id == REMOTE || livestream;
   var stream = g_stream;
   var track = stream && stream.getVideoTracks()[0];
   var capabilities = !remote && track && track.getCapabilities ? track.getCapabilities() : {};
@@ -603,7 +636,8 @@ function start_camera_test(ladder) {
   g_camera_test.state = 'testing';
   g_camera_test.reopens = ladder;
   g_camera_test.previous = Object.assign({}, g_choice);
-  replay_el('camera-test-remote-note').hidden = !remote;
+  replay_el('camera-test-remote-note').hidden = device_id != REMOTE;
+  replay_el('camera-test-livestream-note').hidden = !livestream;
   replay_el('camera-test-exposure').hidden = true;
   draw_camera_results([], remote);
   show_test_buttons(ladder ? 'camera-test-ladder' : 'camera-test-one');
