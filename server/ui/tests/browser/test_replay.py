@@ -245,9 +245,9 @@ def test_a_preview_given_another_stream_keeps_it_when_the_last_camera_stops(
     login, event
 ):
     """A stream the preview takes while the camera before it is still
-    closing, as a Remote Camera's can, stays in the preview once that
-    camera has closed, and through the 60 s of the page's clock after it,
-    where a clear put off on a timer would come. The test stops the
+    closing, as a Remote Camera's could before #733, stays in the preview
+    once that camera has closed, and through the 60 s of the page's clock
+    after it, where a clear put off on a timer would come. The test stops the
     camera's track itself first, so the preview gives up no stream whose
     track is live (#702)."""
     page = login("RaceCoordinator")
@@ -1936,7 +1936,8 @@ def test_a_remote_cameras_second_stream_gives_up_no_live_track(login, event):
 # Holds the end of the open camera's ring, which closing that camera waits
 # for before it stops the camera's tracks, until the test calls
 # `end_held_ring()`: a ring whose reader waits for a slow camera's frame
-# ends up to END_READING_MAX_MS late (circular-frame-buffer.js).
+# ends once that frame comes or `runs_with_no_frame()` gives up
+# (circular-frame-buffer.js).
 HOLD_THE_RING_END = """() => {
   const ring = g_recorder;
   const end = ring.end_stream;
@@ -1982,7 +1983,8 @@ def test_a_remote_camera_chosen_while_the_local_one_closes_gives_up_no_live_trac
     page = login("RaceCoordinator")
     camera = choose_the_remote_camera_while_the_ring_ends(page, event)
 
-    # one read: the page took the stream in the task that logged it
+    # one read: a stream the page takes at once it takes in the task that
+    # logged it
     assert page.evaluate("window.live_give_ups") == []
     expect(page.locator("#waiting-for-remote")).to_be_visible()
 
