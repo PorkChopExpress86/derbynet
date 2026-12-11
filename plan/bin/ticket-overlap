@@ -22,7 +22,12 @@ Usage: plan/bin/ticket-overlap [N ...]
 
 With no N, it reads every open `ready-for-agent` issue. It prints one line
 per pair that shares a cite, with the cites, then the tickets that share
-none with any other. Exits 0, or 2 when gh fails.
+none with any other. Exits 0 when no pair shares a cite, 1 when one does,
+and 2 when gh fails. A pair's line starts with `Tickets`, not `#N` as a
+BuildKit line of dev.sh's image build does: #724's lead filtered those
+lines out with `grep -vE '^#[0-9]+ '`, which also dropped
+`#723 and #724 share: ...replay.js`, read `exit 0` and `share none: none`,
+and ran the two tickets side by side (#724 retro).
 """
 import itertools
 import json
@@ -86,9 +91,9 @@ def main(argv: list[str]) -> int:
         bodies = {i['number']: i['body'] for i in listed}
     pairs, alone = overlaps(bodies)
     for a, b, common in pairs:
-        print(f'#{a} and #{b} share: {", ".join(common)}')
+        print(f'Tickets #{a} and #{b} share: {", ".join(common)}')
     print('share none: ' + (', '.join(f'#{n}' for n in alone) or 'none'))
-    return 0
+    return 1 if pairs else 0
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ Steps 2 and 6 rank findings this way:
 
 ## Several tickets at once
 
-Run tickets side by side only when `plan/bin/ticket-overlap` names no path their Scope and References share; a pair it names waits for the first to merge. In the session retro of 2026-11-24, #499 ran beside #494, and #500 and #501 waited on #499 for `server/racing/services` and the heat-intermission model. Once each draft PR is open, `plan/bin/pr-overlap <pr>` (Code review, step 1) checks the files the PRs change.
+Run tickets side by side only when `plan/bin/ticket-overlap` names no path their Scope and References share, which its exit 0 says; a pair it names, with exit 1, waits for the first to merge. #724 ran beside #723, which it shares `replay.js` with, after the lead's `grep -vE '^#[0-9]+ '` dropped the pair's line and the tool then exited 0 (#724 retro). In the session retro of 2026-11-24, #499 ran beside #494, and #500 and #501 waited on #499 for `server/racing/services` and the heat-intermission model. Once each draft PR is open, `plan/bin/pr-overlap <pr>` (Code review, step 1) checks the files the PRs change.
 
 - Each ticket gets its own worktree and its own `DERBYNET_TEST_PREFIX`.
 - Hand-off runs share the one load lock (`tools/hold-load-lock.sh`), so the second ticket's hand-off queues behind the first.
