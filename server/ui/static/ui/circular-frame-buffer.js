@@ -33,6 +33,9 @@ var REPLAY_MAX_FPS = 60;
 // A keyframe this often starts a group: a clip decodes at most this much
 // before its start, and the ring holds at most this much past its length.
 var REPLAY_KEYFRAME_MS = 1000;
+// The ring encodes at D158's 0.1 bits per pixel per frame, whatever codec
+// the camera's link uses (D160).
+var REPLAY_BITS_PER_PIXEL = 0.1;
 // The codecs the ring tries, H.264 first, then VP8 (#665). avc1.640033 is
 // H.264 High profile at level 5.1, which takes 1920x1080 at 60 fps.
 var REPLAY_CODECS = ['avc1.640033', 'vp8'];
@@ -296,12 +299,12 @@ function CircularFrameBuffer(stream, length_ms, fps) {
     error_callback(text);
   }
 
-  // Sets the encoder up for frames of `width` by `height`, at 0.1 bits per
-  // pixel per frame, as the remote camera sends (send_bitrate(), D158).
-  // Frames that come while the codec is chosen are dropped.
+  // Sets the encoder up for frames of `width` by `height`, at
+  // REPLAY_BITS_PER_PIXEL. Frames that come while the codec is chosen are
+  // dropped.
   function configure_encoder(width, height) {
     var size = {width: width, height: height};
-    var rate = send_bitrate(Object.assign({frameRate: frame_rate}, size));
+    var rate = Math.round(REPLAY_BITS_PER_PIXEL * width * height * frame_rate);
     size_asked = size;
     choose_replay_config(Object.assign({bitrate: rate, framerate: frame_rate, latencyMode: 'realtime'},
                                        size)).then(function (config) {

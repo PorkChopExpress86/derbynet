@@ -264,10 +264,11 @@ def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_codec_is_h264_then_vp8_at_the_senders_bitrate(login, event):
+def test_the_codec_is_h264_then_vp8_at_the_rings_bitrate(login, event):
     """#665: `choose_replay_config` asks the encoder for H.264 first, then
     VP8, and the ring encodes at 0.1 bits per pixel per frame of the stream
-    (send_bitrate(), D158): 12441600 bits a second at 1920x1080 and 60 fps."""
+    (REPLAY_BITS_PER_PIXEL, D158): 12441600 bits a second at 1920x1080 and
+    60 fps."""
     page = login("RaceCoordinator")
     open_at_1080p60(page)
     page.wait_for_function("g_recorder.frames_captured() > 0")

@@ -1,12 +1,11 @@
-// The remote camera sends each viewer's video at 0.1 bits per pixel per
-// frame (D158): 2.8 Mbps at 1280x720 at 30 fps. camera-signaling.js caps
-// its senders with it, the camera test (#664) compares it with the
-// camera's own estimate of the link, and the replay ring encodes at it
-// (#665).
+// The cap on each viewer's video, in bits per pixel per frame, by the codec
+// its link negotiated (D158, D160).
 'use strict';
 
-var SEND_BITS_PER_PIXEL = 0.1;
+var SEND_BITS_PER_PIXEL = {'video/vp9': 0.06};
+var DEFAULT_BITS_PER_PIXEL = 0.1;
 
-function send_bitrate(size) {
-  return Math.round(SEND_BITS_PER_PIXEL * size.width * size.height * size.frameRate);
+function send_bitrate(size, codec) {
+  var bits = SEND_BITS_PER_PIXEL[(codec || '').toLowerCase()] || DEFAULT_BITS_PER_PIXEL;
+  return Math.round(bits * size.width * size.height * size.frameRate);
 }
