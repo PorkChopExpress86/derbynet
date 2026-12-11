@@ -153,23 +153,30 @@ class CommandLine(unittest.TestCase):
                                   capture_output=True, text=True)
 
     def test_it_prints_each_pair_and_the_tickets_that_share_none(self):
+        """A shared pair exits 1, and no line starts with `#N`, which a filter
+        of dev.sh's BuildKit lines drops (#724 retro)."""
         for argv in ((), ('494', '499', '500', '501')):
             with self.subTest(argv=argv):
                 result = self.run_tool(*argv)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, (
-                    f'#499 and #500 share: {MODEL}, server/racing/services/heats.py\n'
-                    f'#499 and #501 share: {MODEL}, server/racing/services/results.py, '
+                    f'Tickets #499 and #500 share: {MODEL}, server/racing/services/heats.py\n'
+                    f'Tickets #499 and #501 share: {MODEL}, server/racing/services/results.py, '
                     'server/ui/dashboard/views.py\n'
-                    f'#500 and #501 share: {MODEL}, server/racing/services/playlist.py\n'
+                    f'Tickets #500 and #501 share: {MODEL}, server/racing/services/playlist.py\n'
                     'share none: #494\n'))
 
     def test_it_reads_only_the_tickets_named(self):
         """With every ticket shared, no ticket is left alone."""
         result = self.run_tool('499', '500')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, f'#499 and #500 share: {MODEL}, '
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, f'Tickets #499 and #500 share: {MODEL}, '
                          'server/racing/services/heats.py\nshare none: none\n')
+
+    def test_tickets_that_share_nothing_exit_0(self):
+        result = self.run_tool('494', '499')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'share none: #494, #499\n')
 
     def test_a_gh_failure_exits_2(self):
         result = self.run_tool(fail=True)
