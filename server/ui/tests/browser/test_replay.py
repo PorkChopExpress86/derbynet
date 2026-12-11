@@ -612,7 +612,7 @@ Object.defineProperty(window, 'Kiosk', {configurable: true, set(kiosk) {
     assert video.name == "Wolves_Round1_Heat01.mkv"
     assert video.stat().st_size > 0
     # #665: the upload records at the ring's bitrate, 0.1 bits per pixel per
-    # frame of the stream (send_bitrate(), D158).
+    # frame of the stream (REPLAY_BITS_PER_PIXEL, D158).
     size = track_settings(page)
     # one read: the ring is set for this stream; its bitrate changes only
     # with the stream's size
@@ -1158,8 +1158,9 @@ def test_a_clip_that_fails_to_decode_ends_its_replay(
 @pytest.mark.parametrize(("fps", "encoded_fps"), [(120, 60), (None, 30), (15, 15)])
 def test_the_ring_encodes_at_its_rate_capped_at_60_fps(login, event, fps, encoded_fps):
     """#665: the ring encodes at 0.1 bits per pixel per frame of its rate
-    (send_bitrate(), D158), which it caps at REPLAY_MAX_FPS, 60, as it caps
-    the frames it keeps, and takes as 30 when the page gives none."""
+    (REPLAY_BITS_PER_PIXEL, D158), which it caps at REPLAY_MAX_FPS, 60, as
+    it caps the frames it keeps, and takes as 30 when the page gives
+    none."""
     page = login("RaceCoordinator")
     open_replay(page)
     page.evaluate(

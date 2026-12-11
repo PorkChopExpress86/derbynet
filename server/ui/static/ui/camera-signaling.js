@@ -27,20 +27,37 @@ function ice_candidate_key(candidate) {
 }
 
 // Each viewer's video keeps its frame rate and gives up size under load,
-// at send_bitrate() of the stream sent (D158). With the browser's
+// capped by the codec negotiated (D158, D160). With the browser's
 // defaults, Chrome may lower the frame rate under load, and a replay at
 // half speed shows half as many.
 function set_send_parameters(sender) {
   var settings = sender.track.getSettings();
   var params = sender.getParameters();
   // Safari gives a sender no encodings before negotiation; the answer
-  // sets them again.
+  // sets them again. libwebrtc sends the first of params.codecs, which the
+  // answer fills.
   if (!params.encodings || !params.encodings.length) return Promise.resolve();
+  var codec = params.codecs && params.codecs.length ? params.codecs[0].mimeType : '';
   params.degradationPreference = 'maintain-framerate';
   params.encodings.forEach(function (encoding) {
-    encoding.maxBitrate = send_bitrate(settings);
+    encoding.maxBitrate = send_bitrate(settings, codec);
   });
   return sender.setParameters(params);
+}
+
+// VP9 gives the better picture at one bitrate (D160). A viewer with no VP9
+// gets the codec the browser ranks first.
+function rank_vp9_before_vp8(transceiver) {
+  if (!transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
+  var codecs = RTCRtpSender.getCapabilities('video').codecs;
+  function is(name) {
+    return function (codec) { return codec.mimeType.toLowerCase() == 'video/' + name; };
+  }
+  var vp8 = codecs.findIndex(is('vp8'));
+  if (vp8 < 0) return;
+  var late_vp9 = codecs.filter(function (codec, i) { return i > vp8 && is('vp9')(codec); });
+  var rest = codecs.filter(function (codec) { return late_vp9.indexOf(codec) < 0; });
+  transceiver.setCodecPreferences(rest.slice(0, vp8).concat(late_vp9, rest.slice(vp8)));
 }
 
 // A viewer that has not connected this long after it solicited is gone
@@ -91,6 +108,9 @@ function ViewClient(recipient, poller, on_gone) {
     senders.forEach(function (sender) { pc.removeTrack(sender); });
     senders = stream.getTracks().map(function (track) {
       return pc.addTrack(track, stream);
+    });
+    pc.getTransceivers().forEach(function (transceiver) {
+      if (transceiver.sender.track && transceiver.sender.track.kind == 'video') rank_vp9_before_vp8(transceiver);
     });
     set_video_parameters();
   };

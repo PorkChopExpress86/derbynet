@@ -17,11 +17,12 @@ at 30 fps, as the owner's webcam gives at most.
   only what the table shows, and overlapping requests share its answer.
   Whether a given setting passes depends on the machine's load, so the
   tests assert the rule, not the setting kept.
-- The camera sends with `maintain-framerate` and 0.1 bits per pixel per
-  frame (D158), again when it reopens at a new size; a viewer that says
-  bye, even before its solicitation arrives, whose connection fails, or
-  that never connects, no longer counts toward the camera's size, and its
-  connection closes (D157).
+- The camera ranks VP9 ahead of VP8, where a browser that ranks H.264
+  first keeps it first, and sends with `maintain-framerate` and 0.06 bits
+  per pixel per frame in VP9 (D160), again when it reopens at a new size;
+  a viewer that says bye, even before its solicitation arrives, whose
+  connection fails, or that never connects, no longer counts toward the
+  camera's size, and its connection closes (D157).
 - A second click, Proceed or a REPLAY stops a test, and the replay plays,
   between a Remote Camera's settings too; a camera chosen during that
   replay stands, and the played clip no longer holds its ring.
@@ -139,6 +140,10 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
             " m.camera = {limit: 'bandwidth', available_bitrate: 12441600};",
             "link under the bitrate": "m.frame_rate = 1;"
             " m.camera = {limit: 'bandwidth', available_bitrate: 12441599};",
+            # In VP9, 0.06 bits per pixel per frame: 7464960 (D160).
+            "still raising its VP9 bitrate": "m.frame_rate = 1;"
+            " m.link.codec = 'video/VP9';"
+            " m.camera = {limit: 'bandwidth', available_bitrate: 7464960};",
             "held back by nothing": "m.frame_rate = 1; m.camera = {limit: 'none'};",
         },
     )
@@ -193,6 +198,11 @@ def test_recommend_names_each_check_that_fails_alone(login, event):
     )
     assert found["link under the bitrate"]["result"] == (
         f"{rate} The link was short of bandwidth: {figures}"
+    )
+    assert found["still raising its VP9 bitrate"]["result"] == (
+        f"{rate} The camera was still raising its bitrate when the wait ended:"
+        " the camera estimated the link could carry 7.5 Mbps, and this"
+        " setting sends up to 7.5 Mbps."
     )
     assert found["held back by nothing"]["result"] == rate
     assert found["unmeasured"] == {"width": 1920, "height": 1080, "frameRate": 30}
@@ -1061,7 +1071,9 @@ CAMERA_SENDER = """() => {
               if (!sender.track) continue;
               const p = sender.getParameters();
               const bitrates = p.encodings.map((e) => e.maxBitrate);
-              senders.push([p.degradationPreference, bitrates]);
+              // Empty until the answer names the codec.
+              const codec = p.codecs.length ? p.codecs[0].mimeType : null;
+              senders.push([p.degradationPreference, bitrates, codec]);
             }
           });
           return {size: [s.width, s.height, Math.round(s.frameRate)], senders};
@@ -1106,26 +1118,69 @@ VIEWERS = "() => { let n = 0; g_client_manager.each_client(() => ++n); return n;
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_camera_sends_at_its_frame_rate_and_bitrate(replay_and_camera):
-    """`maintain-framerate` and 0.1 bits per pixel per frame: 2764800 at
-    1280x720 at 30; and once a viewer at 1280x720 has left (D157), the
-    camera reopens at 640x480 for the one left, 921600."""
+    """`maintain-framerate` and, in VP9, 0.06 bits per pixel per frame:
+    1658880 at 1280x720 at 30; and once a viewer at 1280x720 has left
+    (D157), the camera reopens at 640x480 for the one left, 552960."""
     page, camera = replay_and_camera
     choose_remote(page, "1280x720", "30")
     wait_for_sender(
         camera,
-        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+        {
+            "size": [1280, 720, 30],
+            "senders": [["maintain-framerate", [1658880], "video/VP9"]],
+        },
     )
     # one read: the sender above shows the one viewer
     assert camera.evaluate(KEEP_CONNECTIONS) == 1
 
     page.get_by_label("Resolution").select_option("640x480")
     wait_for_sender(
-        camera, {"size": [640, 480, 30], "senders": [["maintain-framerate", [921600]]]}
+        camera,
+        {
+            "size": [640, 480, 30],
+            "senders": [["maintain-framerate", [552960], "video/VP9"]],
+        },
     )
     # one read: the 1280x720 viewer has left, as the sender above shows
     assert camera.evaluate(KEPT_CLOSED)
     expect(stream_info(page)).to_have_text("640x480", timeout=20000)
     close_tab(page, camera)
+
+
+# What rank_vp9_before_vp8() sets for each list of capabilities.
+RANK = """(orders) => orders.map((order) => {
+  const real = RTCRtpSender.getCapabilities;
+  const codecs = order.map((m) => ({mimeType: m}));
+  RTCRtpSender.getCapabilities = () => ({codecs});
+  let chosen = null;
+  try {
+    const set = (c) => { chosen = c.map((x) => x.mimeType); };
+    rank_vp9_before_vp8({setCodecPreferences: set});
+  } finally {
+    RTCRtpSender.getCapabilities = real;
+  }
+  return chosen;
+})"""
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_camera_ranks_vp9_just_ahead_of_vp8(replay_and_camera):
+    """VP9 moves to just ahead of VP8 and every other codec keeps its place,
+    so a viewer with no VP9 still gets VP8 where the browser ranks VP8
+    first, as Chromium does, and a browser that ranks H.264 first keeps it
+    first. A VP9 already ahead of VP8 stays where it is."""
+    _, camera = replay_and_camera
+    chromium = ["video/VP8", "video/rtx", "video/H264", "video/AV1"]
+    chromium += ["video/VP9", "video/VP9"]
+    h264_first = ["video/H264", "video/VP8", "video/rtx", "video/VP9"]
+    vp9_ahead = ["video/VP9", "video/H264", "video/VP8"]
+    # one read: rank_vp9_before_vp8() ranks the lists it is given
+    ranked = camera.evaluate(RANK, [chromium, h264_first, vp9_ahead])
+    assert ranked == [
+        ["video/VP9", "video/VP9", "video/VP8", "video/rtx", "video/H264", "video/AV1"],
+        ["video/H264", "video/VP9", "video/VP8", "video/rtx"],
+        ["video/VP9", "video/H264", "video/VP8"],
+    ]
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -1169,7 +1224,10 @@ def test_a_viewer_whose_connection_fails_no_longer_counts(replay_and_camera):
     choose_remote(page, "1280x720", "30")
     wait_for_sender(
         camera,
-        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+        {
+            "size": [1280, 720, 30],
+            "senders": [["maintain-framerate", [1658880], "video/VP9"]],
+        },
     )
     # one read: the camera's sender above already shows this viewer
     assert camera.evaluate("g_client_manager.ideal()")["width"] == 1280
@@ -1208,7 +1266,10 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
     choose_remote(page, "1280x720", "30")
     wait_for_sender(
         camera,
-        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+        {
+            "size": [1280, 720, 30],
+            "senders": [["maintain-framerate", [1658880], "video/VP9"]],
+        },
     )
     camera_log = []
     camera.on("console", lambda message: camera_log.append(message.text))
@@ -1285,7 +1346,10 @@ def test_a_viewers_bye_waits_for_its_solicitation(replay_and_camera, hold_ms):
         assert received[1] == said_bye
     wait_for_sender(
         camera,
-        {"size": [1280, 720, 30], "senders": [["maintain-framerate", [2764800]]]},
+        {
+            "size": [1280, 720, 30],
+            "senders": [["maintain-framerate", [1658880], "video/VP9"]],
+        },
     )
     # one read: the sender above shows the camera settled on one viewer
     assert camera.evaluate(VIEWERS) == 1
@@ -1322,7 +1386,11 @@ def test_a_viewer_that_never_connects_no_longer_counts(login, event):
         "g_client_manager.ideal().width == 640", timeout=connect_ms + 20000
     )
     wait_for_sender(
-        camera, {"size": [640, 480, 30], "senders": [["maintain-framerate", [921600]]]}
+        camera,
+        {
+            "size": [640, 480, 30],
+            "senders": [["maintain-framerate", [552960], "video/VP9"]],
+        },
     )
     close_tab(page, camera)
 
