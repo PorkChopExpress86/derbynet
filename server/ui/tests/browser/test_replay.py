@@ -2000,13 +2000,17 @@ def test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown(
     login, event
 ):
     """A Remote Camera's stream that waits for the local camera before it
-    to close (#733) is not shown once the operator has chosen a local
+    to close (#733) is not taken once the operator has chosen a local
     camera again meanwhile: the preview shows that camera's track and no
-    other."""
+    other, and the page raises no error. The Remote Camera's connection
+    has closed by then, and in Chromium a ring made on its ended track
+    raises one (MediaStreamTrackProcessor)."""
     page = login("RaceCoordinator")
     first, _ = cameras(page)
     camera = choose_the_remote_camera_while_the_ring_ends(page, event)
     page.get_by_label("Camera", exact=True).select_option(label=first)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error.message))
     page.evaluate(
         """() => {
           window.__shown = [];
@@ -2027,6 +2031,7 @@ def test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown(
     # one read: the Remote Camera's stream waited for the close that the
     # local camera's open came after
     assert page.evaluate("__shown.filter(Boolean)") == [first]
+    assert errors == []
     close_tab(page, camera)
 
 
