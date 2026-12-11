@@ -170,3 +170,14 @@ def test_new_key_posted_with_another_field_saves_that_field_alone(coordinator, e
     row = RaceSettings.for_event(event)
     assert row.replay_rate == 25
     assert row.replay_livestream_key == "k3y"
+
+
+def test_a_refused_number_comes_back_with_its_stored_value(coordinator, event):
+    """Where a refused key comes back as typed, to be corrected (the test
+    above), a refused number comes back with the value stored."""
+    RaceSettings.objects.filter(event=event).update(replay_num_showings=2)
+    response = save(coordinator, "replay-num-showings", "9")
+
+    assert "data-saved" not in html(response)
+    assert 'value="2"' in html(response)
+    assert 'value="9"' not in html(response)

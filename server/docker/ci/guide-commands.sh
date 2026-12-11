@@ -337,8 +337,8 @@ stage_postgres() {
     run_guide postgres
     wait_for "Postgres" healthy derbynet-postgres-1
     serves "http://$GUIDE_HOST/index.php"
-    [ "$(docker compose --profile postgres ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy postgres server ' ] \
-        || fail "Compose does not run the server, Caddy and Postgres"
+    [ "$(docker compose --profile postgres ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media postgres server ' ] \
+        || fail "Compose does not run the server, Caddy, the livestream's media service (#736) and Postgres"
 }
 
 proxy_after() { # proxy_after <where> <command>
