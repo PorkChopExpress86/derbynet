@@ -36,7 +36,7 @@ class Media:
 
         class Handler(BaseHTTPRequestHandler):
             def _record(self):
-                length = int(self.headers.get("Content-Length") or 0)
+                length = int(self.headers.get("Content-Length", 0))
                 body = self.rfile.read(length)
                 media.requests.append(
                     (self.command, self.path, body, self.headers["Content-Type"])
@@ -215,8 +215,9 @@ def test_the_replay_page_never_holds_the_key(login, keyed, media):
 
 
 def test_with_no_camera_publishing_the_offer_answers_204(login, keyed, media):
-    """mediamtx answers 404 while no stream is on the path (#736's probe);
-    the page gets 204, asks again, and its browser logs no failed load."""
+    """mediamtx answers 404 while no stream is on the path, as the poll test
+    of test_replay_livestream.py meets it; the page gets 204, asks again,
+    and its browser logs no failed load."""
     media.status = 404
     response = offer(login("RaceCoordinator"))
     assert response.status_code == 204
