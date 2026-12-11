@@ -48,9 +48,14 @@ services:
       DERBYNET_POSTGRES_HOST: postgres
       # A camera's RTMP livestream (#736): the media service below, which
       # only the server reaches, and the address and port the settings
-      # page tells the camera's app to stream to.
+      # page tells the camera's app to stream to. The address is
+      # DERBYNET_RTMP_HOST when .env sets it, such as rtmp.example.com, a
+      # name that resolves to this computer, and the first DERBYNET_ADDRESS
+      # otherwise. RTMP is not HTTP, so Caddy does not route it by name:
+      # the name only has to resolve here, and the port stays 1935.
       DERBYNET_MEDIA_URL: http://media:8889
       DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
+      DERBYNET_RTMP_HOST: ${DERBYNET_RTMP_HOST:-}
       DERBYNET_RTMP_PORT: ${DERBYNET_RTMP_PORT:-1935}
     volumes:
       - data:/var/lib/derbynet

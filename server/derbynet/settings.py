@@ -325,9 +325,12 @@ FACE_DETECT_COMMAND = os.environ.get("DERBYNET_FACEDETECT", "")
 
 # The livestream (#736): the media service's WHEP address, which only this
 # server reaches, such as http://media:8889 in the compose files; empty, the
-# replay page offers no livestream. DERBYNET_ADDRESS, the address the
-# README's compose file gives Caddy, and the RTMP port make the address the
-# settings page shows for the camera's app.
+# replay page offers no livestream. The host and the RTMP port make the
+# address the settings page shows for the camera's app: DERBYNET_RTMP_HOST,
+# a name that resolves to the server, or else the first DERBYNET_ADDRESS,
+# the address the README's compose file gives Caddy.
 LIVESTREAM_MEDIA_URL = os.environ.get("DERBYNET_MEDIA_URL", "").strip().rstrip("/")
-LIVESTREAM_ADDRESS = next(iter(_env_list("DERBYNET_ADDRESS", "")), "")
+LIVESTREAM_ADDRESS = os.environ.get("DERBYNET_RTMP_HOST", "").strip() or next(
+    iter(_env_list("DERBYNET_ADDRESS", "")), ""
+)
 LIVESTREAM_RTMP_PORT = os.environ.get("DERBYNET_RTMP_PORT", "").strip() or "1935"

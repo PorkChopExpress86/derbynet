@@ -57,6 +57,7 @@ services:
       # The media service below, for a camera's RTMP livestream (#736).
       DERBYNET_MEDIA_URL: http://media:8889
       DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
+      DERBYNET_RTMP_HOST: ${DERBYNET_RTMP_HOST:-}
     volumes:
       - .:/server
       - django-data:/var/lib/derbynet

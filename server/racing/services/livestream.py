@@ -101,8 +101,9 @@ def active_key() -> str:
 
 
 def address() -> str:
-    """The server's address on the race's network, as the camera's app
-    reaches it: the first of `DERBYNET_ADDRESS`, or "" with none."""
+    """The server's name or address as the camera's app reaches it:
+    `DERBYNET_RTMP_HOST`, else the first of `DERBYNET_ADDRESS`, or "" with
+    neither."""
     return django_settings.LIVESTREAM_ADDRESS
 
 

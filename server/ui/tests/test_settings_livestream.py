@@ -3,9 +3,11 @@ RTMP livestream publishes under, the address to type into the camera's
 app, and the button that makes a new key."""
 
 import re
+import runpy
 
 import pytest
 
+import derbynet.settings
 from core.models import RaceSettings
 from ui.tests.test_settings_page import html, save
 
@@ -115,3 +117,41 @@ def test_the_rtmp_port_is_the_published_one(coordinator, event, settings):
     settings.LIVESTREAM_RTMP_PORT = "1936"
     response = save(coordinator, LIVESTREAM, "k3y")
     assert "rtmp://192.0.2.10:1936/live/k3y" in html(response)
+
+
+@pytest.mark.parametrize(
+    ("env", "shown"),
+    [
+        (
+            {
+                "DERBYNET_RTMP_HOST": " rtmp.example.com ",
+                "DERBYNET_ADDRESS": "192.0.2.10",
+            },
+            "rtmp://rtmp.example.com:1935/live/k3y",
+        ),
+        (
+            {"DERBYNET_RTMP_HOST": "", "DERBYNET_ADDRESS": "192.0.2.10,192.0.2.11"},
+            "rtmp://192.0.2.10:1935/live/k3y",
+        ),
+    ],
+    ids=["rtmp-host", "address"],
+)
+def test_the_address_names_the_rtmp_host_when_set_and_else_the_first_address(
+    coordinator, settings, monkeypatch, tmp_path, env, shown
+):
+    """#736, the owner's request: the camera's app streams to
+    `DERBYNET_RTMP_HOST`, a name that resolves to the server, when the
+    compose file's .env sets it, and to the first `DERBYNET_ADDRESS`
+    otherwise; the port stays 1935. settings.py reads the environment."""
+    monkeypatch.delenv("DERBYNET_RTMP_PORT", raising=False)
+    monkeypatch.setenv("DERBYNET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DERBYNET_CONFIG_DIR", str(tmp_path / "config"))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    loaded = runpy.run_path(derbynet.settings.__file__)
+    settings.LIVESTREAM_ADDRESS = loaded["LIVESTREAM_ADDRESS"]
+    settings.LIVESTREAM_RTMP_PORT = loaded["LIVESTREAM_RTMP_PORT"]
+
+    response = save(coordinator, LIVESTREAM, "k3y")
+
+    assert re.search(r"data-publish-url>([^<]*)<", html(response))[1] == shown

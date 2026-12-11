@@ -340,7 +340,12 @@ def test_the_livestream_takes_the_media_service_address_and_port_from_the_enviro
 ):
     """#736: the media service's WHEP address, the first of the compose
     file's DERBYNET_ADDRESS, and the published RTMP port, 1935 unless set."""
-    for name in ("DERBYNET_MEDIA_URL", "DERBYNET_ADDRESS", "DERBYNET_RTMP_PORT"):
+    for name in (
+        "DERBYNET_MEDIA_URL",
+        "DERBYNET_ADDRESS",
+        "DERBYNET_RTMP_HOST",
+        "DERBYNET_RTMP_PORT",
+    ):
         monkeypatch.delenv(name, raising=False)
     loaded = load_settings(**env)
 
