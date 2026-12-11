@@ -309,11 +309,25 @@ def test_while_no_camera_publishes_the_page_asks_every_two_seconds(media, login,
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login, keyed):
     """Scope: the choice is remembered as the Remote Camera's is. With the
-    key cleared the page lists no Livestream and opens its own camera."""
+    key cleared the page lists no Livestream and opens its own camera.
+    Choosing another source ends the WHEP session the offer opened, and
+    the page sends no DELETE but a session's."""
     camera.start()
     page = login("RaceCoordinator")
+    deletes = []
+    page.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else 0)
     open_replay(page)
-    choose_livestream(page)
+    with page.expect_response(
+        lambda r: r.url.endswith("/livestream/whep") and r.status == 201
+    ) as offered:
+        choose_livestream(page)
+    shows_live(page)
+
+    with page.expect_request(lambda r: r.method == "DELETE") as ended:
+        picker(page).select_option("remote")
+    assert ended.value.url.endswith(offered.value.headers["location"]), ended.value.url
+    assert ended.value.response().status == 204
+    picker(page).select_option("livestream")
     shows_live(page)
 
     page.reload()
@@ -325,6 +339,7 @@ def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login,
     expect(picker(page).locator("option[value=livestream]")).to_have_count(0)
     expect(picker(page)).not_to_have_value("livestream")
     expect(picker(page)).not_to_have_value("remote")
+    assert all(re.search(r"/livestream/whep/[^/]+$", url) for url in deletes), deletes
 
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
