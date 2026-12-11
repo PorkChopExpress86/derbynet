@@ -365,12 +365,23 @@ function open_remote_camera(remember) {
   if (remember) save_camera_choice(CAMERA_CHOICE_KEY, g_choice);
   var id = make_id_string('viewer-');
   logstream('Viewer id is ' + id);
+  // The camera connects while the camera before it closes, and its stream
+  // waits for that close, so the preview gives up no stream whose tracks
+  // are live (#702,
+  // test_replay.py::test_a_remote_camera_chosen_while_the_local_one_closes_gives_up_no_live_track).
+  // A stream that waited past another choice of camera is not shown
+  // (test_replay.py::test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown).
+  var opening = g_open_count;
+  var closed_before = g_camera_request;
   g_remote_poller = new RemoteCamera(id, ideal, function (stream) {
-    on_stream_ready(stream, ideal.frameRate, true);
-    // -1x-1 says a stream came before its first frame (replay.php:181).
-    var size = stream.getVideoTracks()[0].getSettings();
-    show_stream_info(size.width ? size.width + 'x' + size.height : '-1x-1');
-    g_recorder.on_resize(function (w, h) { show_stream_info(w + 'x' + h); });
+    closed_before.then(function () {
+      if (opening != g_open_count) return;
+      on_stream_ready(stream, ideal.frameRate, true);
+      // -1x-1 says a stream came before its first frame (replay.php:181).
+      var size = stream.getVideoTracks()[0].getSettings();
+      show_stream_info(size.width ? size.width + 'x' + size.height : '-1x-1');
+      g_recorder.on_resize(function (w, h) { show_stream_info(w + 'x' + h); });
+    });
   });
 }
 

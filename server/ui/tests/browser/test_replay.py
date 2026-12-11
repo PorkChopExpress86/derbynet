@@ -1933,6 +1933,103 @@ def test_a_remote_cameras_second_stream_gives_up_no_live_track(login, event):
     close_tab(page, camera)
 
 
+# Holds the end of the open camera's ring, which closing that camera waits
+# for before it stops the camera's tracks, until the test calls
+# `end_held_ring()`: a ring whose reader waits for a slow camera's frame
+# ends up to END_READING_MAX_MS late (circular-frame-buffer.js).
+HOLD_THE_RING_END = """() => {
+  const ring = g_recorder;
+  const end = ring.end_stream;
+  ring.end_stream = () => {
+    ring.end_stream = end;
+    return new Promise((ended) => { window.end_held_ring = () => ended(end()); });
+  };
+}"""
+
+
+def choose_the_remote_camera_while_the_ring_ends(page, event):
+    """Opens the replay page on a local camera, holds that camera's ring
+    from ending, and chooses the Remote Camera, whose camera tab is open
+    and connects at once. Returns once the Remote Camera's stream has
+    come, while the local camera's tracks are still live."""
+    RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
+    camera = page.context.new_page()
+    camera.goto("/replay/camera/?debug")
+    expect(camera.locator("[data-stream-size]")).to_have_text(re.compile(r" × "))
+    record_live_give_ups(page)
+    open_replay(page, "/replay/?debug")
+    page.evaluate(HOLD_THE_RING_END)
+    page.evaluate("window.__local = document.getElementById('preview').srcObject")
+    page.get_by_label("Camera", exact=True).select_option("remote")
+    expect(page.locator("#log")).to_contain_text("ontrack", timeout=20000)
+    assert page.evaluate("__local.getTracks().every((t) => t.readyState == 'live')"), (
+        "the local camera stopped before the Remote Camera's stream came"
+    )
+    return camera
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remote_camera_chosen_while_the_local_one_closes_gives_up_no_live_track(
+    login, event
+):
+    """The operator changes from a local camera to the Remote Camera, and
+    the Remote Camera's stream comes while the local camera's ring is
+    still ending, so the local camera's tracks are still live. The preview
+    keeps the local stream until those tracks have stopped, and then shows
+    the Remote Camera's (#733): Playwright's WebKit hung for good, now and
+    then under load, when a video gave up a stream whose tracks were live
+    (#702)."""
+    page = login("RaceCoordinator")
+    camera = choose_the_remote_camera_while_the_ring_ends(page, event)
+
+    # one read: the page took the stream in the task that logged it
+    assert page.evaluate("window.live_give_ups") == []
+    expect(page.locator("#waiting-for-remote")).to_be_visible()
+
+    page.evaluate("end_held_ring()")
+    expect(page.locator("#waiting-for-remote")).to_be_hidden()
+    expect(stream_info(page)).to_have_text(re.compile(r"^(-1x-1|[1-9]\d*x[1-9]\d*)$"))
+    # one read: the preview took the Remote Camera's stream, which the wait
+    # above saw, in the task that gave the local one up
+    assert page.evaluate("window.live_give_ups") == []
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown(
+    login, event
+):
+    """A Remote Camera's stream that waits for the local camera before it
+    to close (#733) is not shown once the operator has chosen a local
+    camera again meanwhile: the preview shows that camera's track and no
+    other."""
+    page = login("RaceCoordinator")
+    first, _ = cameras(page)
+    camera = choose_the_remote_camera_while_the_ring_ends(page, event)
+    page.get_by_label("Camera", exact=True).select_option(label=first)
+    page.evaluate(
+        """() => {
+          window.__shown = [];
+          const media = Object.getOwnPropertyDescriptor(
+            HTMLMediaElement.prototype, 'srcObject');
+          Object.defineProperty(document.getElementById('preview'), 'srcObject', {
+            get() { return media.get.call(this); },
+            set(stream) {
+              __shown.push(stream?.getVideoTracks()[0].label ?? null);
+              media.set.call(this, stream);
+            },
+          });
+        }"""
+    )
+
+    page.evaluate("end_held_ring()")
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
+    # one read: the Remote Camera's stream waited for the close that the
+    # local camera's open came after
+    assert page.evaluate("__shown.filter(Boolean)") == [first]
+    close_tab(page, camera)
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_closed_remote_camera_leaves_the_preview_with_no_stream(login, event):
     """The preview holds clones of a Remote Camera's track (#723), which
