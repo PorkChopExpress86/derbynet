@@ -114,7 +114,7 @@ status() {
   echo "Virtual camera: $(cat "/sys/class/video4linux/video$VIDEO_NR/name" 2>/dev/null || echo 'not loaded') (/dev/video$VIDEO_NR)"
   echo "Service:        $(systemctl --user is-active "$UNIT" 2>/dev/null || true)"
   if ss -Htn state established "( sport = :$RTMP_PORT )" | grep . >/dev/null; then
-    echo "Stream:         connected from $(ss -Htn state established "( sport = :$RTMP_PORT )" | awk '{print $4}' | head -n 1)"
+    echo "Stream:         connected from $(ss -Htn state established "( sport = :$RTMP_PORT )" | awk 'NR==1 {print $4}')"
   else
     echo "Stream:         none connected"
   fi
