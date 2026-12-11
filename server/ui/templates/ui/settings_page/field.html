@@ -54,7 +54,7 @@
       <button type="button" hx-post="{% url 'settings-save' %}" hx-vals='{"key": "{{ fv.key }}", "new-key": "1"}' hx-target="#field-{{ fv.key }}" hx-swap="outerHTML" hx-sync="closest form:drop" hx-include="this" data-action="new-livestream-key" class="min-h-11 rounded-xl border border-line px-4 font-semibold">New key</button>
     </div>
     <p id="publish-{{ fv.key }}" class="text-sm">{% if fv.publish_url %}Stream from the camera's app to <code class="break-all font-mono" data-publish-url>{{ fv.publish_url }}</code>{% else %}<span class="text-ink-muted">The livestream is off.</span>{% endif %}</p>
-    {% if not fv.media_service %}<p class="text-sm text-warn-ink" data-no-media-service>This server runs no media service, so the replay page offers no livestream. The README's compose file runs one.</p>{% endif %}
+    {% if not fv.media_service %}<p class="text-sm text-warn-ink" data-no-media-service>This server runs no media service, or its <code>DERBYNET_MEDIA_SECRET</code> is not set, so the replay page offers no livestream. The README's compose file runs one; the install guide's "Stream from an action camera" says how to set it up.</p>{% endif %}
     {% else %}
     <label for="set-{{ fv.key }}" class="font-medium">{{ fv.field.label }}</label>
     <p id="help-{{ fv.key }}" class="text-sm text-ink-muted">{{ fv.field.help }}</p>

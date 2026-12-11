@@ -18,6 +18,11 @@ FILES = (
 
 def test_every_file_pins_the_same_mediamtx():
     found = {name: MEDIAMTX.findall((ROOT / name).read_text()) for name in FILES}
-    for name, pins in found.items():
-        assert len(pins) == 1, (name, pins)
-    assert len({pins[0] for pins in found.values()}) == 1, found
+    # server/compose.yaml names it twice, for runserver and the image.
+    assert {name: len(pins) for name, pins in found.items()} == {
+        "README.md": 1,
+        "server/docker/compose.yaml": 1,
+        "server/compose.yaml": 2,
+        "server/docker/dev/Dockerfile": 1,
+    }, found
+    assert len({pin for pins in found.values() for pin in pins}) == 1, found

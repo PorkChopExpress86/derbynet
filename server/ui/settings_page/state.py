@@ -48,7 +48,7 @@ class FieldView:
 
     @property
     def media_service(self) -> bool:
-        return bool(django_settings.LIVESTREAM_MEDIA_URL)
+        return livestream.media_service()
 
 
 @dataclass

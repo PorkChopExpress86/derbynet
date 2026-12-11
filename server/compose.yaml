@@ -56,8 +56,10 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       # The media service below, for a camera's RTMP livestream (#736).
       DERBYNET_MEDIA_URL: http://media:8889
+      DERBYNET_MEDIA_SECRET: ${DERBYNET_MEDIA_SECRET:-}
       DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
       DERBYNET_RTMP_HOST: ${DERBYNET_RTMP_HOST:-}
+      DERBYNET_RTMP_PORT: ${DERBYNET_RTMP_PORT:-1935}
     volumes:
       - .:/server
       - django-data:/var/lib/derbynet
@@ -66,9 +68,10 @@ services:
 
   # A camera's RTMP livestream for runserver's replay page (#736), as the
   # README's compose file runs it beside the image: RTMP on port 1935 only
-  # on the stream key's path, which it asks runserver about, and WebRTC on
-  # UDP 8189, naming DERBYNET_ADDRESS. Its WHEP port, 8889, is reached
-  # through runserver, so it is not published.
+  # on the stream key's path, which it asks runserver about with
+  # DERBYNET_MEDIA_SECRET (with none set, there is no livestream), and
+  # WebRTC on UDP 8189, naming DERBYNET_ADDRESS. Its WHEP port, 8889, is
+  # reached through runserver, so it is not published.
   media:
     image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
     ports:
@@ -80,7 +83,25 @@ services:
       MTX_SRT: "no"
       MTX_MOQ: "no"
       MTX_AUTHMETHOD: http
-      MTX_AUTHHTTPADDRESS: http://django:8000/livestream/auth
+      MTX_AUTHHTTPADDRESS: http://media:${DERBYNET_MEDIA_SECRET:-}@django:8000/livestream/auth
+      MTX_WEBRTCADDITIONALHOSTS: ${DERBYNET_ADDRESS:-}
+
+  # The image's own media service under `--profile image`, which asks the
+  # image, not runserver, so its RTMP and WebRTC ports are the next ones.
+  media-image:
+    profiles: [image]
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    ports:
+      - "${DERBYNET_IMAGE_RTMP_PORT:-1936}:1935"
+      - "8190:8190/udp"
+    environment:
+      MTX_RTSP: "no"
+      MTX_HLS: "no"
+      MTX_SRT: "no"
+      MTX_MOQ: "no"
+      MTX_AUTHMETHOD: http
+      MTX_AUTHHTTPADDRESS: http://media:${DERBYNET_MEDIA_SECRET:-}@image/livestream/auth
+      MTX_WEBRTCLOCALUDPADDRESS: :8190
       MTX_WEBRTCADDITIONALHOSTS: ${DERBYNET_ADDRESS:-}
 
   # The production image (#58) running this checkout: server/ is mounted over
@@ -98,6 +119,11 @@ services:
     environment:
       DERBYNET_DEBUG: "1"
       GUNICORN_RELOAD: "1"
+      DERBYNET_MEDIA_URL: http://media-image:8889
+      DERBYNET_MEDIA_SECRET: ${DERBYNET_MEDIA_SECRET:-}
+      DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
+      DERBYNET_RTMP_HOST: ${DERBYNET_RTMP_HOST:-}
+      DERBYNET_RTMP_PORT: ${DERBYNET_IMAGE_RTMP_PORT:-1936}
     volumes:
       - type: bind
         source: .

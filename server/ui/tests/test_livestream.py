@@ -3,6 +3,7 @@ the media service's auth question, the replay page's WHEP offer and its
 session's DELETE, forwarded to a stand-in media service, and what the
 replay page is given."""
 
+import base64
 import json
 import re
 import threading
@@ -18,7 +19,9 @@ from ui.tests.test_replay_pages import config
 
 pytestmark = pytest.mark.django_db
 
-KEY = "k3y"
+KEY = "gate-cam-k3y-0001"
+NEW_KEY = "gate-cam-k3y-0002"
+SECRET = "media-s3cr3t"
 SESSION = "0f8e5a52-6c1e-4f3a-9d0b-2b7f3c9a1e44"
 OFFER = b"v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
 ANSWER = b"v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\n"
@@ -78,6 +81,11 @@ class Media:
         self.server.server_close()
 
 
+@pytest.fixture(autouse=True)
+def secret(settings):
+    settings.LIVESTREAM_MEDIA_SECRET = SECRET
+
+
 @pytest.fixture
 def media(settings):
     found = Media()
@@ -92,11 +100,21 @@ def keyed(event):
     return event
 
 
-def ask(client, action, path):
+def basic(user, password):
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def ask(client, action, path, protocol=None, authorization=None):
+    """The media service's question, as mediamtx asks it, with its secret:
+    publish over RTMP, read over WebRTC, unless `protocol` says otherwise."""
+    protocol = protocol or {"read": "webrtc"}.get(action, "rtmp")
+    if authorization is None:
+        authorization = basic("media", SECRET)
     return client.post(
         "/livestream/auth",
-        json.dumps({"user": "", "action": action, "path": path, "protocol": "rtmp"}),
+        json.dumps({"user": "", "action": action, "path": path, "protocol": protocol}),
         content_type="application/json",
+        HTTP_AUTHORIZATION=authorization,
     )
 
 
@@ -135,19 +153,77 @@ def test_with_no_key_every_path_is_refused(event):
         assert ask(Client(), "publish", path).status_code == 401
 
 
+@pytest.mark.parametrize(
+    ("action", "protocol"),
+    [("read", "rtmp"), ("read", "rtsp"), ("read", "hls"), ("publish", "webrtc")],
+)
+def test_the_stream_is_read_only_over_webrtc_and_published_only_over_rtmp(
+    keyed, action, protocol
+):
+    """Anyone who knows the key may not play the stream over RTMP, nor
+    publish it over WebRTC: the replay page reads over WebRTC, and the
+    camera's app publishes RTMP."""
+    assert ask(Client(), action, f"live/{KEY}", protocol).status_code == 401
+
+
 def test_a_new_key_takes_effect_at_the_next_publish(keyed):
     """Scope: no restart; the next question reads the setting."""
     assert ask(Client(), "publish", f"live/{KEY}").status_code == 200
-    RaceSettings.objects.filter(event=keyed).update(replay_livestream_key="n3w")
+    RaceSettings.objects.filter(event=keyed).update(replay_livestream_key=NEW_KEY)
     assert ask(Client(), "publish", f"live/{KEY}").status_code == 401
-    assert ask(Client(), "publish", "live/n3w").status_code == 200
+    assert ask(Client(), "publish", f"live/{NEW_KEY}").status_code == 200
 
 
 @pytest.mark.parametrize(
-    "body", [b"", b"not json", b"[]", b'{"action": "publish"}', b'{"path": "live/k3y"}']
+    "authorization",
+    [
+        "",
+        basic("media", "wrong"),
+        basic("other", SECRET),
+        basic("media", SECRET + "x"),
+        "Bearer " + SECRET,
+        "Basic not-base64!",
+        "Basic " + base64.b64encode(b"\xff\xfe").decode(),
+    ],
+    ids=["none", "wrong", "user", "longer", "bearer", "garbled", "not-utf8"],
+)
+def test_a_caller_without_the_media_services_secret_gets_no_answer(
+    keyed, authorization
+):
+    """Only the media service, which sends `DERBYNET_MEDIA_SECRET`, learns
+    whether a key is right: any other caller, such as a browser on the
+    race's network guessing keys, gets 403 for the right key too."""
+    response = ask(Client(), "publish", f"live/{KEY}", authorization=authorization)
+    assert response.status_code == 403
+
+
+def test_with_no_secret_set_no_caller_gets_an_answer(keyed, settings):
+    """An install whose .env sets no secret has no livestream: the media
+    service's empty secret is refused too."""
+    settings.LIVESTREAM_MEDIA_SECRET = ""
+    assert ask(Client(), "publish", f"live/{KEY}").status_code == 403
+    response = ask(Client(), "publish", f"live/{KEY}", authorization=basic("media", ""))
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"not json",
+        b"[]",
+        b'{"action": "publish", "protocol": "rtmp"}',
+        b'{"path": "live/k3y", "protocol": "rtmp"}',
+        b'{"action": "publish", "path": "live/k3y"}',
+    ],
 )
 def test_a_question_that_is_not_the_media_services_is_refused(keyed, body):
-    response = Client().post("/livestream/auth", body, content_type="application/json")
+    response = Client().post(
+        "/livestream/auth",
+        body,
+        content_type="application/json",
+        HTTP_AUTHORIZATION=basic("media", SECRET),
+    )
     assert response.status_code == 400
 
 
@@ -297,17 +373,21 @@ def test_a_signed_session_whose_text_changed_is_not_forwarded(login, keyed, medi
 
 @pytest.mark.parametrize("key", ["", KEY])
 @pytest.mark.parametrize("media_url", [False, True])
+@pytest.mark.parametrize("media_secret", [False, True])
 def test_with_no_key_or_no_media_service_there_is_no_livestream(
-    login, event, settings, media, key, media_url
+    login, event, settings, media, key, media_url, media_secret
 ):
     """Scope: an empty key turns the livestream off, and a server with no
-    media service offers none; nothing is forwarded then."""
+    media service, or no secret to answer it with, offers none; nothing is
+    forwarded then."""
     RaceSettings.objects.filter(event=event).update(replay_livestream_key=key)
     if not media_url:
         settings.LIVESTREAM_MEDIA_URL = ""
+    if not media_secret:
+        settings.LIVESTREAM_MEDIA_SECRET = ""
     client = login("RaceCoordinator")
 
-    on = bool(key) and media_url
+    on = bool(key) and media_url and media_secret
     assert config(client.get("/replay/"))["livestream"] is on
     if not on:
         assert offer(client).status_code == 404
@@ -331,11 +411,11 @@ def test_an_offer_over_the_limit_is_refused_unsent(login, keyed, media):
     assert len(media.requests) == 1
 
 
-def test_a_new_key_is_twelve_letters_an_operator_can_type():
+def test_a_new_key_is_twenty_letters_an_operator_can_type():
     keys = {livestream.new_key() for _ in range(50)}
     assert len(keys) == 50
     for key in keys:
-        assert re.fullmatch(r"[a-km-np-z2-9]{12}", key), key
+        assert re.fullmatch(r"[a-km-np-z2-9]{20}", key), key
         assert livestream.key_text(key) == key
 
 

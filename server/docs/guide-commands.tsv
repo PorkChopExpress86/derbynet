@@ -38,6 +38,8 @@ install-docker.md	Start DerbyNet	1	echo "TZ=America/Chicago" >> .env	stage compo
 install-docker.md	Start DerbyNet	1	echo "DERBYNET_ADDRESS=$(ipconfig getifaddr en0)" >> .env	reason the Mac's block: `ipconfig getifaddr en0` exists only on a Mac
 install-docker.md	Start DerbyNet	2	echo "TZ=America/Chicago" >> .env	reason the Mac's block, and a repeat of the Linux block's TZ line, which stage compose-env runs
 install-docker.md	Start DerbyNet	1	docker compose up -d	stage compose-start
+install-docker.md	Stream from an action camera	1	echo "DERBYNET_MEDIA_SECRET=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')" >> .env	reason the README's commands write the same line into .env, and checks.sh readme-compose runs them as written, then publishes to the media service with the secret it gives
+install-docker.md	Stream from an action camera	1	docker compose up -d	reason the same command as Start DerbyNet's, which stage compose-start runs; checks.sh readme-compose starts the media service with a secret in .env
 install-docker.md	Plain HTTP with one command	1	docker run -d --name derbynet --restart unless-stopped -p 80:80 -v derbynet:/var/lib/derbynet -e TZ=America/Chicago -e DERBYNET_UID=$(id -u) -e DERBYNET_GID=$(id -g) ghcr.io/porkchopexpress86/derbynet_server	stage plain-http
 install-docker.md	Set the time zone	1	docker rm -f derbynet	stage time-zone
 install-docker.md	Set the time zone	1	docker run -d --name derbynet --restart unless-stopped -p 80:80 -v derbynet:/var/lib/derbynet -e TZ=America/Denver -e DERBYNET_UID=$(id -u) -e DERBYNET_GID=$(id -g) ghcr.io/porkchopexpress86/derbynet_server	stage time-zone

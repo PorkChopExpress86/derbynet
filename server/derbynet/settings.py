@@ -330,6 +330,9 @@ FACE_DETECT_COMMAND = os.environ.get("DERBYNET_FACEDETECT", "")
 # a name that resolves to the server, or else the first DERBYNET_ADDRESS,
 # the address the README's compose file gives Caddy.
 LIVESTREAM_MEDIA_URL = os.environ.get("DERBYNET_MEDIA_URL", "").strip().rstrip("/")
+# The secret the media service sends with its auth questions; with none,
+# no question is answered, and the replay page offers no livestream.
+LIVESTREAM_MEDIA_SECRET = os.environ.get("DERBYNET_MEDIA_SECRET", "").strip()
 LIVESTREAM_ADDRESS = os.environ.get("DERBYNET_RTMP_HOST", "").strip() or next(
     iter(_env_list("DERBYNET_ADDRESS", "")), ""
 )

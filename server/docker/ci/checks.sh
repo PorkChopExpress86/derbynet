@@ -994,10 +994,12 @@ check_readme_compose() {
 # readme_media <lan> <https host:port> <root.crt> <compose...>: the
 # README's media service (#736) takes a camera's RTMP on port 1935 of the
 # LAN address only on the path of the event's stream key, which it asks the
-# server about through the compose network; a publish to another path is
-# refused.  ffmpeg is the dev image's.
+# server about through the compose network, with the secret the README's
+# commands write into .env; a publish to another path is refused, and a
+# caller through Caddy without the secret gets no answer.  ffmpeg is the
+# dev image's.
 readme_media() {
-    local lan="$1" https="$2" root="$3" key=readme log
+    local lan="$1" https="$2" root="$3" key=readme-key-0001 log code
     shift 3
     local compose=("$@")
     in_dev curl -fsS -m 30 --cacert "$root" -o /dev/null \
@@ -1006,6 +1008,11 @@ readme_media() {
     "${compose[@]}" exec -T -u derbynet server python manage.py shell -c \
         "from core.models import RaceSettings; RaceSettings.objects.update(replay_livestream_key='$key')" \
         || fail "the stream key was not set"
+    say "the server answers the media service's question only with the secret .env gives it"
+    code="$(in_dev curl -sS -m 30 --cacert "$root" -o /dev/null -w '%{http_code}' \
+        --data "{\"action\":\"publish\",\"protocol\":\"rtmp\",\"path\":\"live/$key\"}" \
+        "https://$https/livestream/auth")"
+    [ "$code" = 403 ] || fail "a caller without the secret got $code from /livestream/auth"
     say "ffmpeg publishes to rtmp://$lan:1935/live/other, then to live/$key"
     local publish=(ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=640x480:rate=30
                    -t 3 -c:v libx264 -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -f flv)

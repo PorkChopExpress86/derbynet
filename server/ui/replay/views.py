@@ -165,11 +165,15 @@ def whep_session(request, session: str):
 @require_POST
 def livestream_auth(request):
     """The media service's `authMethod: http` question (#736): 200 allows
-    the publish or read, 401 refuses it."""
+    the publish or read, 401 refuses it. Only the media service, which
+    sends the secret, gets an answer; any other caller gets 403."""
+    if not livestream.from_media(request.headers.get("Authorization", "")):
+        return HttpResponse(status=403)
     try:
         asked = json.loads(request.body)
-        action, path = str(asked["action"]), str(asked["path"])
+        action, protocol = str(asked["action"]), str(asked["protocol"])
+        path = str(asked["path"])
     except ValueError, KeyError, TypeError:
         return HttpResponse(status=400)
-    allowed = livestream.allows(livestream.active_key(), action, path)
+    allowed = livestream.allows(livestream.active_key(), action, protocol, path)
     return HttpResponse(status=200 if allowed else 401)

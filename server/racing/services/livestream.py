@@ -4,13 +4,18 @@ The camera's app publishes RTMP to the media service (mediamtx, in the
 compose files) on `live/<key>`, the path the `replay_livestream_key`
 setting names. The media service asks `allows()`, through the
 `/livestream/auth` view, about each publish and each read, so a new key
-takes effect at the next publish. The replay page plays the stream over
-WebRTC: its WHEP offer goes to `/livestream/whep`, which `offer()` forwards
-to the media service for `live/<key>`, adding the key, so the page never
-holds it. The answer's session comes back signed, and `close()` forwards a
-DELETE only for a session this server signed.
+takes effect at the next publish. The view answers only a caller that
+sends `DERBYNET_MEDIA_SECRET`, as the media service does (`from_media()`).
+The replay page plays the stream over WebRTC: its WHEP offer goes to
+`/livestream/whep`, which `offer()` forwards to the media service for
+`live/<key>`, adding the key, so the page never holds it. The answer's
+session comes back signed, and `close()` forwards a DELETE only for a
+session this server signed.
 """
 
+import base64
+import binascii
+import hmac
 import re
 import secrets
 import urllib.error
@@ -22,14 +27,22 @@ from django.core import signing
 
 from core.models import RaceSettings, SiteState
 
-# What a typed key may hold: it is a path segment of the RTMP URL.
-KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# What a typed key may hold: it is a path segment of the RTMP URL, and
+# anyone who knows it may publish in the camera's place.
+KEY_MIN = 16
+KEY_MAX = 64
+KEY_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{KEY_MIN},{KEY_MAX}}}")
 # A new key's letters: lowercase and digits with no 0, 1, l or o, since an
-# operator may type it into a phone's app; 12 of them are 59 bits.
+# operator may type it into a phone's app; 20 of them are 100 bits.
 KEY_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
-KEY_LENGTH = 12
-# The actions the media service may ask about that the livestream allows.
-ALLOWED_ACTIONS = ("publish", "read")
+KEY_LENGTH = 20
+# The action the livestream allows each protocol: the camera's app
+# publishes RTMP, and the replay page reads over WebRTC, so no one plays
+# the stream over RTMP.
+ALLOWED = {("publish", "rtmp"), ("read", "webrtc")}
+# The user name the media service sends its secret under, with HTTP Basic
+# authentication in its auth address.
+MEDIA_USER = "media"
 # The largest SDP offer forwarded. Chromium's recvonly offer is about 5 KB.
 MAX_OFFER_BYTES = 64 * 1024
 # How long a forward waits for the media service.
@@ -77,7 +90,7 @@ def key_text(raw: str) -> str:
     key = raw.strip()
     if key and not KEY_PATTERN.fullmatch(key):
         raise KeyRefused(
-            "letters, digits, - and _ only, at most 64 of them, or empty to"
+            f"{KEY_MIN} to {KEY_MAX} letters, digits, - and _, or empty to"
             " turn the livestream off."
         )
     return key
@@ -87,9 +100,26 @@ def stream_path(key: str) -> str:
     return f"live/{key}"
 
 
-def allows(key: str, action: str, path: str) -> bool:
-    """The media service's question: may a client `action` the path?"""
-    return bool(key) and action in ALLOWED_ACTIONS and path == stream_path(key)
+def allows(key: str, action: str, protocol: str, path: str) -> bool:
+    """The media service's question: may a client `action` the path over
+    `protocol`?"""
+    return bool(key) and (action, protocol) in ALLOWED and path == stream_path(key)
+
+
+def from_media(authorization: str) -> bool:
+    """Whether a request's Authorization header carries the media
+    service's secret; with no secret set, no request does."""
+    secret = django_settings.LIVESTREAM_MEDIA_SECRET
+    scheme, _, encoded = authorization.partition(" ")
+    if not secret or scheme.lower() != "basic":
+        return False
+    try:
+        user, _, password = (
+            base64.b64decode(encoded, validate=True).decode().partition(":")
+        )
+    except binascii.Error, UnicodeDecodeError:
+        return False
+    return user == MEDIA_USER and hmac.compare_digest(password, secret)
 
 
 def active_key() -> str:
@@ -113,9 +143,17 @@ def rtmp_url(host: str, key: str) -> str:
     return f"rtmp://{host}:{port}/{stream_path(key)}"
 
 
+def media_service() -> bool:
+    """Whether this server has a media service it can answer: its address
+    and the secret it sends."""
+    return bool(
+        django_settings.LIVESTREAM_MEDIA_URL and django_settings.LIVESTREAM_MEDIA_SECRET
+    )
+
+
 def available(settings: RaceSettings) -> bool:
     """Whether the replay page offers the livestream."""
-    return bool(settings.replay_livestream_key and django_settings.LIVESTREAM_MEDIA_URL)
+    return bool(settings.replay_livestream_key) and media_service()
 
 
 def _media(path: str) -> str:

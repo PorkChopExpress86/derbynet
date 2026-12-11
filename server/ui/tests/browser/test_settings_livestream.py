@@ -29,16 +29,18 @@ def test_enter_saves_the_typed_key_and_new_key_makes_another(settings, login, ev
     )
 
     with htmx_post(page, "/settings/save/"):
-        key_box(page).fill("gate-cam")
+        key_box(page).fill("gate-cam-k3y-0001")
         key_box(page).press("Enter")
-    expect(publish_url(page)).to_have_text("rtmp://192.0.2.10:1935/live/gate-cam")
-    assert RaceSettings.for_event(event).replay_livestream_key == "gate-cam"
+    expect(publish_url(page)).to_have_text(
+        "rtmp://192.0.2.10:1935/live/gate-cam-k3y-0001"
+    )
+    assert RaceSettings.for_event(event).replay_livestream_key == "gate-cam-k3y-0001"
 
     with htmx_post(page, "/settings/save/"):
         page.get_by_role("button", name="New key").click()
-    expect(publish_url(page)).not_to_have_text(re.compile("gate-cam"))
+    expect(publish_url(page)).not_to_have_text(re.compile("gate-cam-k3y-0001"))
     key = RaceSettings.for_event(event).replay_livestream_key
-    assert re.fullmatch(r"[a-km-np-z2-9]{12}", key), key
+    assert re.fullmatch(r"[a-km-np-z2-9]{20}", key), key
     expect(key_box(page)).to_have_value(key)
     expect(publish_url(page)).to_have_text(f"rtmp://192.0.2.10:1935/live/{key}")
     section.scroll_into_view_if_needed()

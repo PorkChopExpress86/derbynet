@@ -142,7 +142,16 @@ On a Linux server, either client works. `derby-timer.jar` runs on the host, outs
 
 A camera that streams RTMP, such as an action camera streaming from its phone app, can be the replay camera with nothing installed on the replay computer (#736). The Compose file's `media` service takes the stream, and the replay page plays it through the server.
 
-1. On the settings page, under Replay, press New key. The page then shows the address to type into the camera's app, such as `rtmp://192.168.1.20:1935/live/<key>`.
+The media service sends a secret with each question it asks the server, and the server answers no one else; with no secret, the replay page offers no livestream. The README's commands write one into `.env`. An install from before them adds it, in the folder holding `compose.yaml`:
+
+```sh
+echo "DERBYNET_MEDIA_SECRET=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" >> .env
+docker compose up -d
+```
+
+Then:
+
+1. On the settings page, under Replay, press New key. The page then shows the address to type into the camera's app, such as `rtmp://192.168.1.20:1935/live/<key>`. A key you type instead is 16 to 64 letters, digits, `-` and `_`.
 2. Start the camera's livestream to that address. The media service takes a stream only on the key's path, and refuses any other.
 3. On the replay page, choose Livestream as the camera, and pick the resolution and frame rate the camera's app sends. The page shows "Waiting for the livestream to start..." until the stream arrives, and again whenever it stops, such as when the camera's battery runs out; it plays the stream again when it comes back.
 
@@ -201,6 +210,7 @@ Caddy and the media service read these, from `.env`:
 | `DERBYNET_DOMAIN` | unset | A domain name for a Let's Encrypt certificate. |
 | `DERBYNET_ACME_CA` | Let's Encrypt | Another ACME server's directory URL. |
 | `DERBYNET_HTTP_PORT`, `DERBYNET_HTTPS_PORT` | `80`, `443` | The ports Caddy publishes. |
+| `DERBYNET_MEDIA_SECRET` | none | The secret the media service sends with each question it asks the server about a livestream; with none, there is no livestream (#736). |
 | `DERBYNET_RTMP_HOST` | the first `DERBYNET_ADDRESS` | The name the settings page gives the camera's app for its livestream, such as `rtmp.example.com`, which must resolve to this computer (#736). |
 | `DERBYNET_RTMP_PORT` | `1935` | The port the media service takes a camera's RTMP livestream on (#736). |
 | `DERBYNET_WEBRTC_PORT` | `8189` | The UDP port the media service sends the livestream to the replay page on. |

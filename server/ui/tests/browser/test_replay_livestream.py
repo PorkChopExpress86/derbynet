@@ -40,7 +40,8 @@ from ui.tests.browser.test_replay import (
 from ui.tests.browser.test_replay import post as legacy_post
 from ui.tests.race import race_setup, scheduled
 
-KEY = "k3y"
+KEY = "gate-cam-k3y-0001"
+SECRET = "media-s3cr3t"
 WIDTH, HEIGHT, FPS = 640, 480, 30
 # livestream.js's LIVESTREAM_RETRY_MS.
 RETRY_MS = 2000
@@ -120,8 +121,12 @@ class Media:
 
 @pytest.fixture
 def media(settings, live_server, tmp_path):
-    found = Media(tmp_path, f"{live_server.url}/livestream/auth")
+    # The secret in the auth address's user info, as the compose files
+    # give it: mediamtx sends it as HTTP Basic authentication.
+    server = live_server.url.removeprefix("http://")
+    found = Media(tmp_path, f"http://media:{SECRET}@{server}/livestream/auth")
     settings.LIVESTREAM_MEDIA_URL = f"http://127.0.0.1:{found.whep}"
+    settings.LIVESTREAM_MEDIA_SECRET = SECRET
     yield found
     found.stop()
 
@@ -282,8 +287,30 @@ def test_a_publish_to_another_path_than_the_keys_is_refused(keyed, media):
     refusals = [line for line in log.splitlines() if "failed to authenticate" in line]
     assert refusals, log
     assert all(r.endswith("server replied with code 401") for r in refusals), log
-    assert "[path live/k3y] stream is available" in log, log
+    assert f"[path live/{KEY}] stream is available" in log, log
+    assert SECRET not in log, log
     assert "[path live/wrong]" not in log, log
+
+
+def test_the_keys_stream_is_not_played_over_rtmp(keyed, camera, media):
+    """Anyone who knows the key may not play the stream over RTMP: the
+    media service asks the server, which allows a read over WebRTC only."""
+    camera.start()
+    deadline = time.monotonic() + 10
+    while f"[path live/{KEY}] stream is available" not in media.log.read_text():
+        assert time.monotonic() < deadline, media.log.read_text()
+        time.sleep(0.1)
+    played = subprocess.run(
+        [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", media.url(KEY)]
+        + ["-t", "1", "-f", "null", "-"],
+        capture_output=True,
+        timeout=60,
+    )
+    assert played.returncode != 0, played.stderr
+    log = media.log.read_text()
+    reads = [line for line in log.splitlines() if "failed to authenticate" in line]
+    assert reads, log
+    assert all(r.endswith("server replied with code 401") for r in reads), log
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")

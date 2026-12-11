@@ -542,6 +542,8 @@ How they differ from PHP, each in the registry's `ROUTE_DIVERGENCES`:
 - `g_websocket_url` renders empty, so both pages poll (#56). The websocket path's flush calls `ws.send` (C32).
 - `replay_ice_servers` (D76; default `stun:stun.l.google.com:19302`, PHP's hardcoded server) lists the ICE server URLs, separated by spaces or commas; empty means host candidates only, for a LAN with no internet. The replay page and the remote camera get its STUN URLs only. The settings field takes STUN URLs only (#241); a URL it refuses but the legacy API or a snapshot import stored, such as a `turn:` URL, which needs credentials the setting cannot hold yet, or a malformed URL, is not sent to either page and is logged as a warning, because Chromium's `RTCPeerConnection` throws on it and the remote camera would never connect (#259).
 
+- `replay_livestream_key` (D161, #736; default empty, which turns it off) is the stream key of a camera's RTMP livestream. The media service of the compose files (mediamtx) takes RTMP only on `live/<key>`: it asks `/livestream/auth` about each publish and read, with `DERBYNET_MEDIA_SECRET` as HTTP Basic authentication, and the server answers only that caller, allowing a publish over RTMP and a read over WebRTC on the key's path. With a key set and a media service, the replay page's picker lists Livestream, whose WHEP offer goes to `/livestream/whep`, which forwards it with the key (`racing/services/livestream.py`), so the page never holds it; its DELETE goes to `/livestream/whep/<signed session>`. Both need `CONTROL_RACE`. A typed key is 16 to 64 letters, digits, `-` and `_`; the settings page's New key button makes a random one of 20.
+
 ## Settings
 
 `derbynet/settings.py` reads every install-level setting from the environment.
@@ -567,6 +569,11 @@ How they differ from PHP, each in the registry's `ROUTE_DIVERGENCES`:
 | `DERBYNET_DOCS_ROOT` | `server/var/docs` | Where `manage.py build_docs` writes the guides of `docs/` and where `/docs/` reads them (#61). The Docker image renders them at build time into `/opt/derbynet/docs` |
 | `DERBYNET_STATIC_ROOT` | unset | Sets `STATIC_ROOT`, where `collectstatic` writes. The Docker image collects into `/opt/derbynet/static` and its nginx serves `/static/` from there |
 | `MAX_UPLOAD_SIZE` | `100M` | An nginx size (`16M`, `512k`, `1G`) that sets `DATA_UPLOAD_MAX_MEMORY_SIZE`. The Docker image gives nginx's `client_max_body_size` the same value |
+| `DERBYNET_MEDIA_URL` | empty | The media service's WHEP address, such as `http://media:8889` in the compose files; empty, the replay page offers no livestream (#736) |
+| `DERBYNET_MEDIA_SECRET` | empty | The secret the media service sends to `/livestream/auth`; empty, the server answers no one there and offers no livestream |
+| `DERBYNET_RTMP_HOST` | the first `DERBYNET_ADDRESS` | The host of the address the settings page gives a camera's app, such as `rtmp.example.com` |
+| `DERBYNET_RTMP_PORT` | `1935` | The port of that address, the one the compose file publishes for RTMP |
+| `DERBYNET_ADDRESS` | empty | Comma-separated; the first is the livestream's host when `DERBYNET_RTMP_HOST` is unset. The compose files give Caddy and the media service the same |
 | `DJANGO_SECRET_KEY` | unset | When unset, the server generates a key into `<DERBYNET_CONFIG_DIR>/secret_key` with mode 0600 on first start, and reuses it after that |
 
 SQLite runs in WAL mode with `synchronous=NORMAL`, `IMMEDIATE` transactions, and a 20 second busy timeout (ADR-05). WAL writes `-wal` and `-shm` files next to the database, so keep `DERBYNET_DATA_DIR` on a writable local disk. A database on a network share can be corrupted. A Postgres `DATABASE_URL` is used as `dj-database-url` parses it, with no extra options.

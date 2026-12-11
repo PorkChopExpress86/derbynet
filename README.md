@@ -16,6 +16,7 @@ echo "DERBYNET_UID=$(id -u)" >> .env
 echo "DERBYNET_GID=$(id -g)" >> .env
 echo "DERBYNET_ADDRESS=$(hostname -I | cut -d' ' -f1)" >> .env
 echo "TZ=America/Chicago" >> .env
+echo "DERBYNET_MEDIA_SECRET=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" >> .env
 docker compose up -d
 ```
 
@@ -72,7 +73,11 @@ services:
       # name that resolves to this computer, and the first DERBYNET_ADDRESS
       # otherwise. RTMP is not HTTP, so Caddy does not route it by name:
       # the name only has to resolve here, and the port stays 1935.
+      # The media service sends DERBYNET_MEDIA_SECRET with each question,
+      # and the server answers no other caller; with no secret in .env,
+      # there is no livestream (docs/install-docker.md).
       DERBYNET_MEDIA_URL: http://media:8889
+      DERBYNET_MEDIA_SECRET: ${DERBYNET_MEDIA_SECRET:-}
       DERBYNET_ADDRESS: ${DERBYNET_ADDRESS:-}
       DERBYNET_RTMP_HOST: ${DERBYNET_RTMP_HOST:-}
       DERBYNET_RTMP_PORT: ${DERBYNET_RTMP_PORT:-1935}
@@ -132,7 +137,7 @@ services:
       MTX_SRT: "no"
       MTX_MOQ: "no"
       MTX_AUTHMETHOD: http
-      MTX_AUTHHTTPADDRESS: http://server/livestream/auth
+      MTX_AUTHHTTPADDRESS: http://media:${DERBYNET_MEDIA_SECRET:-}@server/livestream/auth
       MTX_WEBRTCLOCALUDPADDRESS: :${DERBYNET_WEBRTC_PORT:-8189}
       MTX_WEBRTCADDITIONALHOSTS: ${DERBYNET_ADDRESS:-}
 
