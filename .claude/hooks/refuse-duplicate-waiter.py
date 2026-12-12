@@ -59,8 +59,12 @@ and no notification says it ended. #743's implementer started its last
 mutation chain with `&` and `disown` and polled its log (#743 retro).
 `run_in_background` gives a run a task id, and `server/tools/detach.sh`
 starts one that must outlive the agent (plan/AGENT-BRIEF.md, Evidence).
-The words count only outside quotes, heredoc bodies and comments, as for
-the loops above.
+The word counts only as the command a simple command runs, after the
+keywords, variable assignments and wrappers (`timeout N`, `sudo`, `env`,
+`exec`, `command`, `nice`) before it, and outside quotes, heredoc bodies
+and comments: `grep -n disown FILE` and `rm /tmp/nohup` name it as an
+argument and run (PR 749's review). A detach inside `bash -c '...'` or
+`ssh host "..."` passes, as the loops above do.
 """
 
 import json
@@ -97,8 +101,18 @@ DETACH_WAIT = re.compile(
     r"(?<![\w-])(?:\S*/)?detach\.sh\s+--wait\s+\S+(?:\s+(\d+)(?=[\s|&)]|$))?"
 )
 DETACH_DEFAULT = 160
-# A command that detaches what it starts from the shell.
-DETACHES = re.compile(r"(?<![\w.-])(disown|nohup|setsid)(?![\w.-])")
+# The commands that detach what they start from the shell; what starts a
+# simple command; the words before a simple command's own command: shell
+# keywords, a variable assignment, and wrappers, with the options of theirs
+# that take a value.
+DETACHERS = {"disown", "nohup", "setsid"}
+# `||` and `&&` split as `|` and `&` do; a case arm starts after `)`; a `{`
+# after `$` opens a parameter (`${name}`), no group.
+COMMAND_START = re.compile(r"[;&|()\n]|(?<!\$)\{")
+KEYWORDS = {"!", "if", "then", "elif", "else", "while", "until", "do", "time"}
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+WRAPPERS = {"command": (), "env": ("-u",), "exec": (), "nice": ("-n",),
+            "sudo": ("-u", "-g"), "timeout": ("-k", "-s")}
 
 
 def waits(code):
@@ -116,6 +130,24 @@ def waits(code):
                     return True
                 break
     return False
+
+
+def detacher(code):
+    """The first of DETACHERS that a simple command of `code` runs, or None."""
+    for part in COMMAND_START.split(code):
+        words = part.split()
+        while words and (words[0] in KEYWORDS or ASSIGNMENT.match(words[0])):
+            words.pop(0)
+        while words and words[0].rsplit("/", 1)[-1] in WRAPPERS:
+            wrapper = words.pop(0).rsplit("/", 1)[-1]
+            while words and (words[0].startswith("-") or ASSIGNMENT.match(words[0])):
+                if words.pop(0) in WRAPPERS[wrapper] and words:
+                    words.pop(0)
+            if wrapper == "timeout" and words:
+                words.pop(0)
+        if words and words[0].rsplit("/", 1)[-1] in DETACHERS:
+            return words[0].rsplit("/", 1)[-1]
+    return None
 
 
 def bound(tool_input):
@@ -186,10 +218,10 @@ def main():
         return
     tool_input = call.get("tool_input") or {}
     command = tool_input.get("command") or ""
-    detaches = DETACHES.search(code_of(command))
+    detaches = detacher(code_of(command))
     if detaches:
         deny(
-            f"`{detaches[1]}` detaches a run that no task id stops and no "
+            f"`{detaches}` detaches a run that no task id stops and no "
             "notification ends (#743 retro). Start it with run_in_background, "
             "or with `server/tools/detach.sh LOG COMMAND` when it must outlive "
             "the agent (plan/AGENT-BRIEF.md, Evidence)."

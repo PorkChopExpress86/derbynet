@@ -218,7 +218,6 @@ class MonitorWatch(unittest.TestCase):
         self.assertEqual(matchers, [['Bash', 'Monitor']])
 
 
-
 class Detach(unittest.TestCase):
     """A run that `disown`, `nohup` or `setsid` detaches has no task id to
     stop and sends no notification: #743's last mutation chain ran with `&`
@@ -231,6 +230,25 @@ class Detach(unittest.TestCase):
         'nohup bash chain.sh > chain.log 2>&1 &',
         'cd server && /usr/bin/setsid bash chain.sh > chain.log 2>&1 < /dev/null &',
         'bash chain.sh &\ndisown %1',
+        # Each place a command starts, and each wrapper the hook reads past.
+        'timeout 600 nohup bash chain.sh > chain.log 2>&1 &',
+        'timeout -k 5 --signal=INT 10m setsid bash chain.sh &',
+        'sudo -A -u root setsid bash chain.sh &',
+        'LOG=chain.log nohup bash chain.sh &',
+        'env -u DISPLAY LOG=chain.log nohup bash chain.sh &',
+        'exec nohup bash chain.sh',
+        'command nohup bash chain.sh &',
+        'nice -n 10 nohup bash chain.sh &',
+        'time nohup bash chain.sh',
+        '(nohup bash chain.sh &)',
+        '{ nohup bash chain.sh & }',
+        'pid=$(setsid bash chain.sh & echo $!)',
+        'if true; then disown; fi',
+        'for x in 1; do nohup bash chain.sh & done',
+        'false || nohup bash chain.sh &',
+        'echo start | setsid bash chain.sh',
+        'case $x in a) nohup bash chain.sh & ;; esac',
+        '/usr/bin/sudo -A /usr/bin/nohup bash chain.sh &',
     )
 
     def test_each_detach_is_refused_in_the_foreground_and_the_background(self):
@@ -247,9 +265,19 @@ class Detach(unittest.TestCase):
             'bash chain.sh  # no nohup here',
             'cat nohup.out test_setsid.py my-disown',
             'server/tools/detach.sh ~/.cache/derbynet-drafts/743/chain.log bash chain.sh',
+            # A word that is an argument, not the command (PR 749's review).
+            'grep -n disown plan/AGENT-BRIEF.md | cut -c1-300',
+            'grep -rn setsid server/tools/detach.sh',
+            'git log -S nohup --oneline',
+            'git log --grep=disown --oneline',
+            'rm /tmp/nohup',
+            'timeout 5 grep -c nohup chain.sh',
+            'sudo -A ls /usr/bin/setsid',
+            'echo ${disown}',
         ):
             with self.subTest(command=command):
                 self.assertIsNone(decision(command))
+
 
 if __name__ == '__main__':
     unittest.main()
