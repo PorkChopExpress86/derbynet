@@ -1412,7 +1412,7 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
     ],
 )
 def test_an_awk_program_is_read_after_its_options(command, program):
-    """PR 741's review: `-F'\\t'` was read as the program."""
+    """`-F'\\t'` was once read as the program (#739 retro)."""
     found = [command[a:b] for a, b in om.awk_programs(command).values()]
     assert found == ([program] if program else [])
 
