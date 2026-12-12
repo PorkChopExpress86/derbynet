@@ -168,6 +168,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${qui
   tests/test_arithmetic_operands.py \
   tests/test_lead_rulings.py \
   tests/test_docstring_position.py \
+  tests/test_x264_frame_cap.py \
   tests/test_listing_order.py \
   tests/test_tuple_asserts.py \
   tests/test_plan_source_checks.py \
@@ -185,6 +186,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${qui
   ui/tests/test_browser_clock_pause.py \
   ui/tests/test_browser_size_skips.py \
   ui/tests/test_browser_source_only.py \
+  ui/tests/test_browser_cut_timers.py \
   ui/tests/test_php_libraries.py \
   legacy_api/tests/test_registry.py \
   core/tests/test_read_only_guard.py \
