@@ -255,10 +255,11 @@ def test_a_refused_prompt_is_asked_no_more(login, event):
     page.evaluate("window.__answerPrompt('refuse')")
     page.wait_for_function("window.__listedSinceAnswer >= 1")
     # one read: a second listing would start before the first counts
-    assert page.evaluate("[window.__listsSinceAnswer, window.__cameraRequests]") == [
-        1,
-        1,
-    ]
+    found = page.evaluate(
+        "[window.__listsSinceAnswer, window.__listedSinceAnswer,"
+        " window.__cameraRequests]"
+    )
+    assert found == [1, 1, 1]
     expect(options(page)).to_have_text(["Camera 1", "Remote Camera"])
 
 
@@ -295,6 +296,7 @@ def test_a_camera_picked_over_a_remembered_source_stays_picked_when_refused(
     # one read: the page's refill lands before the listing counts
     assert page.evaluate(
         "[document.getElementById('device-picker').value,"
-        " document.querySelector('#device-picker option:checked').textContent]"
-    ) == ["", "Camera 1"]
+        " document.querySelector('#device-picker option:checked').textContent,"
+        " window.__listedSinceAnswer]"
+    ) == ["", "Camera 1", 1]
     expect(waiting(page)).to_be_hidden()
