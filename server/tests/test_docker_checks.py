@@ -956,6 +956,222 @@ def test_a_host_with_no_tcp6_table_still_names_the_holder(tmp_path):
         assert done.stdout == f"{holder(held)}\n"
 
 
+def one_line_functions() -> str:
+    """checks.sh's fail and say, each defined on one line."""
+    return "\n".join(re.findall(r"^(?:fail|say)\(\) \{.*\}$", CHECKS.read_text(), re.M))
+
+
+def run_media(
+    tmp_path: Path, script: str, functions: str = "", **env: str
+) -> subprocess.CompletedProcess:
+    """`script` after checks.sh's fail, say, free_udp_port, media_ports and
+    compose_up (or `functions` in their place), under its shell options, with
+    a docker that logs each call's media ports and arguments to docker.log.
+    Its first FAIL_UPS `up` calls print UP_ERROR, PORT there replaced by the
+    call's DERBYNET_WEBRTC_PORT, and fail."""
+    functions = functions or "\n".join(
+        [one_line_functions()]
+        + [shell_function(n) for n in ("free_udp_port", "media_ports", "compose_up")]
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        f"log={tmp_path / 'docker.log'}\n"
+        'echo "$DERBYNET_RTMP_PORT $DERBYNET_WEBRTC_PORT $*" >> "$log"\n'
+        'case "$*" in *" up -d --wait")\n'
+        '  [ "$(grep -c " up -d --wait$" "$log")" -gt "${FAIL_UPS:-0}" ] && exit 0\n'
+        '  echo "$UP_ERROR" | sed "s/PORT/$DERBYNET_WEBRTC_PORT/g" >&2; exit 1 ;;\n'
+        "esac\n"
+    )
+    (bin_dir / "docker").chmod(0o755)
+    return subprocess.run(
+        ["bash", "-c", f"set -e -E -u -o pipefail\n{functions}\n{script}"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RUNNER_TEMP_DIR": str(tmp_path),
+            **env,
+        },
+    )
+
+
+def picked(tmp_path: Path) -> int:
+    """free_udp_port's pick with bash's RANDOM seeded the same each time."""
+    done = run_media(tmp_path, "RANDOM=739; free_udp_port")
+    assert done.returncode == 0, done.stderr
+    return int(done.stdout)
+
+
+@pytest.mark.parametrize(
+    ("family", "address"), [(socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")]
+)
+def test_free_udp_port_passes_over_a_port_a_udp_socket_is_bound_to(
+    tmp_path, family, address
+):
+    """Both /proc/net/udp and udp6 count: an IPv6 socket shows in udp6 only."""
+    first = picked(tmp_path / "a")
+    assert first in range(61000, 65536)
+    assert picked(tmp_path / "a2") == first, "the seed gives another pick"
+    with socket.socket(family, socket.SOCK_DGRAM) as held:
+        held.bind((address, first))
+        second = picked(tmp_path / "b")
+    assert second != first
+    assert second in range(61000, 65536)
+
+
+def test_free_udp_port_with_every_port_bound_fails_saying_so(tmp_path):
+    """A udp table holding every port from 61000 to 65535, on a host with no
+    udp6 table, as one booted with ipv6.disable=1."""
+    table = tmp_path / "udp"
+    table.write_text(
+        "  sl  local_address rem_address   st\n"
+        + "".join(
+            f"{n:4}: 00000000:{port:04X} 00000000:0000 07\n"
+            for n, port in enumerate(range(61000, 65536))
+        )
+    )
+    text = shell_function("free_udp_port")
+    assert "/proc/net/udp /proc/net/udp6" in text
+    function = text.replace(
+        "/proc/net/udp /proc/net/udp6", f"{table} {tmp_path / 'no-udp6'}"
+    )
+    done = run_media(
+        tmp_path,
+        "free_udp_port",
+        functions=f"{one_line_functions()}\n{function}",
+    )
+    assert done.returncode == 1
+    assert done.stdout == ""
+    assert done.stderr == "FAILED: no free UDP port from 61000 to 65535 in 100 tries\n"
+
+
+def up_calls(tmp_path: Path) -> list[list[str]]:
+    """Each docker call's RTMP port, WebRTC port and compose arguments:
+    compose_up's are all `up` calls."""
+    lines = (tmp_path / "docker.log").read_text().splitlines()
+    return [line.split(" ", 2) for line in lines]
+
+
+# Docker 29.10.2's two errors for a host port another socket holds, one
+# outside Docker, then a container's, as the PR body's probe printed them.
+BIND_ERRORS = [
+    "Error response from daemon: failed to set up container networking: driver"
+    " failed programming external connectivity on endpoint t739-m-1 (8d41):"
+    " failed to bind host port 0.0.0.0:PORT/udp: address already in use",
+    "Error response from daemon: failed to set up container networking: driver"
+    " failed programming external connectivity on endpoint t739-m-1 (c295):"
+    " Bind for 0.0.0.0:PORT failed: port is already allocated",
+]
+
+
+@pytest.mark.parametrize("error", BIND_ERRORS)
+def test_compose_up_on_a_taken_webrtc_port_runs_once_more_on_another(tmp_path, error):
+    done = run_media(
+        tmp_path,
+        "media_ports 192.0.2.7:0; compose_up docker compose -p t739",
+        FAIL_UPS="1",
+        UP_ERROR=error,
+    )
+    assert done.returncode == 0, done.stderr
+    calls = up_calls(tmp_path)
+    assert [call[0] for call in calls] == ["192.0.2.7:0", "192.0.2.7:0"]
+    assert [call[2] for call in calls] == ["compose -p t739 up -d --wait"] * 2
+    assert calls[0][1] != calls[1][1]
+    assert error.replace("PORT", calls[0][1]) in done.stderr
+    assert f"== host UDP port {calls[0][1]} was taken after media_ports picked it" in (
+        done.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Another port: digits before or after the WebRTC port's.
+        BIND_ERRORS[0].replace("PORT", "6PORT"),
+        BIND_ERRORS[1].replace("PORT", "PORT0"),
+        # The same number over TCP, as the RTMP or an HTTP port.
+        BIND_ERRORS[0].replace("PORT/udp", "PORT/tcp"),
+        "Error response from daemon: No such image: derbynet_server:dev",
+    ],
+)
+def test_compose_up_on_any_other_error_fails_with_no_second_up(tmp_path, error):
+    done = run_media(
+        tmp_path,
+        "media_ports; compose_up docker compose -p t739",
+        FAIL_UPS="1",
+        UP_ERROR=error,
+    )
+    assert done.returncode == 1
+    assert len(up_calls(tmp_path)) == 1
+    assert done.stderr.endswith(
+        "FAILED: docker compose -p t739 up -d --wait failed\n"
+    ), done.stderr
+
+
+def test_compose_up_on_a_second_taken_port_stops_the_run(tmp_path):
+    done = run_media(
+        tmp_path,
+        "media_ports; compose_up docker compose -p t739; echo went on",
+        FAIL_UPS="2",
+        UP_ERROR=BIND_ERRORS[1],
+    )
+    assert done.returncode == 1
+    assert len(up_calls(tmp_path)) == 2
+    assert "went on" not in done.stdout
+
+
+def test_compose_up_that_passes_runs_one_up_on_media_ports_ports(tmp_path):
+    done = run_media(tmp_path, "media_ports; compose_up docker compose -p t739")
+    assert done.returncode == 0, done.stderr
+    [[rtmp, webrtc, _]] = up_calls(tmp_path)
+    assert rtmp == "127.0.0.1:0"
+    assert int(webrtc) in range(61000, 65536)
+
+
+# What runs a compose command in checks.sh: compose_up, a compose array, or
+# the README's commands, which start the README's stack under its project.
+RUNS_COMPOSE = re.compile(r'compose_up |"\$\{compose\[@\]\}" |COMPOSE_PROJECT_NAME=')
+
+
+def test_every_compose_up_runs_after_media_ports_moved_the_ports():
+    """Each check that starts a compose stack calls media_ports before it
+    first runs one, and every `up` of checks.sh runs through compose_up, so
+    no stack publishes host port 1935 or 8189 (#739)."""
+    text = CHECKS.read_text()
+    starters = []
+    for match in re.finditer(r"^(\w+)\(\) \{\n(.*?)^\}$", text, re.M | re.S):
+        name, body = match.groups()
+        if "compose_up " not in body:
+            continue
+        starters.append(name)
+        first = RUNS_COMPOSE.search(body)
+        moved = body.find("\n    media_ports")
+        assert 0 <= moved < first.start(), name
+    assert starters == [
+        "check_uid_exec",
+        "check_caddy",
+        "check_old_cert",
+        "check_readme_compose",
+        "check_acme",
+        "check_postgres_password",
+        "check_exec_database",
+        "check_root",
+        "check_backup",
+    ]
+    ups = [line for line in text.splitlines() if re.search(r"\bup -d --wait\b", line)]
+    assert ups == [
+        "# compose_up <compose...>: `<compose...> up -d --wait`.  Another run can",
+        '    if "$@" up -d --wait 2>"$out"; then',
+        '        || fail "$* up -d --wait failed"',
+        '    "$@" up -d --wait',
+    ]
+
+
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
 # and gh; then coreutils; and, beyond D146's list and pending the owner's
 # confirmation (#579), the Debian-essential grep, sed, awk, find, xargs, tar

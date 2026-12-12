@@ -19,7 +19,8 @@ for a whole number with no leading zero, which bash reads as octal
 (`case "$X" in '' | *[!0-9]* | 0?*)`, or `[[ $X =~ ^(0|[1-9][0-9]*)$ ]]`).  Any
 other value read as a number has a row in KNOWN saying why it is one; a row
 that matches no read fails, and a row whose reason is a line of code holds
-only while REASON_IN_CODE finds that line in the file.  A positional
+only while REASON_IN_CODE finds that line in the file.  `SECONDS` and
+`RANDOM`, which bash sets, pass with no assignment.  A positional
 parameter, `$1` or `${1:-30}`, is read as the name `1`, and passes only when
 the file checks it, since no assignment makes it.
 
@@ -79,7 +80,7 @@ MADE = re.compile(
     r"""^(["']?)(?:\d+|\$\(\(.*\)\)|\$\(date \+%s%?N?\)|\$SECONDS|\$\{SECONDS\}"""
     r"""|\$[!$?#]|\$\{#[^}]*\})\1$"""
 )
-SPECIAL = {"SECONDS"}
+SPECIAL = {"SECONDS", "RANDOM"}
 # `${NAME}` or `${NAME:-7}`: the name itself, or the name with a number for
 # its default.  Any other operator, `${x%%.*}`, makes a new value.
 PLAIN_EXPANSION = re.compile(rf"\$\{{({PARAM})(?::?-\d+)?\}}|\$({PARAM})")
@@ -367,6 +368,7 @@ def test_each_known_row_names_a_read_that_is_there():
         ),
         ('since=$(date +%s)\necho "$(( $(date +%s) - since )) s"\n', []),
         ("started=$SECONDS\necho $((SECONDS - started))\n", []),
+        ("port=$((61000 + RANDOM % 4536))\n", []),
         ("n=$(f)\necho $((n + 1))\n", [(2, "n")]),
         ("jq '((.a | length) > 1)' f\n", []),
         ("python3 - <<'EOF'\nre.search(r'((x))', s)\nEOF\necho $((n))\n", [(4, "n")]),
