@@ -452,7 +452,7 @@ RESULT = re.compile(rf"(?<![\w.,/:-]){RESULT_PAIR}(?:, {RESULT_PAIR})*(?: in \d+
                     r"(?! with the mutant in\b)")
 OUTCOME = re.compile(r"\d+ (?:passed|failed|skipped|errors?)\b")
 TALLY_WORD = r"\d+ (?:KILLED|SURVIVED|REFUSED|ERROR)\b"
-TALLY = re.compile(rf"(?<![\w.,/-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
+TALLY = re.compile(rf"(?<![\w.,/:-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
                    r"(?:; \d+ skipped, not run)?")
 # A log line that is a run's result: a whole summary to the end of a line
 # at the first column, in pytest's `=` banner or not, with its `(h:mm:ss)`

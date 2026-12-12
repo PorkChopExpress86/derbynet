@@ -2322,8 +2322,10 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
 class CountAfterAColon(unittest.TestCase):
     def test_a_count_right_after_a_colon_is_no_result(self):
         """Docker's bind error, as #739's body quoted it (#739 retro)."""
-        self.assertEqual(
-            TOOL.results('Bind for 0.0.0.0:61789 failed: port is already allocated'), [])
+        for line in ('Bind for 0.0.0.0:61789 failed: port is already allocated',
+                     'x:3 listed: 3 KILLED'):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.results(line), [])
 
 
 if __name__ == '__main__':
