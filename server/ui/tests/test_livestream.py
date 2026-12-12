@@ -303,6 +303,23 @@ def test_with_no_camera_publishing_the_offer_answers_204(login, keyed, media):
     assert len(media.requests) == 1
 
 
+def test_a_read_the_server_refused_answers_204_and_is_logged(
+    login, keyed, media, caplog
+):
+    """mediamtx answers 401 when the server refused its read, as when the
+    key changed while the offer was out (PR 737's CI, Postgres): the page
+    gets 204 and asks again with the key of then, and the server logs the
+    refusal, which a secret that differs between the two would also give."""
+    media.status = 401
+    with caplog.at_level("WARNING", logger="racing.services.livestream"):
+        response = offer(login("RaceCoordinator"))
+    assert response.status_code == 204
+    assert "Location" not in response
+    [record] = caplog.records
+    assert f"live/{KEY}" in record.getMessage()
+    assert "DERBYNET_MEDIA_SECRET" in record.getMessage()
+
+
 @pytest.mark.parametrize("status", [400, 500])
 def test_another_refusal_of_the_media_service_comes_back_as_it_is(
     login, keyed, media, status

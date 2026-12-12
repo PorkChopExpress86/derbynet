@@ -16,6 +16,7 @@ session this server signed.
 import base64
 import binascii
 import hmac
+import logging
 import re
 import secrets
 import urllib.error
@@ -26,6 +27,8 @@ from django.conf import settings as django_settings
 from django.core import signing
 
 from core.models import RaceSettings, SiteState
+
+logger = logging.getLogger(__name__)
 
 # What a typed key may hold: it is a path segment of the RTMP URL, and
 # anyone who knows it may publish in the camera's place.
@@ -180,8 +183,9 @@ def _send(request: urllib.request.Request) -> tuple[int, str, bytes, str]:
 
 def offer(settings: RaceSettings, sdp: bytes) -> Answer:
     """Forwards the page's WHEP offer for the key's stream. With no camera
-    publishing now the media service answers 404, which comes back as 204;
-    the page asks again."""
+    publishing now the media service answers 404, and with the read refused
+    401, as when the key changed while the offer was out; each comes back
+    as 204, and the page asks again with the key of then."""
     key = settings.replay_livestream_key
     if not available(settings):
         raise Unavailable(404, "The livestream is off.")
@@ -194,9 +198,18 @@ def offer(settings: RaceSettings, sdp: bytes) -> Answer:
         headers={"Content-Type": "application/sdp"},
     )
     status, content_type, body, location = _send(request)
-    if status == 404:
-        # No camera publishing now, which is no error for the page: it asks
-        # again, and its browser logs no failed load each time.
+    if status == 401:
+        # The server refused the media service's read: the key changed
+        # since this offer read it, or the two hold different secrets.
+        logger.warning(
+            "The media service refused the replay page's read of %s; a key"
+            " changed since, or DERBYNET_MEDIA_SECRET differs between the"
+            " server and the media service.",
+            stream_path(key),
+        )
+    if status in (401, 404):
+        # No stream the page may read now, which is no error for the page:
+        # it asks again, and its browser logs no failed load each time.
         return Answer(204, "text/plain", b"")
     found = _SESSION_ID.search(location)
     session = (

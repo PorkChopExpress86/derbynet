@@ -381,6 +381,10 @@ def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login,
     expect(picker(page)).to_have_value("livestream")
     shows_live(page)
 
+    # The key is cleared with the replay page closed: an offer of its
+    # livestream out then got 401 or 404, which the page logged (16 of 25
+    # runs on Postgres under load at PR 737's c12695d6).
+    page.goto("/settings/")
     RaceSettings.objects.filter(event=keyed).update(replay_livestream_key="")
     open_replay(page)
     expect(picker(page).locator("option[value=livestream]")).to_have_count(0)
