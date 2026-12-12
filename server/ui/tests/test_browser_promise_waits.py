@@ -1,7 +1,7 @@
 """A `wait_for_function` returns a plain value, not a promise (#736 retro).
 
 Playwright awaits a promise the function returns and ends the wait when it
-settles, false included, so the wait never retries (PR 738's probe):
+settles, false included, so the wait never retries (the retro PR's probe):
 #736's `shows_live` passed a function returning `new Promise(...)` and
 passed with a mutant that never showed a frame. Poll `page.evaluate`,
 which awaits the promise, as `test_replay_livestream.py`'s `shows_live`
@@ -13,7 +13,7 @@ or as `expression=`: a string, an f-string or a `+` of strings, where a
 name the file binds once to such a value, or to a number, stands for that
 value. A call whose text holds a
 name it can't resolve, such as a parameter, is unread, and READ_BY_HAND
-names each one with what a reader found there.
+names every such call and what a reader found there.
 """
 
 import ast
