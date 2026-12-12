@@ -1425,6 +1425,7 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
         ("awk -F'x", None),
         ("awk -F -v 'P'", "P"),
         ("awk x'P'", None),
+        ("awk x'", None),
         ("awk 'P'x", None),
         ("awk -F'x y", None),
     ],
