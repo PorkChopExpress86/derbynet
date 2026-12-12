@@ -120,9 +120,9 @@ class IssueStandIn:
                               capture_output=True, text=True, env=self.env)
 
     def check(self, body, *argv, link=True):
-        """The tool's --check on `body`, with a last line `Part of #61.`
+        """The tool's --check on `body`, with a last line `Closes #61.`
         unless `link` is false (TicketLink)."""
-        (self.tmp / 'body.md').write_text(body + ('\nPart of #61.\n' if link else ''))
+        (self.tmp / 'body.md').write_text(body + ('\nCloses #61.\n' if link else ''))
         return self.run_tool('--check', str(self.tmp / 'body.md'), *argv)
 
 
@@ -319,7 +319,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         (self.tmp / 'runs.json').write_text(json.dumps(by_id))
 
     def check_at(self, items, head=HEAD, pr=None, flake_ticket=False):
-        (self.tmp / 'body.md').write_text('Part of #61.\n\n' + evidence(KEYS) + items)
+        (self.tmp / 'body.md').write_text('Closes #61.\n\n' + evidence(KEYS) + items)
         argv = ['--check', str(self.tmp / 'body.md')] + (['--head', head] if head else [])
         return self.run_tool(*argv, *(['--pr', pr] if pr else []),
                              *(['--flake-ticket'] if flake_ticket else []))
@@ -750,7 +750,7 @@ class CheckRefuses(IssueStandIn, unittest.TestCase):
     def test_a_body_with_crlf_line_ends_is_refused_for_its_placeholder(self):
         # The #408 review's crlf.md, as bytes.
         (self.tmp / 'body.md').write_bytes(
-            (evidence(KEYS) + 'x\n- Manual check\nLOOP-OUTPUT\nPart of #61.\n').replace('\n', '\r\n').encode())
+            (evidence(KEYS) + 'x\n- Manual check\nLOOP-OUTPUT\nCloses #61.\n').replace('\n', '\r\n').encode())
         done = self.run_tool('--check', str(self.tmp / 'body.md'))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:],
@@ -1057,14 +1057,36 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
                 self.assertTrue(TOOL.part_of(body, '61'))
                 self.assertTrue(TOOL.still_open_lists_nothing(body))
 
-    def test_a_listed_item_prose_or_no_section_passes(self):
-        """#644's Still open is one line of prose; a retro's body has none."""
+    def test_a_listed_item_or_prose_passes(self):
+        """#644's Still open is one line of prose."""
         for lines in ('## Still open\n\n- The owner\'s-webcam run.',
                       '## Still open\n\nThe other #556 modules, each its own PR.',
-                      '## Still open\n\n- Nothing new: the box for the webcam run.',
-                      '## Why\n\nA retro.'):
+                      '## Still open\n\n- Nothing new: the box for the webcam run.'):
             with self.subTest(lines=lines):
                 self.assertFalse(TOOL.still_open_lists_nothing(f'Part of #61.\n\n{lines}\n'))
+
+    def test_748s_body_with_no_still_open_is_refused(self):
+        """PR 748 said "Part of #744" with every box done and no Still open,
+        so its merge left #744 open and the lead closed it by hand (#744
+        retro). It passes with "Closes #61", or with a line under Still open."""
+        body = evidence(KEYS) + ('## Why\nPart of #61: the replay page times a clip by when '
+                                 'frames arrive.\n\n## What changed\n- A Django-only setting.\n')
+        done = self.check(body, link=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:], [EMPTY_PART_OF])
+        for passing in (body.replace('Part of #61', 'Closes #61'),
+                        body + '\n## Still open\n\n- The owner\'s phone run.\n'):
+            with self.subTest(passing=passing[-40:]):
+                done = self.check(passing, link=False)
+                self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                                 done.stdout + done.stderr)
+
+    def test_a_retro_body_checked_with_no_issue_is_not_read_for_it(self):
+        (self.tmp / 'body.md').write_text('## Why\n\nPart of #61, its retro.\n')
+        done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
+                               str(self.tmp / 'body.md')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, NO_ISSUE + '\n', ''))
 
 
 class MissingBody(IssueStandIn, unittest.TestCase):
@@ -1107,10 +1129,10 @@ class BodyLength(IssueStandIn, unittest.TestCase):
         carries, which the implementer never sees, made the posted body 42
         (#670 retro)."""
         footer = '\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n'
-        done = self.check(self.body(40) + '\nPart of #61.\n' + footer, link=False)
+        done = self.check(self.body(40) + '\nCloses #61.\n' + footer, link=False)
         self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
                          done.stdout + done.stderr)
-        done = self.check(self.body(41) + '\nPart of #61.\n' + footer, link=False)
+        done = self.check(self.body(41) + '\nCloses #61.\n' + footer, link=False)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ["the body runs 41 lines, over the 40 a ticket PR's body may run "
                           "(plan/implement-all-tickets.md, PR step 1): cut it"])
@@ -1923,7 +1945,8 @@ class RankingCheck(unittest.TestCase):
 
     def check(self, text, *argv, issue='556'):
         body = self.tmp / 'body.md'
-        body.write_text(f'{text}\n\nPart of #{issue}.\n')
+        body.write_text(f'{text}\n\nPart of #{issue}.\n\n## Still open\n\n'
+                        '- The other modules, each its own PR.\n')
         out = io.StringIO()
         with unittest.mock.patch.object(TOOL, 'ROOT', str(self.repo)), \
                 contextlib.redirect_stdout(out):

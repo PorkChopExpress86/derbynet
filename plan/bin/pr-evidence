@@ -78,14 +78,17 @@ indented line hold no link (`unquoted_lines(strict=True)`; the limit left and
 GitHub's rendering are in its docstring).
 
 Given <issue>, `--check` also refuses a body that links it only by "Part of
-#<issue>" while its `## Still open` section lists nothing: no line there but
-"Nothing" or "None" (as a list item or not), past `<details>` blocks, HTML
-comments and the attribution line. #667's body kept "Part of #665" over a
-Still open of "- Nothing.", so its merge left #665 open and the lead closed
-it by hand (#665 retro). Write "Closes #N" when the PR finishes the ticket,
-or list what stays open. Of 400 merged bodies up to #667 it refuses #667's
-alone: a retro's "Part of #N" with no Still open section passes, and so does
-a "Closes #N" over a Still open that lists follow-ups, as about 40 do.
+#<issue>" while it has no `## Still open` section, or one that lists nothing:
+no line there but "Nothing" or "None" (as a list item or not), past
+`<details>` blocks, HTML comments and the attribution line. #667's body kept
+"Part of #665" over a Still open of "- Nothing.", and PR 748's said "Part of
+#744" with no Still open at all, so each merge left its ticket open and the
+lead closed it by hand (#665 and #744 retros). Write "Closes #N" when the PR
+finishes the ticket, or list what stays open. Of the 179 merged PRs up to
+748 whose title ends in "(#N)" it refuses 12: PRs 748, 669 and 667 (this
+mistake), 583 and 491 (left their ticket open, the reason in prose), and
+seven before PR 172. A "Closes #N" over a Still open that lists follow-ups
+passes, and a retro's body, checked with no <issue>, is not read for this.
 
 A list item `- CI load: <run URL>` cites a run of
 .github/workflows/ci-load.yml as load evidence (#415). `--check` reads the
@@ -763,9 +766,9 @@ def closes_ticket(body: str, issue: str) -> bool:
 
 
 def still_open_lists_nothing(body: str) -> bool:
-    """Whether the body has a `## Still open` section whose lines, past
-    `<details>` blocks, HTML comments and the attribution line, say no more
-    than "Nothing" or "None"."""
+    """Whether the body has no `## Still open` section, or one whose lines,
+    past `<details>` blocks, HTML comments and the attribution line, say no
+    more than "Nothing" or "None"."""
     section, lines = None, []
     for line in body.splitlines():
         if line.startswith("## "):
@@ -775,7 +778,7 @@ def still_open_lists_nothing(body: str) -> bool:
         elif section == "Still open":
             lines.append(line)
     if not lines:
-        return False
+        return True
     text = re.sub(r"<details\b.*?</details>|<!--.*?-->", "", "\n".join(lines),
                   flags=re.IGNORECASE | re.DOTALL)
     return all(not line.strip() or NOTHING_LEFT.match(line.strip())

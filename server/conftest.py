@@ -246,9 +246,57 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.golden)
 
 
+def unselected_node_ids(config, collected):
+    """Each node id the command line names (`path::name`) that selects no
+    test in `collected`, (path, the node id past the path) pairs, since a
+    `-k` or `-m` beside it deselected each test it names: #744's `-k "delay
+    or ..."` beside named regression tests left two of them out, and its "7
+    passed" read as covering them (#744 retro). A `-k` that keeps some
+    cases of a named parametrized test passes."""
+    unselected = []
+    for arg in config.args:
+        path, _, name = arg.partition("::")
+        if not name:
+            continue
+        path = (config.invocation_params.dir / path).resolve()
+        if not any(
+            at == path and (rest == name or rest.startswith((name + "::", name + "[")))
+            for at, rest in collected
+        ):
+            unselected.append(arg)
+    return unselected
+
+
+def refuse_unselected_node_ids(config, collected):
+    unselected = unselected_node_ids(config, collected)
+    if unselected:
+        pytest.exit(
+            f"-k or -m deselected every test {' '.join(unselected)} names: drop "
+            "the -k, or run the node ids in a run of their own (#744 retro)",
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_node_collection_finished(node, ids):
+    """xdist's controller collects nothing: it reads each worker's node ids."""
+    root = node.config.rootpath
+    refuse_unselected_node_ids(
+        node.config,
+        [
+            ((root / at).resolve(), rest)
+            for at, _, rest in (i.partition("::") for i in ids)
+        ],
+    )
+
+
 def pytest_collection_finish(session):
     """After every conftest's pytest_collection_modifyitems, so the browser
     marker that ui/tests/browser/conftest.py adds is on."""
+    refuse_unselected_node_ids(
+        session.config,
+        [(item.path, item.nodeid.partition("::")[2]) for item in session.items],
+    )
     if (
         session.config.getoption("timeout") is not None
         or "PYTEST_TIMEOUT" in os.environ
