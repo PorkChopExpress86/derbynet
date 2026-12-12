@@ -855,8 +855,8 @@ CLIP_WINDOW = """(commands) => {
   for (const c of commands) {
     if (c == 'right-click') on_replay(); else handle_replay_message(c);
   }
-  return {start: g_last_clip.start, end: g_last_clip.end,
-          finish: g_last_clip.finish, race_start: g_last_clip.race_start};
+  return {start: g_last_clip.start, finish: g_last_clip.finish,
+          race_start: g_last_clip.race_start};
 }"""
 
 
@@ -905,14 +905,6 @@ def test_a_clip_starts_from_race_starts_only_for_its_heat(
         assert clip["start"] == clip["finish"] - 3000, clip
 
 
-# A livestream delay the clips of this browser's own camera and of the
-# Remote Camera ignore (#744).
-LIVESTREAM_DELAY_MS = 2000
-# How late the page's post-roll timer may fire and still pass: the slack
-# the RACE_STARTS timeout test gives its timer (#236).
-TIMER_SLACK_MS = 1000
-
-
 def offer_a_livestream(event, settings, delay_ms):
     """Sets a livestream key and a media service, so the picker lists
     Livestream (#736), with its delay at `delay_ms` (#744). No media service
@@ -926,9 +918,7 @@ def offer_a_livestream(event, settings, delay_ms):
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-@pytest.mark.parametrize(
-    "delay_ms", [0, LIVESTREAM_DELAY_MS], ids=["no-delay", "livestream-delay"]
-)
+@pytest.mark.parametrize("delay_ms", [0, 2000], ids=["no-delay", "livestream-delay"])
 def test_a_local_cameras_clip_window_ignores_the_livestream_delay(
     settings, login, event, delay_ms
 ):
@@ -940,9 +930,10 @@ def test_a_local_cameras_clip_window_ignores_the_livestream_delay(
 
     Slack: the window's ends are sums of the clip's own times, so they are
     asserted exactly. Recording stops at the page's timer, which fires no
-    sooner than it is due and here at most `TIMER_SLACK_MS` (1000 ms) late,
-    as the RACE_STARTS timeout test gives its timer, which a stop that
-    waited the 2000 ms delay overruns."""
+    sooner than it is due, and the bound gives it `slack_ms` (1000 ms)
+    late, as `test_race_starts_times_out_and_the_late_replay_is_ignored`
+    gives its timer; a stop that waited the 2000 ms delay overruns it."""
+    slack_ms = 1000
     fast_replays(
         event,
         replay_pre_roll_ms=1000,
@@ -960,7 +951,50 @@ def test_a_local_cameras_clip_window_ignores_the_livestream_delay(
     assert clip["race_start"] is not None, clip
     assert clip["start"] == clip["race_start"] - 1000, clip
     assert clip["end"] == clip["finish"] + 1000, clip
-    assert 1000 <= clip["stopped_at"] - clip["finish"] < 1000 + TIMER_SLACK_MS, clip
+    assert 1000 <= clip["stopped_at"] - clip["finish"] < 1000 + slack_ms, clip
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_local_cameras_race_starts_timeout_ignores_the_livestream_delay(
+    settings, login, event
+):
+    """Scope (#744): with the page's own camera and the livestream's delay
+    at 2 s, the replay RACE_STARTS sets when no finish comes waits
+    `LONGEST_HEAT_MS` plus the post-roll alone, as with the delay at 0.
+
+    `LONGEST_HEAT_MS` is cut to 2000 ms, so the replay comes
+    `2000 + 500 = 2500 ms` after the RACE_STARTS call. Slack: the page's
+    timer fires no sooner than it is due, and the bound gives it
+    `slack_ms` (1000 ms) late, as
+    `test_race_starts_times_out_and_the_late_replay_is_ignored` gives its
+    own; a wait that added the 2000 ms delay overruns it."""
+    slack_ms = 1000
+    fast_replays(
+        event,
+        replay_skipback_ms=3000,
+        replay_pre_roll_ms=2000,
+        replay_post_roll_ms=500,
+        replay_max_clip_ms=3000,
+    )
+    offer_a_livestream(event, settings, 2000)
+    page = login("RaceCoordinator")
+    open_replay(page)
+    expect(page.get_by_label("Camera", exact=True)).not_to_have_value("livestream")
+    page.wait_for_function("g_recorder !== null && g_recorder.oldest() !== null")
+    # one read: the time taken just before the RACE_STARTS call, in the call
+    # that makes it
+    before = page.evaluate(
+        "() => { LONGEST_HEAT_MS = 2000;"
+        " handle_replay_message('START Wolves_Round1_Heat02');"
+        " const before = performance.now();"
+        " handle_replay_message('RACE_STARTS 3000 1 100');"
+        " return before; }"
+    )
+    page.wait_for_function("g_last_clip !== null", timeout=10000)
+    # one read: the window is set once, as the timeout's replay starts
+    clip = page.evaluate("({finish: g_last_clip.finish, end: g_last_clip.end})")
+    assert 2000 + 500 <= clip["finish"] - before < 2000 + 500 + slack_ms, clip
+    assert clip["end"] == clip["finish"] + 500, clip
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -1756,18 +1790,13 @@ def test_race_starts_times_out_and_the_late_replay_is_ignored(login, event, hold
     `10000 - 3000 = 7000 ms`. A single 5000 ms wait for `setup` left
     `5000 - (500 + 3000) = 1500 ms` for the post-roll's timer, the decoder's
     start and its lag together, and under load a WebKit showing ran longer
-    than its clip (#694).
-
-    The livestream's delay, 2000 ms here, adds nothing to the wait for this
-    browser's own camera (#744), which the 10500 ms bound's 1000 ms of
-    slack would not take."""
+    than its clip (#694)."""
     fast_replays(
         event,
         replay_skipback_ms=3000,
         replay_pre_roll_ms=2000,
         replay_post_roll_ms=500,
         replay_max_clip_ms=3000,
-        replay_livestream_delay_ms=LIVESTREAM_DELAY_MS,
     )
     page = login("RaceCoordinator")
     open_replay(page)
@@ -1958,7 +1987,14 @@ def test_the_remote_cameras_clip_window_ignores_the_livestream_delay(
     """Scope (#744): with the Remote Camera as the source and the
     livestream's delay at 2 s, a REPLAY after RACE_STARTS replays from the
     pre-roll before RACE_STARTS to the post-roll after the finish, as with
-    the delay at 0, and the stop waits only the post-roll."""
+    the delay at 0, and recording stops the post-roll after the finish.
+
+    Slack: the window's ends are sums of the clip's own times, so they are
+    asserted exactly. Recording stops at the page's timer, which fires no
+    sooner than it is due, and the bound gives it `slack_ms` (1000 ms)
+    late, as `test_race_starts_times_out_and_the_late_replay_is_ignored`
+    gives its timer; a stop that waited the 2000 ms delay overruns it."""
+    slack_ms = 1000
     fast_replays(
         event,
         replay_skipback_ms=2500,
@@ -1966,7 +2002,7 @@ def test_the_remote_cameras_clip_window_ignores_the_livestream_delay(
         replay_post_roll_ms=1000,
         replay_max_clip_ms=12000,
     )
-    offer_a_livestream(event, settings, LIVESTREAM_DELAY_MS)
+    offer_a_livestream(event, settings, 2000)
     RaceSettings.objects.filter(event=event).update(replay_ice_servers="")
     page = login("RaceCoordinator")
     camera = page.context.new_page()
@@ -1977,13 +2013,18 @@ def test_the_remote_cameras_clip_window_ignores_the_livestream_delay(
     expect(page.locator("#waiting-for-remote")).to_be_hidden(timeout=20000)
     page.wait_for_function("g_recorder !== null && g_recorder.oldest() !== null")
     # one read: the window is set in the call that handles the commands
-    clip = page.evaluate(CLIP_WINDOW, ["RACE_STARTS 3000 1 100", "REPLAY 3000 1 100"])
+    clip = page.evaluate(
+        "() => { handle_replay_message('RACE_STARTS 3000 1 100');"
+        " handle_replay_message('REPLAY 3000 1 100');"
+        " return {race_start: g_last_clip.race_start, finish: g_last_clip.finish,"
+        " start: g_last_clip.start, end: g_last_clip.end}; }"
+    )
     assert clip["start"] == clip["race_start"] - 1000, clip
     assert clip["end"] == clip["finish"] + 1000, clip
     page.wait_for_function("g_last_clip.stopped_at !== undefined", timeout=10000)
     # one read: the stop is set once
     stopped = page.evaluate("g_last_clip.stopped_at - g_last_clip.finish")
-    assert 1000 <= stopped < 1000 + TIMER_SLACK_MS
+    assert 1000 <= stopped < 1000 + slack_ms
     close_tab(page, camera)
 
 
