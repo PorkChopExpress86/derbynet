@@ -91,7 +91,11 @@ A claim is a number with its unit (`58.3 px`, `2.85vw`, `1920x1080`, `22`),
 a number word that counts something (`two lines`, `four tall windows`), a
 double-quoted string, or a probe cited as a ticket's, a review's or a
 log's (`#360's probe`, listed as `probe`): the row names the test that
-holds what the probe showed. Ticket and decision
+holds what the probe showed. What a loaded machine does ("under load", "a
+loaded machine", "a slow host", listed as `load`) is a claim too: the row
+names the run that showed it, or the ticket line that allows for it. #742's
+docstrings said 15 fps was a rate "which a loaded machine keeps to" with no
+run behind it, and review found it (#742 retro). Ticket and decision
 ids (`#273`, `D10`, `ADR-10`, `C25`), file:line cites (`ondeck.css:49-51`)
 and numbers inside backticks are left out: their own checks cover them
 (tests/test_php_cite_lines.py).
@@ -163,6 +167,14 @@ IDIOM = re.compile(
 # passed") is the code's own, not a cite (#370 review).
 PROBE = re.compile(
     r"(?:#\d+(?:\s+review)?|\breview|\.log|\blog)['’]s\s+(?:[\w-]+\s+)?probe\b",
+    re.IGNORECASE,
+)
+# What a machine under load does ("under load", "a loaded machine", "a
+# slow host"): a claim listed as `load` (#742 retro). "A loaded page" is a
+# page that has loaded.
+LOAD = re.compile(
+    r"\bunder\s+(?:heavy\s+)?load\b"
+    r"|\b(?:loaded|busy|slow|slower)\s+(?:machine|host|runner)s?\b",
     re.IGNORECASE,
 )
 BACKTICKS = re.compile(r"`[^`\n]*`")
@@ -237,6 +249,8 @@ def claims_in(text: str) -> list[tuple[int, str]]:
     # ticket's id the cite needs.
     for m in PROBE.finditer(blank(blank(text, QUOTED), BACKTICKS)):
         found.append((m.end() - len("probe"), "probe"))
+    for m in LOAD.finditer(blank(blank(text, QUOTED), BACKTICKS)):
+        found.append((m.start(), "load"))
     return sorted(found)
 
 
