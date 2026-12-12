@@ -79,7 +79,7 @@ WAIT = re.compile(
 # 8.1 s`, `5000 ms - 1200 ms = 3800 ms`.
 SLACK_WORD = re.compile(r"\b(?:slack|headroom|margin)\b", re.IGNORECASE)
 TERM = r"\d+(?:\.\d+)?(?:\s*m?s)?"
-FORMULA = re.compile(rf"{TERM}(?:\s*[-+]\s*{TERM})+\s*=\s*\d+(?:\.\d+)?\s*m?s\b")
+FORMULA = re.compile(rf"{TERM}\s*[-+]\s*{TERM}\s*=\s*\d+(?:\.\d+)?\s*m?s\b")
 
 
 def _strings(statements) -> dict[str, str | None]:
@@ -325,6 +325,7 @@ def test_another_wait(page):
     expect(row).to_be_visible(timeout=30000)
     expect(row).to_be_visible(timeout=WAIT_MS)
     expect(row).to_be_visible(5000)
+    page.mouse.click(0, 0, delay=5000)
 
 
 def test_no_duration(page):
@@ -358,7 +359,7 @@ def test_a_cited_bug(page):
         ("test_first_head", 5),
         ("test_underscored", 11),
         ("test_fraction", 16),
-        ("TestPicker.test_method", 39),
+        ("TestPicker.test_method", 40),
     ]
 
 
@@ -408,6 +409,7 @@ def test_a_waited_duration_shares_a_sentence_with_a_wait(docstring, ms):
         ("`15 - 6.9 = 8.1 s` past that", True),
         ("`12 - 2 - 1 = 9 s`", True),
         ("5000 ms - 1200 ms = 3800 ms", True),
+        ("`4 s + 1 s = 5 s` of the 6 s wait", True),
         ("lanes 1 - 2 = 3", False),
         ("within 5 s, 2 - 1 lanes", False),
         ("the marginal case", False),
