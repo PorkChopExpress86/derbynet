@@ -389,6 +389,11 @@ def test_a_duration_is_a_number_with_its_unit(text, ms):
         ("A bound of 3 s. The clip is 9 s long.", {3000}),
         ("Its timeout is 2 s; up to 4 s here.", {2000, 4000}),
         ("A 5 s longest clip cut it (#724).", set()),
+        ("It waited 2 s. Waiting 4 s. A deadline of 3 s.", {2000, 4000, 3000}),
+        (
+            "Is it 2 s? The bound is 3 s! The clip is 9 s; the wait is 1 s.",
+            {3000, 1000},
+        ),
     ],
 )
 def test_a_waited_duration_shares_a_sentence_with_a_wait(docstring, ms):
