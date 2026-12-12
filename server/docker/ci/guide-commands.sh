@@ -290,6 +290,18 @@ serves() { # serves <url> [curl options]
     wait_for "$1" http_ok "$@"
 }
 
+# runs_every_service [compose options]: every service the compose file
+# declares, under those options, runs, and no other.  The list comes from the
+# file: #736's media service failed CI twice, once for each stage that
+# spelled the list out (#736 retro).
+runs_every_service() {
+    local declared running
+    declared="$(docker compose "$@" config --services | sort | tr '\n' ' ')"
+    running="$(docker compose "$@" ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')"
+    [ "$running" = "$declared" ] \
+        || fail "Compose runs '${running% }', not every service it declares: '${declared% }'"
+}
+
 stage_compose_env() {
     reset_guide_state
     server_image
@@ -310,8 +322,7 @@ stage_compose_start() {
     run_guide compose-start
     serves "http://$GUIDE_HOST/index.php"
     serves "https://$GUIDE_HOST/index.php" -k
-    [ "$(docker compose ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media server ' ] \
-        || fail "Compose does not run exactly the server, Caddy and the livestream's media service (#736)"
+    runs_every_service
 }
 
 stage_plain_http() {
@@ -337,8 +348,7 @@ stage_postgres() {
     run_guide postgres
     wait_for "Postgres" healthy derbynet-postgres-1
     serves "http://$GUIDE_HOST/index.php"
-    [ "$(docker compose --profile postgres ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media postgres server ' ] \
-        || fail "Compose does not run the server, Caddy, the livestream's media service (#736) and Postgres"
+    runs_every_service --profile postgres
 }
 
 proxy_after() { # proxy_after <where> <command>

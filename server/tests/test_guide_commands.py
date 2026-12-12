@@ -1014,3 +1014,68 @@ def test_a_report_comes_before_each_compose_up_and_no_other_command(tmp_path):
         "== docs/g.md:0: docker compose up -d",
         "== docs/g.md:1: docker compose --profile postgres up -d",
     ]
+
+
+@pytest.mark.parametrize(
+    ("running", "fails"),
+    [
+        ("server\ncaddy\nmedia\npostgres", False),
+        ("server\ncaddy\npostgres", True),
+        ("server\ncaddy\nmedia\npostgres\nextra", True),
+    ],
+)
+def test_every_service_the_compose_file_declares_runs_and_no_other(
+    tmp_path, running, fails
+):
+    """runs_every_service reads the list from `docker compose config
+    --services`, under the stage's options, where #736's stages spelled it
+    out and missed its media service (#736 retro)."""
+    docker = tmp_path / "docker"
+    docker.write_text(
+        r"""#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case " $* " in
+    *' config --services '*) printf 'caddy\nmedia\npostgres\nserver\n' ;;
+    *' ps --status running '*) printf '%s\n' "$STUB_RUNNING" ;;
+esac
+"""
+    )
+    docker.chmod(0o755)
+    log = tmp_path / "docker.log"
+    script = (
+        'fail() { echo "FAILED: $*" >&2; exit 1; }\n'
+        f"runs_every_service() {{\n{function_body('runs_every_service')}}}\n"
+        "runs_every_service --profile postgres\n"
+    )
+    done = subprocess.run(
+        ["bash", "-c", script],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "STUB_LOG": str(log),
+            "STUB_RUNNING": running,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == int(fails), done.stderr
+    if fails:
+        assert "not every service it declares: 'caddy media postgres server'" in (
+            done.stderr
+        )
+    assert [line.split()[:3] for line in log.read_text().splitlines()] == [
+        ["compose", "--profile", "postgres"],
+        ["compose", "--profile", "postgres"],
+    ]
+
+
+def test_a_stage_reads_the_running_services_only_through_runs_every_service():
+    """A stage that lists them by hand misses the next service (#736 retro)."""
+    text = SCRIPT.read_text()
+    body = function_body("runs_every_service")
+    assert text.count("--status running") == body.count("--status running") == 1
+    stages = {name: function_body(name) for name in arms().values()}
+    assert "runs_every_service\n" in stages["stage_compose_start"]
+    assert "runs_every_service --profile postgres\n" in stages["stage_postgres"]

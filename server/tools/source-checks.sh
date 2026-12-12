@@ -180,6 +180,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${qui
   ui/tests/test_browser_one_shot_reads.py \
   ui/tests/test_browser_stop_sending.py \
   ui/tests/test_browser_empty_fulfill.py \
+  ui/tests/test_browser_promise_waits.py \
   ui/tests/test_browser_missing_allowance.py \
   ui/tests/test_browser_clock_pause.py \
   ui/tests/test_browser_size_skips.py \
