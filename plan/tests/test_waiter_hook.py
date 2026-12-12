@@ -249,6 +249,13 @@ class Detach(unittest.TestCase):
         'echo start | setsid bash chain.sh',
         'case $x in a) nohup bash chain.sh & ;; esac',
         '/usr/bin/sudo -A /usr/bin/nohup bash chain.sh &',
+        'cd server\nnohup bash chain.sh > chain.log 2>&1',
+        '! nohup bash chain.sh',
+        'if nohup bash chain.sh; then :; fi',
+        'if false; then :; elif nohup bash chain.sh; then :; fi',
+        'if false; then :; else nohup bash chain.sh & fi',
+        'while nohup bash chain.sh; do :; done',
+        'until nohup bash chain.sh; do :; done',
     )
 
     def test_each_detach_is_refused_in_the_foreground_and_the_background(self):
@@ -274,6 +281,10 @@ class Detach(unittest.TestCase):
             'timeout 5 grep -c nohup chain.sh',
             'sudo -A ls /usr/bin/setsid',
             'echo ${disown}',
+            # A wrapper with nothing after it runs nothing.
+            'sudo -A',
+            'env -u',
+            'timeout',
         ):
             with self.subTest(command=command):
                 self.assertIsNone(decision(command))

@@ -106,9 +106,9 @@ DETACH_DEFAULT = 160
 # keywords, a variable assignment, and wrappers, with the options of theirs
 # that take a value.
 DETACHERS = {"disown", "nohup", "setsid"}
-# `||` and `&&` split as `|` and `&` do; a case arm starts after `)`; a `{`
-# after `$` opens a parameter (`${name}`), no group.
-COMMAND_START = re.compile(r"[;&|()\n]|(?<!\$)\{")
+# `||` and `&&` split as `|` and `&` do, and a case arm starts after `)`.
+# A parameter's `${name}` splits to `name}`, which runs nothing.
+COMMAND_START = re.compile(r"[;&|(){\n]")
 KEYWORDS = {"!", "if", "then", "elif", "else", "while", "until", "do", "time"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 WRAPPERS = {"command": (), "env": ("-u",), "exec": (), "nice": ("-n",),
@@ -141,7 +141,8 @@ def detacher(code):
         while words and words[0].rsplit("/", 1)[-1] in WRAPPERS:
             wrapper = words.pop(0).rsplit("/", 1)[-1]
             while words and (words[0].startswith("-") or ASSIGNMENT.match(words[0])):
-                if words.pop(0) in WRAPPERS[wrapper] and words:
+                option = words.pop(0)
+                if option in WRAPPERS[wrapper] and words:
                     words.pop(0)
             if wrapper == "timeout" and words:
                 words.pop(0)
