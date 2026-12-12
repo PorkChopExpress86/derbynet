@@ -1409,6 +1409,20 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
         ('awk "{print 3}"', None),
         ("awk -f p.awk f", None),
         ("echo x # awk 'NR > 1'", None),
+        # A value's quotes, escapes and `$(...)`, as word_end() reads them.
+        ('awk -v p="a\\"b c" \'P\'', "P"),
+        ('awk -v p="$(f "a b")" \'P\'', "P"),
+        ("awk -v p=\"x y\" 'P'", "P"),
+        ("awk -v p=$(f a) 'P'", "P"),
+        ("awk -v p=$(f \\) a) 'P'", "P"),
+        ("awk -v p=$(f ')' a) 'P'", "P"),
+        ("awk -v p=$(f \"a)\" b) 'P'", "P"),
+        ("awk -v p=$( (f a) ) 'P'", "P"),
+        ("awk -v p=a\\ b 'P'", "P"),
+        ('awk -v p="x', None),
+        ("awk -v p=$(f", None),
+        ("awk -v p=$(f ')", None),
+        ("awk -F'x", None),
     ],
 )
 def test_an_awk_program_is_read_after_its_options(command, program):
