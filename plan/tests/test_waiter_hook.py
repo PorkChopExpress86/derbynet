@@ -218,5 +218,77 @@ class MonitorWatch(unittest.TestCase):
         self.assertEqual(matchers, [['Bash', 'Monitor']])
 
 
+class Detach(unittest.TestCase):
+    """A run that `disown`, `nohup` or `setsid` detaches has no task id to
+    stop and sends no notification: #743's last mutation chain ran with `&`
+    and `disown`, and its log was polled (#743 retro)."""
+
+    # #743's chain as its retro list tells it, and the other two words.
+    DETACHED = (
+        'bash ~/.cache/derbynet-drafts/743/chain3.sh > ~/.cache/derbynet-drafts/743/chain3.log '
+        '2>&1 & disown',
+        'nohup bash chain.sh > chain.log 2>&1 &',
+        'cd server && /usr/bin/setsid bash chain.sh > chain.log 2>&1 < /dev/null &',
+        'bash chain.sh &\ndisown %1',
+        # Each place a command starts, and each wrapper the hook reads past.
+        'timeout 600 nohup bash chain.sh > chain.log 2>&1 &',
+        'timeout -k 5 --signal=INT 10m setsid bash chain.sh &',
+        'sudo -A -u root setsid bash chain.sh &',
+        'LOG=chain.log nohup bash chain.sh &',
+        'env -u DISPLAY LOG=chain.log nohup bash chain.sh &',
+        'exec nohup bash chain.sh',
+        'command nohup bash chain.sh &',
+        'nice -n 10 nohup bash chain.sh &',
+        'time nohup bash chain.sh',
+        '(nohup bash chain.sh &)',
+        '{ nohup bash chain.sh & }',
+        'pid=$(setsid bash chain.sh & echo $!)',
+        'if true; then disown; fi',
+        'for x in 1; do nohup bash chain.sh & done',
+        'false || nohup bash chain.sh &',
+        'echo start | setsid bash chain.sh',
+        'case $x in a) nohup bash chain.sh & ;; esac',
+        '/usr/bin/sudo -A /usr/bin/nohup bash chain.sh &',
+        'cd server\nnohup bash chain.sh > chain.log 2>&1',
+        '! nohup bash chain.sh',
+        'if nohup bash chain.sh; then :; fi',
+        'if false; then :; elif nohup bash chain.sh; then :; fi',
+        'if false; then :; else nohup bash chain.sh & fi',
+        'while nohup bash chain.sh; do :; done',
+        'until nohup bash chain.sh; do :; done',
+    )
+
+    def test_each_detach_is_refused_in_the_foreground_and_the_background(self):
+        for command in self.DETACHED:
+            for background in (False, True):
+                with self.subTest(command=command, background=background):
+                    self.assertEqual(decision(command, background=background), 'deny')
+
+    def test_the_words_in_a_string_a_heredoc_a_comment_or_a_name_run(self):
+        for command in (
+            'git commit -m "start it with run_in_background, not disown"',
+            "grep -n 'nohup' chain.sh",
+            "cat > note <<'EOF'\nsetsid bash chain.sh &\nEOF",
+            'bash chain.sh  # no nohup here',
+            'cat nohup.out test_setsid.py my-disown',
+            'server/tools/detach.sh ~/.cache/derbynet-drafts/743/chain.log bash chain.sh',
+            # A word that is an argument, not the command (PR 749's review).
+            'grep -n disown plan/AGENT-BRIEF.md | cut -c1-300',
+            'grep -rn setsid server/tools/detach.sh',
+            'git log -S nohup --oneline',
+            'git log --grep=disown --oneline',
+            'rm /tmp/nohup',
+            'timeout 5 grep -c nohup chain.sh',
+            'sudo -A ls /usr/bin/setsid',
+            'echo ${disown}',
+            # A wrapper with nothing after it runs nothing.
+            'sudo -A',
+            'env -u',
+            'timeout',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(decision(command))
+
+
 if __name__ == '__main__':
     unittest.main()
