@@ -45,9 +45,11 @@ SECRET = "media-s3cr3t"
 WIDTH, HEIGHT, FPS = 640, 480, 30
 # livestream.js's LIVESTREAM_RETRY_MS.
 RETRY_MS = 2000
-# How long the page may take to show the waiting text once the camera stops;
-# the PR body gives its slack.
-STOPPED_MS = 15000
+# How long the page may take to show the waiting text once the camera stops:
+# 6.4 s in each of 5 runs at PR 737's fbeb9076 (the connection goes
+# `disconnected`, then the page shows the text at once), with room for a
+# loaded machine.
+STOPPED_MS = 10000
 # The window the page's offers are counted over while no camera publishes.
 WINDOW_MS = 7000
 WAITING = "Waiting for the livestream to start..."
@@ -381,6 +383,9 @@ def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login,
         picker(page).select_option("remote")
     assert ended.value.url.endswith(offered.value.headers["location"]), ended.value.url
     assert ended.value.response().status == 204
+    # The Remote Camera's choice is remembered beside the livestream's.
+    page.reload()
+    expect(picker(page)).to_have_value("remote")
     picker(page).select_option("livestream")
     shows_live(page)
 

@@ -399,9 +399,10 @@ function open_remote_camera(remember, source) {
   }
   if (source == LIVESTREAM) {
     // A stream that stops shows the waiting text again until it is back.
+    // A closed Livestream calls back no more (livestream.js), so its
+    // waiting text needs no check of `opening`.
     g_remote_poller = new Livestream(g_replay_config.livestream_url, g_replay_config.csrf_token,
                                      on_stream, function () {
-                                       if (opening != g_open_count) return;
                                        show_waiting(LIVESTREAM);
                                        show_stream_info('');
                                      });
@@ -622,10 +623,9 @@ function start_camera_test(ladder) {
   if (replay_busy() || replay_el('replay-setup').hidden) return;
   var device_id = replay_el('device-picker').value;
   if (!device_id) return;
-  // The camera's app sets a livestream's size and frame rate, so there is
-  // no ladder to climb (#736).
+  // The camera's app sets a livestream's size and frame rate, so its
+  // ladder button is disabled (on_device_selection, #736).
   var livestream = device_id == LIVESTREAM;
-  if (ladder && livestream) return;
   var remote = device_id == REMOTE || livestream;
   var stream = g_stream;
   var track = stream && stream.getVideoTracks()[0];
