@@ -1031,11 +1031,9 @@ BODY_667 = ("## Why\n\nThe replay operator's clip should run from 1 s before the
             "| where | claim | assert that reads it |\n|---|---|---|\n"
             "| test_snapshot.py:192 `module` | two references | test_snapshot.py:286 |\n\n"
             "</details>\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n")
-BODY_748 = ("## Why\nPart of #61: the replay page times a clip by when frames arrive.\n\n"
-            "## What changed\n- A Django-only replay setting.\n")
 EMPTY_PART_OF = ('"Part of #61" with nothing under ## Still open: the merge leaves #61 open '
-                 'with nothing left on it; write "Closes #61", or list what stays open under '
-                 '## Still open (#665 and #744 retros)')
+                 'with nothing left on it; write "Closes #61", or list what stays open '
+                 '(#665 retro)')
 
 
 class PartOfOverNothing(IssueStandIn, unittest.TestCase):
@@ -1071,7 +1069,8 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
         """PR 748 said "Part of #744" with every box done and no Still open,
         so its merge left #744 open and the lead closed it by hand (#744
         retro). It passes with "Closes #61", or with a line under Still open."""
-        body = evidence(KEYS) + BODY_748
+        body = evidence(KEYS) + ('## Why\nPart of #61: the replay page times a clip by when '
+                                 'frames arrive.\n\n## What changed\n- A Django-only setting.\n')
         done = self.check(body, link=False)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:], [EMPTY_PART_OF])
@@ -1083,7 +1082,7 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
                                  done.stdout + done.stderr)
 
     def test_a_retro_body_checked_with_no_issue_is_not_read_for_it(self):
-        (self.tmp / 'body.md').write_text(BODY_748)
+        (self.tmp / 'body.md').write_text('## Why\n\nPart of #61, its retro.\n')
         done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
                                str(self.tmp / 'body.md')],
                               capture_output=True, text=True, env=self.env)

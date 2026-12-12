@@ -1378,7 +1378,7 @@ def main(argv: list[str]) -> int:
     if empty_part_of:
         print(f"\"Part of #{args.issue}\" with nothing under ## Still open: the merge leaves "
               f"#{args.issue} open with nothing left on it; write \"Closes #{args.issue}\", or "
-              "list what stays open under ## Still open (#665 and #744 retros)")
+              "list what stays open (#665 retro)")
     stale_heads = stale_headers(body, head, chain)
     for line in stale_heads:
         print(f"hand-off head not the PR's, {line}")
