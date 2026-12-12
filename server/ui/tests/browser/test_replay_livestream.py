@@ -425,7 +425,7 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
     measures the Remote Camera's, with the link's figures, and offers no
     ladder, since the camera's app sets the size and frame rate. The
     stream passes every check (#742): it comes at 15 fps, the Frame rate
-    picker's lowest, which a loaded machine keeps to."""
+    picker's lowest, as #742's Risks allows for a loaded machine."""
     rate = 15
     camera.start(rate=rate)
     page = login("RaceCoordinator")
@@ -460,7 +460,8 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     frame and for one started while it plays. With Livestream picked the
     picker is disabled: until the first frame it shows the size it showed,
     and then the size the stream delivers alone. The stream comes at 15
-    fps, the Frame rate picker's lowest, which a loaded machine keeps to."""
+    fps, the Frame rate picker's lowest, as #742's Risks allows for a
+    loaded machine."""
     (width, height), rate = (1280, 720), 15
     page = login("RaceCoordinator")
     open_replay(page)
@@ -493,14 +494,87 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     expect(resolution).to_be_enabled()
 
 
+def encode(path: Path, size: tuple[int, int], rate: int, seconds: float):
+    """Encodes `seconds` of the test pattern at `size` to `path`, as
+    `ffmpeg()` publishes it."""
+    subprocess.run(
+        [
+            tool("ffmpeg"), "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"testsrc2=size={size[0]}x{size[1]}:rate={rate}",
+            "-t", str(seconds),
+            "-c:v", "libx264", "-profile:v", "high", "-preset", "ultrafast",
+            "-bf", "0", "-g", str(rate), "-pix_fmt", "yuv420p", "-f", "mpegts",
+            str(path),
+        ],
+        check=True,
+        timeout=120,
+    )  # fmt: skip
+
+
+@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_livestream_that_changes_size_mid_test_fails_its_size_check(
+    media, login, keyed, tmp_path
+):
+    """#742's Out of scope: the test goes by the size it read when it
+    started. One publish sends 1280 x 720 for `first_s`, then 960 x 540;
+    the test, started before the publish with its window stretched to
+    `window_ms`, measures from the first frame, so its Setting names
+    1280 x 720 and it fails "The camera sent a different size.", the
+    window's last frames being 960 x 540.
+
+    Slack: the first frame must come within `first_s` of the publish,
+    which the stream info line showing 1280x720 asserts, and the window,
+    which starts at that frame, must outlast `first_s`, which `window_ms`
+    does whenever the first frame comes in time."""
+    rate, first_s, window_ms = 15, 8, 15000
+    first, second = tmp_path / "first.ts", tmp_path / "second.ts"
+    encode(first, (1280, 720), rate, first_s)
+    encode(second, (960, 540), rate, 30)
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    page.get_by_label("Frame rate").select_option(str(rate))
+    page.evaluate(f"CAMERA_TEST_MS = {window_ms}")
+    page.locator("#camera-test-one").click()
+    publish = subprocess.Popen(
+        [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re"]
+        + ["-i", f"concat:{first}|{second}", "-c", "copy", "-f", "flv"]
+        + [media.url(KEY)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        expect(stream_info(page)).to_have_text("1280x720", timeout=first_s * 1000)
+        row = page.locator("#camera-test-results tbody tr")
+        expect(row).to_have_attribute(
+            "data-result", "fail", timeout=first_s * 1000 + window_ms + 20000
+        )
+        expect(row.locator("[data-field=setting]")).to_have_text(
+            f"1280 × 720, {rate} fps"
+        )
+        expect(row.locator("[data-field=delivered]")).to_have_text(
+            re.compile(r"^960 × 540, ")
+        )
+        expect(row.locator("[data-field=result]")).to_contain_text(
+            "The camera sent a different size."
+        )
+    finally:
+        publish.terminate()
+        publish.wait(10)
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_camera_test_that_gets_no_livestream_names_the_pickers_size(
     media, login, keyed
 ):
     """A livestream that sends no frame has no size to name: the camera test
     names the Resolution picker's size, as before #742, and the setting
-    fails its size check, which a size of 0 × 0 would pass. The page's
-    20 s wait for a first frame is cut to 1 s."""
+    fails its size check, which a size of 0 × 0 would pass.
+
+    Slack: the page's wait for a first frame is cut to 1 s, and the test
+    waits 30 s for the row, as the camera tests beside it wait for theirs,
+    which leaves 29 s."""
     rate = 15
     page = login("RaceCoordinator")
     open_replay(page)
@@ -509,7 +583,7 @@ def test_a_camera_test_that_gets_no_livestream_names_the_pickers_size(
     page.evaluate("CAMERA_FIRST_FRAME_MS = 1000")
     page.locator("#camera-test-one").click()
     row = page.locator("#camera-test-results tbody tr")
-    expect(row).to_have_attribute("data-result", "fail", timeout=10000)
+    expect(row).to_have_attribute("data-result", "fail", timeout=30000)
     expect(row.locator("[data-field=setting]")).to_have_text(
         f"{WIDTH} × {HEIGHT}, {rate} fps"
     )

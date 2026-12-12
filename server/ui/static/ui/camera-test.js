@@ -22,7 +22,7 @@ var CAMERA_SETTLE_MS = 40000;
 var CAMERA_STATS_MS = 3000;
 
 function empty_measurement() {
-  return {width: 0, height: 0, frame_rate: 0, frame_rate_measured: true, settle_waited: false,
+  return {width: 0, height: 0, first: null, frame_rate: 0, frame_rate_measured: true, settle_waited: false,
           settle_ms: null, ring_rate: 0, ring_rate_measured: true, ring_bytes: 0,
           exposure_control: false, link: null, camera: null};
 }
@@ -221,8 +221,8 @@ function measure_camera(stream, connection, ms, options) {
   video.play().catch(function () {});
   var counts_frames = typeof video.requestVideoFrameCallback == 'function';
   // A livestream comes at the size the camera's app sends, which the
-  // setting then takes (`own_size`, replay.js), so it waits for no size
-  // (#742).
+  // setting then takes from the first frame measured (`own_size`, `first`,
+  // replay.js), so it waits for no size (#742).
   var waits = !!connection && counts_frames && !options.own_size;
 
   function stats() { return connection ? connection.getStats() : Promise.resolve(null); }
@@ -297,6 +297,7 @@ function measure_camera(stream, connection, ms, options) {
           return {
             width: width,
             height: height,
+            first: {width: start.width, height: start.height},
             frame_rate: counts_frames ? (seconds > 0 ? (last.presented - start.presented) / seconds : 0)
               : (settings.frameRate || 0),
             frame_rate_measured: counts_frames,

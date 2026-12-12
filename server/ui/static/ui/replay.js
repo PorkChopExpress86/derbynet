@@ -635,7 +635,7 @@ function start_camera_test(ladder) {
   if (!device_id) return;
   // The camera's app sets a livestream's size and frame rate, so its
   // ladder button is disabled (on_device_selection, #736), and its setting
-  // takes the size the stream delivered (#742).
+  // takes the size of the first frame the test measured (#742).
   var livestream = device_id == LIVESTREAM;
   var remote = device_id == REMOTE || livestream;
   var stream = g_stream;
@@ -674,7 +674,7 @@ function start_camera_test(ladder) {
       if (m.exposure_control) replay_el('camera-test-exposure').hidden = false;
       // A livestream that sent no frame keeps the picker's size, which its
       // size check then fails.
-      if (livestream && m.width) setting = {width: m.width, height: m.height, frameRate: setting.frameRate};
+      if (livestream && m.first) setting = {width: m.first.width, height: m.first.height, frameRate: setting.frameRate};
       results.push({setting: setting, measurement: m});
       step(index + 1);
     });
