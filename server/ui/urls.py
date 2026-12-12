@@ -20,6 +20,7 @@ urlpatterns = [
     path("", include("ui.exports.urls")),
     path("", include("ui.imports.urls")),
     path("", include("ui.timer.urls")),
+    path("", include("ui.replay.urls")),
     path("", include("ui.kiosk_pages.urls")),
     path("", include("ui.vote.urls")),
     path("", include("ui.settings_page.urls")),

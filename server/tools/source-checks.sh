@@ -161,6 +161,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${qui
   tests/test_guide_commands.py \
   tests/test_workflow_contexts.py \
   tests/test_readme_compose.py \
+  tests/test_media_pins.py \
   tests/test_pipefail_pipes.py \
   tests/test_subshell_state.py \
   tests/test_silent_curl.py \

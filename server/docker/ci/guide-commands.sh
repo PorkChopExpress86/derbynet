@@ -310,8 +310,8 @@ stage_compose_start() {
     run_guide compose-start
     serves "http://$GUIDE_HOST/index.php"
     serves "https://$GUIDE_HOST/index.php" -k
-    [ "$(docker compose ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy server ' ] \
-        || fail "Compose does not run exactly the server and Caddy"
+    [ "$(docker compose ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media server ' ] \
+        || fail "Compose does not run exactly the server, Caddy and the livestream's media service (#736)"
 }
 
 stage_plain_http() {
@@ -337,8 +337,8 @@ stage_postgres() {
     run_guide postgres
     wait_for "Postgres" healthy derbynet-postgres-1
     serves "http://$GUIDE_HOST/index.php"
-    [ "$(docker compose --profile postgres ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy postgres server ' ] \
-        || fail "Compose does not run the server, Caddy and Postgres"
+    [ "$(docker compose --profile postgres ps --status running --format '{{.Service}}' | sort | tr '\n' ' ')" = 'caddy media postgres server ' ] \
+        || fail "Compose does not run the server, Caddy, the livestream's media service (#736) and Postgres"
 }
 
 proxy_after() { # proxy_after <where> <command>

@@ -9,6 +9,7 @@
 <script src="{% static 'ui/vendor/adapter-9.0.6.js' %}"></script>
 <script src="{% static 'ui/message-poller.js' %}"></script>
 <script src="{% static 'ui/viewer-signaling.js' %}"></script>
+<script src="{% static 'ui/livestream.js' %}"></script>
 <script src="{% static 'ui/video-capture.js' %}"></script>
 <script src="{% static 'ui/circular-frame-buffer.js' %}"></script>
 <script src="{% static 'ui/video-device-picker.js' %}"></script>
@@ -70,10 +71,11 @@
           <p class="text-sm text-ink-muted">For moving cars, frame rate matters more than resolution: a replay plays at the replay rate, half speed by default, so a 60 fps clip shows 30 frames a second and a 30 fps clip 15. Motion blur comes from the camera's shutter time, so more light on the finish line gives sharper cars.</p>
           <div class="flex flex-col gap-2 sm:flex-row">
             <button type="button" id="camera-test-one" data-action="camera-test" class="min-h-12 rounded-xl border border-line bg-surface px-4 font-semibold">Test this setting</button>
-            <button type="button" id="camera-test-ladder" data-action="camera-find" class="min-h-12 rounded-xl border border-line bg-surface px-4 font-semibold">Find the best setting</button>
+            <button type="button" id="camera-test-ladder" data-action="camera-find" class="min-h-12 rounded-xl border border-line bg-surface px-4 font-semibold disabled:opacity-60">Find the best setting</button>
           </div>
           <p id="camera-test-status" role="status" class="text-sm font-medium" data-camera-test-status></p>
           <p id="camera-test-remote-note" class="text-sm text-ink-muted" hidden>The video goes straight from the camera to this station, so the link measured is that path, not the server.</p>
+          <p id="camera-test-livestream-note" class="text-sm text-ink-muted" hidden>The camera's app sets the livestream's size and frame rate, so the test checks the stream against the resolution and frame rate picked above, and there is no best setting to find. The link measured is the one from the server to this station.</p>
           <p id="camera-test-exposure" class="text-sm text-ink-muted" hidden>This camera reports an exposure control. This page does not set it yet.</p>
           <div id="camera-test-region" class="overflow-x-auto" tabindex="0" role="region" aria-label="Camera test results" hidden>
             <table id="camera-test-results" class="w-full min-w-[32rem] text-left text-sm [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td:last-child]:min-w-48 [&_tbody_tr]:border-t [&_tbody_tr]:border-line [&_th]:px-2 [&_th]:py-1 [&_th]:font-medium" data-camera-test><thead></thead><tbody></tbody></table>

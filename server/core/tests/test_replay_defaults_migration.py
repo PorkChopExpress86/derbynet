@@ -5,7 +5,6 @@ import pytest
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
-from core.models import RaceSettings
 from core.tests.factories import EventFactory
 
 BEFORE = [("core", "0006_track_length_fraction")]
@@ -34,8 +33,13 @@ def test_old_defaults_take_the_new_ones_and_chosen_values_stay(stored, migrated)
     executor = MigrationExecutor(connection)
     executor.loader.build_graph()
     executor.migrate(AFTER)
-
-    row = RaceSettings.objects.get(event=event)
+    # The model as 0007 left it, since later migrations add columns the
+    # current model reads, which are put back after (#736).
+    New = executor.loader.project_state(AFTER).apps.get_model("core", "RaceSettings")
+    row = New.objects.get(event_id=event.pk)
+    executor = MigrationExecutor(connection)
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())
     assert row.replay_post_roll_ms == migrated[0]
     assert row.replay_max_clip_ms == migrated[1]
     assert row.replay_pre_roll_ms == 1000

@@ -102,7 +102,8 @@
 #   readme-compose
 #              the top-level README's Compose example and commands, run as
 #              written, serve HTTPS trusted through Caddy's root (D107);
-#              docker compose is 2.23.1 or later
+#              its media service takes RTMP only on the stream key's path
+#              (#736); docker compose is 2.23.1 or later
 #   acme       with DERBYNET_DOMAIN and DERBYNET_ACME_CA, Caddy gets a
 #              certificate for the domain from Pebble, over a pair in tls/
 #              (D119, D121)
@@ -986,7 +987,45 @@ check_readme_compose() {
     "${compose[@]}" exec -T server sh -c "! find /var/lib/derbynet \\( ! -uid $(id -u) -o ! -gid $(id -g) \\) -print | grep ." \
         || fail "files on the volume are not the host user's"
     [ "$("${compose[@]}" exec -T server printenv TZ)" = America/Chicago ] || fail "TZ is not .env's"
+    readme_media "$lan" "$https" "$work/root.crt" "${compose[@]}"
     "${compose[@]}" down --volumes
+}
+
+# readme_media <lan> <https host:port> <root.crt> <compose...>: the
+# README's media service (#736) takes a camera's RTMP on port 1935 of the
+# LAN address only on the path of the event's stream key, which it asks the
+# server about through the compose network, with the secret the README's
+# commands write into .env; a publish to another path is refused, and a
+# caller through Caddy without the secret gets no answer.  ffmpeg is the
+# dev image's.
+readme_media() {
+    local lan="$1" https="$2" root="$3" key=readme-key-0001 log code
+    shift 3
+    local compose=("$@")
+    in_dev curl -fsS -m 30 --cacert "$root" -o /dev/null \
+        --data 'action=setup.nodata&ez-new=readme' "https://$https/action.php" \
+        || fail "the server set up no event"
+    "${compose[@]}" exec -T -u derbynet server python manage.py shell -c \
+        "from core.models import RaceSettings; RaceSettings.objects.update(replay_livestream_key='$key')" \
+        || fail "the stream key was not set"
+    say "the server answers the media service's question only with the secret .env gives it"
+    code="$(in_dev curl -sS -m 30 --cacert "$root" -o /dev/null -w '%{http_code}' \
+        --data "{\"action\":\"publish\",\"protocol\":\"rtmp\",\"path\":\"live/$key\"}" \
+        "https://$https/livestream/auth")"
+    [ "$code" = 403 ] || fail "a caller without the secret got $code from /livestream/auth"
+    say "ffmpeg publishes to rtmp://$lan:1935/live/other, then to live/$key"
+    local publish=(ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=640x480:rate=30
+                   -t 3 -c:v libx264 -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -f flv)
+    ! in_dev "${publish[@]}" "rtmp://$lan:1935/live/other" \
+        || fail "the media service took a publish to live/other"
+    in_dev "${publish[@]}" "rtmp://$lan:1935/live/$key" \
+        || fail "the media service refused a publish to live/$key"
+    log="$("${compose[@]}" logs --no-log-prefix media 2>&1)"
+    grep -E 'failed to authenticate|is publishing to path' <<<"$log" || true
+    [[ "$log" == *"failed to authenticate: server replied with code 401"* ]] \
+        || fail "the media service logged no refusal from the server"
+    [[ "$log" == *"is publishing to path 'live/$key'"* ]] \
+        || fail "the media service logged no publish to live/$key"
 }
 
 # DERBYNET_DOMAIN gets a certificate from an ACME server (D119, D121):

@@ -4,6 +4,13 @@
 # DerbyNet's replay page, can open like a USB webcam. Run it on the machine
 # that shows the replay page. Ubuntu or Debian with systemd.
 #
+# A server run from the README's compose file needs none of this: its media
+# service takes the camera's stream, and the replay page offers it as
+# Livestream once the settings page's Replay section has a livestream key
+# (the replay-livestream-key setting, #736; docs/install-docker.md, "Stream
+# from an action camera"). This script is for a replay machine whose server
+# runs no media service.
+#
 #   livestream-camera.sh install    one-time setup; asks for sudo
 #   livestream-camera.sh status     is it running, is a stream connected
 #   livestream-camera.sh restart    drop the stream and listen again

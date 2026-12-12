@@ -90,7 +90,7 @@ On the computer running the containers, open <http://localhost/> in a browser.
 
 The first visit opens Set-Up, which creates the first event. After that, the server asks for a login. A new install has default roles and passwords, and every page warns a logged-in user until you change them. See [Roles and passwords](roles-and-passwords.md).
 
-Phones and other computers open the server by the address in `.env`, such as `http://192.168.1.20/`. If a phone cannot reach the server, check that the computer's firewall lets in ports 80 and 443. If Windows asks whether to let Docker Desktop through its firewall on private networks, allow it.
+Phones and other computers open the server by the address in `.env`, such as `http://192.168.1.20/`. If a phone cannot reach the server, check that the computer's firewall lets in ports 80 and 443 (and 1935 and UDP 8189 for a livestreaming camera). If Windows asks whether to let Docker Desktop through its firewall on private networks, allow it.
 
 The browser timer, the replay page, and the live camera at check-in need the HTTPS address, such as `https://192.168.1.20/`. Install Caddy's certificate authority on each phone once, from `http://192.168.1.20/derbynet-ca.crt`, and the phone then trusts it with no warning. [Secure contexts](secure-contexts.md) says how, on iPhone, Android and a laptop.
 
@@ -138,6 +138,25 @@ On a Mac or Windows laptop, use the browser timer. Docker Desktop cannot pass a 
 
 On a Linux server, either client works. `derby-timer.jar` runs on the host, outside the container, and connects to `http://localhost/`.
 
+## Stream from an action camera
+
+A camera that streams RTMP, such as an action camera streaming from its phone app, can be the replay camera with nothing installed on the replay computer (#736). The Compose file's `media` service takes the stream, and the replay page plays it through the server.
+
+The media service sends a secret with each question it asks the server, and the server answers no one else; with no secret, the replay page offers no livestream. The README's commands write one into `.env`. An install from before them adds it, in the folder holding `compose.yaml`:
+
+```sh
+echo "DERBYNET_MEDIA_SECRET=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" >> .env
+docker compose up -d
+```
+
+Then:
+
+1. On the settings page, under Replay, press New key. The page then shows the address to type into the camera's app, such as `rtmp://192.168.1.20:1935/live/<key>`. A key you type instead is 16 to 64 letters, digits, `-` and `_`.
+2. Start the camera's livestream to that address. The media service takes a stream only on the key's path, and refuses any other.
+3. On the replay page, choose Livestream as the camera, and pick the resolution and frame rate the camera's app sends. The page shows "Waiting for the livestream to start..." until the stream arrives, and again whenever it stops, such as when the camera's battery runs out; it plays the stream again when it comes back.
+
+The camera's stream reaches the media service on TCP port 1935, and the replay page gets it over UDP port 8189, so the computer's firewall must let in both. The media service passes the camera's H.264 through unchanged, and closes the replay page's connection at the stream's first B-frame, which WebRTC cannot carry, so a camera whose stream has B-frames shows the waiting text again within seconds. Anyone who reads the key from the settings page can stream in its place, so press New key again to shut out an old one.
+
 ## HTTPS and the certificate
 
 Caddy serves HTTPS on port 443, and plain HTTP on port 80, and passes both to the server (D107, D117). Plain HTTP never redirects to HTTPS: kiosks, `derby-timer.jar`, and the Raspberry Pi scripts use `http://`.
@@ -183,7 +202,7 @@ The server reads these variables. With Compose, put each in `.env` when the Comp
 | `POSTGRES_PASSWORD` | `derbynet` | The Postgres password under the `postgres` profile. Set it before the first start. |
 | `DJANGO_SECRET_KEY` | unset | The server's secret key. Unset, the server makes one on the volume on its first start. |
 
-Caddy reads these, from `.env`:
+Caddy and the media service read these, from `.env`:
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -191,6 +210,10 @@ Caddy reads these, from `.env`:
 | `DERBYNET_DOMAIN` | unset | A domain name for a Let's Encrypt certificate. |
 | `DERBYNET_ACME_CA` | Let's Encrypt | Another ACME server's directory URL. |
 | `DERBYNET_HTTP_PORT`, `DERBYNET_HTTPS_PORT` | `80`, `443` | The ports Caddy publishes. |
+| `DERBYNET_MEDIA_SECRET` | none | The secret the media service sends with each question it asks the server about a livestream; with none, there is no livestream (#736). |
+| `DERBYNET_RTMP_HOST` | the first `DERBYNET_ADDRESS` | The name the settings page gives the camera's app for its livestream, such as `rtmp.example.com`, which must resolve to this computer (#736). |
+| `DERBYNET_RTMP_PORT` | `1935` | The port the media service takes a camera's RTMP livestream on (#736). |
+| `DERBYNET_WEBRTC_PORT` | `8189` | The UDP port the media service sends the livestream to the replay page on. |
 
 ## Use your own proxy
 

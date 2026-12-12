@@ -58,16 +58,24 @@ def save(request):
     event = _event(request)
     key = request.POST.get("key", "")
     error = ""
+    setting = settings_page.BY_KEY.get(key)
+    takes_new_key = setting is not None and setting.kind is Kind.LIVESTREAM_KEY
     try:
-        settings_page.save_field(event, key, request.POST.get("value", ""))
+        if takes_new_key and request.POST.get("new-key"):
+            settings_page.save_new_livestream_key(event)
+        else:
+            settings_page.save_field(event, key, request.POST.get("value", ""))
     except SaveRefused as refused:
         error = refused.description
-    setting = settings_page.BY_KEY.get(key)
     if setting is None:
         return HttpResponse(status=400)
     view = state.field_view(event, setting)
     view.saved, view.error = not error, error
-    if error and setting.kind in (Kind.DIRECTORY, Kind.ICE_SERVERS):
+    if error and setting.kind in (
+        Kind.DIRECTORY,
+        Kind.ICE_SERVERS,
+        Kind.LIVESTREAM_KEY,
+    ):
         # The refused text stays in the field, to be corrected.
         view.value = request.POST.get("value", "")
     if error and setting.kind is Kind.DIRECTORY:

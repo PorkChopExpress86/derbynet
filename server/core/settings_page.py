@@ -15,7 +15,8 @@ Three things differ from `settings.php`, each for #48's or #241's scope:
 - the replay pre-roll, the post-roll and the longest clip are Django-only
   settings (D18, D159),
   written to `RaceSettings` directly, since no legacy key holds them, and
-  so are the ICE servers (D76, #241), one URL per line, STUN only;
+  so are the ICE servers (D76, #241), one URL per line, STUN only, and the
+  livestream's stream key (#736);
 - the car numbering's two controls each save on their own, where PHP's
   page posts both as one `car-numbering` value.
 """
@@ -34,7 +35,7 @@ from core.services import lock_race_state
 from core.settings_form import FORM_SETTINGS, SETTINGS_WRITE, apply_form
 from core.setup_event import inside
 from media.slides import DEFAULT_IMAGE_SET, IMAGE_SETS
-from racing.services import replay
+from racing.services import livestream, replay
 
 
 class Kind(Enum):
@@ -49,6 +50,8 @@ class Kind(Enum):
     # The replay ICE servers' text area, one URL per line, checked by
     # `replay.ice_servers_text` (#241).
     ICE_SERVERS = "ice-servers"
+    # The livestream's stream key, with a button for a new one (#736).
+    LIVESTREAM_KEY = "livestream-key"
 
 
 class Section(Enum):
@@ -427,6 +430,16 @@ FIELDS: tuple[Field, ...] = (
         " servers are not taken yet, since they need a password.",
         model_field="replay_ice_servers",
     ),
+    Field(
+        "replay-livestream-key",
+        Section.REPLAY,
+        Kind.LIVESTREAM_KEY,
+        "Livestream key",
+        "A camera that streams RTMP, such as an action camera's app, streams"
+        " to the address below, and the replay page offers it as Livestream."
+        " Leave it empty to turn the livestream off.",
+        model_field="replay_livestream_key",
+    ),
 )
 
 BY_KEY: dict[str, Field] = {setting.key: setting for setting in FIELDS}
@@ -547,6 +560,11 @@ def _model_value(setting: Field, raw: str):
             return replay.ice_servers_text(raw)
         except replay.IceServersRefused as refused:
             raise SaveRefused("bad-server", f"{setting.label}: {refused}") from None
+    if setting.kind is Kind.LIVESTREAM_KEY:
+        try:
+            return livestream.key_text(raw)
+        except livestream.KeyRefused as refused:
+            raise SaveRefused("bad-key", f"{setting.label}: {refused}") from None
     return int(_milliseconds(_decimal(raw, setting)))
 
 
@@ -567,6 +585,11 @@ def save_field(event: Event, key: str, raw: str) -> None:
             )
         else:
             _apply(event, _post_for(setting, raw))
+
+
+def save_new_livestream_key(event: Event) -> None:
+    """The livestream key field's New key button: a new random key."""
+    save_field(event, "replay-livestream-key", livestream.new_key())
 
 
 def save_lane_colors(event: Event, colors: Sequence[str]) -> None:
@@ -595,6 +618,8 @@ def value_of(
     if setting.kind is Kind.ICE_SERVERS:
         # One URL per line, however the stored text separates them.
         return "\n".join(replay.ice_urls(getattr(event_settings, setting.model_field)))
+    if setting.kind is Kind.LIVESTREAM_KEY:
+        return getattr(event_settings, setting.model_field)
     if setting.model_field:
         return _seconds(getattr(event_settings, setting.model_field))
     if setting.key in CAR_NUMBERING_KEYS:

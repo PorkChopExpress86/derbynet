@@ -322,3 +322,18 @@ NGINX_CONF = Path("/etc/nginx/nginx.conf")
 # PHP's DERBYNET_FACEDETECT autocrop hook: an executable that takes an image
 # path and prints `x y width height`. Unset, OpenCV finds the face.
 FACE_DETECT_COMMAND = os.environ.get("DERBYNET_FACEDETECT", "")
+
+# The livestream (#736): the media service's WHEP address, which only this
+# server reaches, such as http://media:8889 in the compose files; empty, the
+# replay page offers no livestream. The host and the RTMP port make the
+# address the settings page shows for the camera's app: DERBYNET_RTMP_HOST,
+# a name that resolves to the server, or else the first DERBYNET_ADDRESS,
+# the address the README's compose file gives Caddy.
+LIVESTREAM_MEDIA_URL = os.environ.get("DERBYNET_MEDIA_URL", "").strip().rstrip("/")
+# The secret the media service sends with its auth questions; with none,
+# no question is answered, and the replay page offers no livestream.
+LIVESTREAM_MEDIA_SECRET = os.environ.get("DERBYNET_MEDIA_SECRET", "").strip()
+LIVESTREAM_ADDRESS = os.environ.get("DERBYNET_RTMP_HOST", "").strip() or next(
+    iter(_env_list("DERBYNET_ADDRESS", "")), ""
+)
+LIVESTREAM_RTMP_PORT = os.environ.get("DERBYNET_RTMP_PORT", "").strip() or "1935"

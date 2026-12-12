@@ -6,8 +6,9 @@
 # Playwright's Chromium and WebKit with their system libraries (WebKit for
 # `pytest --browser webkit`, #553), xmllint, ImageMagick, a JDK (build_timer
 # and the timer jar), jq, curl, git and gh, Xvfb and openbox for the verify
-# driver's headed kiosk run (bin/drive --kiosk, #554), and the pinned
-# Tailwind CLI (D149, #572).  The project's packages live in a venv on the
+# driver's headed kiosk run (bin/drive --kiosk, #554), the pinned
+# Tailwind CLI (D149, #572), and mediamtx and ffmpeg for the livestream's
+# browser tests (#736).  The project's packages live in a venv on the
 # wrapper's cache volume, not in the image.
 #
 # dev.sh builds it with PLAYWRIGHT_VERSION read from server/uv.lock, so the
@@ -50,6 +51,13 @@ RUN XDG_CACHE_HOME=/tmp/tailwind python3 -I /tmp/css_build.py fetch \
  && install -d -m 755 /opt/tailwind \
  && mv /tmp/tailwind/derbynet/tailwindcss-* /opt/tailwind/ \
  && rm -rf /tmp/tailwind /tmp/css_build.py
+# The livestream's browser tests (#736) run its media service and publish
+# to it: mediamtx at the digest the compose files pin, and a static ffmpeg
+# 9.1, one 147 MB binary, where Ubuntu's ffmpeg package is 486 MB.
+COPY --from=bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a \
+     /mediamtx /usr/local/bin/mediamtx
+COPY --from=mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 \
+     /ffmpeg /usr/local/bin/ffmpeg
 # The runtime user cannot write the standard library's folder, so each
 # process would compile what it imported again if a module lacked its
 # bytecode (#607).  After every step that downloads, so their layers are

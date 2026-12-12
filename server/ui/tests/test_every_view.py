@@ -288,10 +288,11 @@ def methods_allowed(view) -> list[str] | None:
 
 def get_only_patterns():
     """(route, view) for every URL, in any app, whose view limits its
-    methods and refuses POST."""
+    methods to GET and HEAD. A DELETE-only view, as the livestream's
+    session is (#736), is no GET view."""
     for route, callback in url_patterns():
         methods = methods_allowed(callback)
-        if methods and "POST" not in methods:
+        if methods and "GET" in methods and "POST" not in methods:
             yield route, inspect.unwrap(callback)
 
 
