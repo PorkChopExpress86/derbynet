@@ -181,7 +181,7 @@ def test_a_new_key_takes_effect_at_the_next_publish(keyed):
         basic("media", "wrong"),
         basic("other", SECRET),
         basic("media", SECRET + "x"),
-        "Bearer " + SECRET,
+        basic("media", SECRET).replace("Basic", "Bearer"),
         "Basic not-base64!",
         "Basic " + base64.b64encode(b"\xff\xfe").decode(),
     ],

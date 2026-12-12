@@ -8,21 +8,18 @@
 // media service then ends the session, and the connection goes
 // `disconnected` about 5.6 s after the last frame in Chromium (#736's probe).
 // One offer is out at a time. `waiting_cb` runs at each loss, so the page
-// shows its waiting text again; `stream_cb` gets the stream at its first
-// packet, so a stream the media service will not send over WebRTC, such as
-// H.264 with B-frames, leaves the waiting text up.
+// shows its waiting text again; `stream_cb` gets the stream at its track.
+// The media service closes a session at the stream's first B-frame, which
+// WebRTC cannot carry, so such a stream shows a moment, then the waiting
+// text again.
 'use strict';
 
 var LIVESTREAM_RETRY_MS = 2000;
-// The media service is on the LAN, so host candidates are all it needs,
-// and they gather at once; this bounds a slow gathering.
-var LIVESTREAM_GATHER_MS = 2000;
 
 function Livestream(url, csrf_token, stream_cb, waiting_cb) {
   var pc = null;
   // The Location of the WHEP session of `pc`, for its DELETE.
   var session = null;
-  var closed = false;
   var retry = 0;
 
   function end_session() {
@@ -41,37 +38,28 @@ function Livestream(url, csrf_token, stream_cb, waiting_cb) {
   }
 
   function again() {
-    if (closed) return;
     drop();
     waiting_cb();
     clearTimeout(retry);
     retry = setTimeout(connect, LIVESTREAM_RETRY_MS);
   }
 
-  function gathered(connection) {
-    return new Promise(function (resolve) {
-      if (connection.iceGatheringState == 'complete') return resolve();
-      connection.addEventListener('icegatheringstatechange', function () {
-        if (connection.iceGatheringState == 'complete') resolve();
-      });
-      setTimeout(resolve, LIVESTREAM_GATHER_MS);
-    });
-  }
-
+  // The offer carries no candidates: the page reaches the media service's
+  // own, which its answer names, and the media service learns the page's
+  // from those checks, so the page need not wait for its gathering.
+  // `pc !== mine` below is a connection that close() or again() let go:
+  // close() closes its connection only once `before_closing` settles, so
+  // until then its events still come, and an answer to an offer it sent
+  // can still arrive.
   function connect() {
-    if (closed) return;
     var mine = new RTCPeerConnection({iceServers: []});
     pc = mine;
     mine.addTransceiver('video', {direction: 'recvonly'});
+    // As the Remote Camera's viewer does (viewer-signaling.js).
     mine.ontrack = function (event) {
-      var track = event.track;
-      function ready() {
-        if (pc !== mine || closed) return;
-        logstream('Livestream track ' + track.id);
-        stream_cb(new MediaStream([track]));
-      }
-      if (track.muted) track.addEventListener('unmute', ready, {once: true});
-      else ready();
+      if (pc !== mine) return;
+      logstream('Livestream track ' + event.track.id);
+      stream_cb(new MediaStream([event.track]));
     };
     mine.onconnectionstatechange = function () {
       if (pc !== mine) return;
@@ -80,7 +68,6 @@ function Livestream(url, csrf_token, stream_cb, waiting_cb) {
     };
     mine.createOffer()
       .then(function (offer) { return mine.setLocalDescription(offer); })
-      .then(function () { return gathered(mine); })
       .then(function () {
         if (pc !== mine) return null;
         return fetch(url, {method: 'POST', body: mine.localDescription.sdp,
@@ -118,7 +105,6 @@ function Livestream(url, csrf_token, stream_cb, waiting_cb) {
   // The connection closes, and its track ends, once `before_closing`
   // settles, if one is given, as RemoteCamera's close() does.
   this.close = function (before_closing) {
-    closed = true;
     clearTimeout(retry);
     end_session();
     var connection = pc;

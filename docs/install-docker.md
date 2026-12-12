@@ -155,7 +155,7 @@ Then:
 2. Start the camera's livestream to that address. The media service takes a stream only on the key's path, and refuses any other.
 3. On the replay page, choose Livestream as the camera, and pick the resolution and frame rate the camera's app sends. The page shows "Waiting for the livestream to start..." until the stream arrives, and again whenever it stops, such as when the camera's battery runs out; it plays the stream again when it comes back.
 
-The camera's stream reaches the media service on TCP port 1935, and the replay page gets it over UDP port 8189, so the computer's firewall must let in both. The media service passes the camera's H.264 through unchanged, so a camera whose stream has B-frames shows nothing: WebRTC cannot carry them. Anyone who reads the key from the settings page can stream in its place, so press New key again to shut out an old one.
+The camera's stream reaches the media service on TCP port 1935, and the replay page gets it over UDP port 8189, so the computer's firewall must let in both. The media service passes the camera's H.264 through unchanged, and closes the replay page's connection at the stream's first B-frame, which WebRTC cannot carry, so a camera whose stream has B-frames shows the waiting text again within seconds. Anyone who reads the key from the settings page can stream in its place, so press New key again to shut out an old one.
 
 ## HTTPS and the certificate
 

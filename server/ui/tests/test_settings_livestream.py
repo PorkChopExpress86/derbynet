@@ -196,3 +196,15 @@ def test_a_refused_number_comes_back_with_its_stored_value(coordinator, event):
     assert "data-saved" not in html(response)
     assert 'value="2"' in html(response)
     assert 'value="9"' not in html(response)
+
+
+@pytest.mark.parametrize("new_key", [{}, {"new-key": "1"}], ids=["save", "new-key"])
+def test_a_post_naming_no_field_is_refused(coordinator, new_key):
+    """The save view looks the field up before it reads `new-key`; a key
+    that names no field is a 400 either way."""
+    response = coordinator.post(
+        "/settings/save/",
+        {"key": "no-such-field", "value": "x", **new_key},
+        HTTP_HX_REQUEST="true",
+    )
+    assert response.status_code == 400
