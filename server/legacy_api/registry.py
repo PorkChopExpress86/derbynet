@@ -553,9 +553,10 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " #64's are); PHP's ring gives its video the stream once and never"
         " again (website/js/circular-frame-buffer.js:44-48).",
         "D9: the camera-change handler goes on once the camera picker is"
-        " built, since WebKit fires devicechange as the first grant names the"
-        " cameras, which replaced the remembered choice (#553); PHP's goes on"
-        " first, as replay.php does (replay.php:249).",
+        " built, and a change waits until the cameras are named, since WebKit"
+        " fires devicechange as the first grant names the cameras, which"
+        " replaced the remembered choice (#553, #743); PHP's goes on first, as"
+        " replay.php does (replay.php:249).",
         "D5, D9, D16: needs CONTROL_RACE, the replay login; PHP's page is"
         " anonymous, so the owner ran it in a browser kept logged out.",
         "D161: with replay-livestream-key set, the camera picker lists"
