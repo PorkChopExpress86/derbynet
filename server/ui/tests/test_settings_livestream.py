@@ -255,6 +255,7 @@ def test_the_livestream_delay_defaults_to_0(coordinator):
 
 
 def field_html(body: str, key: str) -> str:
+    """The field's markup up to the end of its form."""
     start = body.index(f'id="field-{key}"')
     return body[start : body.index("</form>", start)]
 

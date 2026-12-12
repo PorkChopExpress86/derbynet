@@ -160,7 +160,8 @@ class RaceSettings(PerEvent):
     replay_num_showings = models.PositiveSmallIntegerField(default=2)
     replay_rate = models.PositiveSmallIntegerField(default=50)
     # D159: a clip starts the pre-roll before RACE_STARTS arrived, ends the
-    # post-roll after the finish, and runs at most the longest clip.
+    # post-roll after the finish, and runs at most the longest clip; from
+    # the livestream it moves `replay_livestream_delay_ms` later (#744).
     replay_pre_roll_ms = models.PositiveIntegerField(default=1000)
     replay_post_roll_ms = models.PositiveIntegerField(default=1000)
     replay_max_clip_ms = models.PositiveIntegerField(default=12000)

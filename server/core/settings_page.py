@@ -15,8 +15,8 @@ Three things differ from `settings.php`, each for #48's or #241's scope:
 - the replay pre-roll, the post-roll and the longest clip are Django-only
   settings (D18, D159),
   written to `RaceSettings` directly, since no legacy key holds them, and
-  so are the ICE servers (D76, #241), one URL per line, STUN only, and the
-  livestream's stream key (#736);
+  so are the ICE servers (D76, #241), one URL per line, STUN only, the
+  livestream's stream key (#736) and the livestream's delay (#744);
 - the car numbering's two controls each save on their own, where PHP's
   page posts both as one `car-numbering` value.
 """

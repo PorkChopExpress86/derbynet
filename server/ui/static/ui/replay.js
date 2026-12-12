@@ -17,13 +17,14 @@
 // RACE_STARTS arrived for the heat to the post-roll after the finish. With
 // no RACE_STARTS for the heat, as with a timer that reports no start or a
 // manual replay, it plays from `skipback` before the finish. Either way
-// its start is cut so it never runs longer than the maximum. PHP stopped
-// recording at the finish and played `skipback` ms.
-// From the livestream (#736), whose frame of a moment arrives the stream's
-// delay after it, the whole window and the stop move that delay later
-// (`replay-livestream-delay`, #744), so the clip keeps its length.
+// its start is cut so it never runs longer than the maximum. From the
+// livestream (#736), whose frame of a moment arrives the stream's delay
+// after it, the window and the end of recording each move that delay
+// later (`replay-livestream-delay`, #744), so the clip keeps its length.
+// PHP stopped recording at the finish and played `skipback` ms.
 // Playback starts the operator's delay after recording stops, as
-// replay.php:296-307 does; recording now stops at the end of the post-roll.
+// replay.php:296-307 does; recording now stops at the end of the
+// post-roll, or from the livestream its delay after that.
 // A second finish while a clip plays starts another, as PHP's does.
 //
 // Playback posts `replay-started` and `replay-ended` to the kiosk frame.
@@ -175,10 +176,10 @@ function on_replay(root, race_start) {
   var finish = performance.now();
   var post_roll = g_replay_config.post_roll_ms;
   var delay = Math.max(0, (replay_el('delay').valueAsNumber || 0) * 1000);
-  var late = stream_delay_ms();
-  var end = finish + post_roll + late;
+  var stream_delay = stream_delay_ms();
+  var end = finish + post_roll + stream_delay;
   var start = (race_start == null ? finish - g_replay_options.length
-    : race_start - g_replay_config.pre_roll_ms) + late;
+    : race_start - g_replay_config.pre_roll_ms) + stream_delay;
   var clip = {
     root: root,
     race_start: race_start == null ? null : race_start,
@@ -195,7 +196,7 @@ function on_replay(root, race_start) {
     clip.ring.stop_recording();
     set_replay_state('waiting');
     setTimeout(function () { start_playback(clip, upload); }, delay);
-  }, post_roll + late);
+  }, post_roll + stream_delay);
 }
 
 function announce_to_interior(msg) {
