@@ -274,23 +274,27 @@ free_udp_port() {
         }' "${tables[@]}" || fail "every UDP port from 61000 to 65535 is taken"
 }
 
-# media_ports [RTMP port]: moves the media service of a compose stack off
-# host ports 1935 and 8189, so two runs on one host, or a run beside a host
-# RTMP server, don't collide (#739).  RTMP goes to [RTMP port], by default
-# any free port of 127.0.0.1, for a check that publishes nothing over RTMP.
-# WebRTC goes to a free UDP port: it cannot be 0, since compose.yaml makes
-# the same number its container's port and MTX_WEBRTCLOCALUDPADDRESS.
+# media_ports [RTMP address:port]: moves the media service of a compose
+# stack off host ports 1935 and 8189, so two runs on one host, or a run
+# beside a host RTMP server, don't collide (#739).  RTMP goes to [RTMP
+# address:port], by default any free port of 127.0.0.1, for a check that
+# publishes nothing over RTMP.  WebRTC goes to a free UDP port: it cannot be
+# 0, since compose.yaml makes the same number its container's port and
+# MTX_WEBRTCLOCALUDPADDRESS.
 media_ports() {
     local webrtc
     webrtc="$(free_udp_port)"
     export DERBYNET_RTMP_PORT="${1:-127.0.0.1:0}" DERBYNET_WEBRTC_PORT="$webrtc"
 }
 
-# compose_up <compose...>: `<compose...> up -d --wait`.  Another run can
-# bind media_ports' WebRTC port between the pick and the up; on Docker's
-# error for that port alone, the up runs once more on a port picked again.
+# compose_up <compose...>: `<compose...> up -d --wait`, on the media ports
+# media_ports exported, which the first compose_up of a run exports when no
+# caller did.  Another run can bind the WebRTC port between the pick and the
+# up; on either of Docker's errors for that port, the up runs once more on a
+# port picked again.
 compose_up() {
     local out="$RUNNER_TEMP_DIR/compose-up.log"
+    [ -n "${DERBYNET_WEBRTC_PORT:-}" ] || media_ports
     if "$@" up -d --wait 2>"$out"; then
         cat "$out" >&2
         return
@@ -711,7 +715,6 @@ check_uid_exec() {
     cat "$work/.env"
     local compose=(docker compose -p "$project" -f "$work/compose.yaml")
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     compose_up "${compose[@]}"
     say "docker compose exec -u derbynet server sh -c 'id -u; id -g; python manage.py check'"
     status=0
@@ -830,7 +833,6 @@ check_caddy() {
     lan="$(lan_address)"
     mkdir -p "$work"
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT="$lan:0" DERBYNET_HTTPS_PORT="$lan:0" DERBYNET_ADDRESS="$lan"
-    media_ports
     say "compose.yaml with DERBYNET_ADDRESS=$lan"
     compose_up "${compose[@]}"
     http="$lan:$(caddy_port 80 "${compose[@]}" | sed 's/.*://')"
@@ -955,7 +957,6 @@ check_old_cert() {
     local project="$PREFIX-oldcert" before after named https
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml")
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     "${compose[@]}" create
     say "a volume $OLD_TLS_IMAGE made"
     before="$(old_tls_volume "${project}_data")"
@@ -1007,8 +1008,9 @@ readme_block() {
 # README_HTTP_PORT and README_HTTPS_PORT, when the caller sets them, become
 # DERBYNET_HTTP_PORT and DERBYNET_HTTPS_PORT, to move the ports off 80 and
 # 443 on a computer where those are taken (CI sets neither), and the media
-# service's ports move off 1935 and 8189, as media_ports moves them, with
-# RTMP on a free port of the LAN address, where readme_media publishes.
+# service's ports move off 1935 and 8189, as media_ports moves them, for
+# this check alone, with RTMP on a free port of the LAN address, where
+# readme_media publishes.
 check_readme_compose() {
     local work="$RUNNER_TEMP_DIR/readme" project="$PREFIX-readme" lines lan http https code
     compose_version_at_least 2.23.1 \
@@ -1016,6 +1018,8 @@ check_readme_compose() {
     unset DERBYNET_HTTP_PORT DERBYNET_HTTPS_PORT DERBYNET_ADDRESS
     [ -z "${README_HTTP_PORT:-}" ] || export DERBYNET_HTTP_PORT="$README_HTTP_PORT"
     [ -z "${README_HTTPS_PORT:-}" ] || export DERBYNET_HTTPS_PORT="$README_HTTPS_PORT"
+    # The README's commands start the stack, before compose_up.
+    local -x DERBYNET_RTMP_PORT DERBYNET_WEBRTC_PORT
     media_ports "$(lan_address):0"
     mkdir -p "$work"
     readme_block yaml services: "$ROOT/README.md" > "$work/compose.yaml"
@@ -1094,7 +1098,6 @@ check_acme() {
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml"
                    -f "$ROOT/server/docker/ci/compose.pebble.yaml")
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     say "DERBYNET_DOMAIN=derby.test, DERBYNET_ACME_CA=https://pebble:14000/dir, over a pair in tls/ (D119)"
     "${compose[@]}" create
     expired_pair "$RUNNER_TEMP_DIR/acme-pair"
@@ -1180,7 +1183,6 @@ check_postgres_password() {
     local project="$PREFIX-pgpass" password='p@ss:w/rd#%'
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml"
                    --profile postgres)
-    media_ports
     say "compose --profile postgres with POSTGRES_PASSWORD='$password'"
     POSTGRES_PASSWORD="$password" DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 \
         DERBYNET_HTTPS_PORT=127.0.0.1:0 compose_up "${compose[@]}"
@@ -1232,7 +1234,6 @@ check_exec_database() {
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml"
                    --profile postgres)
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     legacy_folder "$work/pack42"
     say "compose --profile postgres with POSTGRES_PASSWORD='$password'"
     POSTGRES_PASSWORD="$password" compose_up "${compose[@]}"
@@ -1327,7 +1328,6 @@ check_root() {
     local project="$PREFIX-root"
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml")
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     # A changed uid, so -u derbynet and the refusal's advice are checked at
     # the uid the server runs as (D106).
     DERBYNET_UID=2345 DERBYNET_GID=2346 compose_up "${compose[@]}"
@@ -1466,7 +1466,6 @@ check_backup() {
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml"
                    -f "$ROOT/server/docker/ci/compose.ci.yaml" ${profile:+--profile "$profile"})
     export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
-    media_ports
     suite_copy "$work"
     compose_up "${compose[@]}"
     local url="http://$(caddy_port 80 "${compose[@]}")"

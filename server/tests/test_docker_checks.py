@@ -969,7 +969,8 @@ def run_media(
     a docker that logs each call's media ports and arguments to docker.log.
     Its first FAIL_UPS `up` calls print UP_ERROR, PORT there replaced by the
     call's DERBYNET_WEBRTC_PORT, and fail; the others print a compose line
-    on stderr, as compose does."""
+    on stderr, as compose does.  An exec of `printenv TZ` prints the README's
+    zone."""
     functions = functions or "\n".join(
         [one_line_functions()]
         + [shell_function(n) for n in ("free_udp_port", "media_ports", "compose_up")]
@@ -980,7 +981,8 @@ def run_media(
         "#!/bin/sh\n"
         f"log={tmp_path / 'docker.log'}\n"
         'echo "$DERBYNET_RTMP_PORT $DERBYNET_WEBRTC_PORT $*" >> "$log"\n'
-        'case "$*" in *" up -d --wait")\n'
+        'case "$*" in *" printenv TZ") echo America/Chicago ;;\n'
+        '  *" up -d --wait")\n'
         '  [ "$(grep -c " up -d --wait$" "$log")" -gt "${FAIL_UPS:-0}" ] &&\n'
         '    { echo " Container t739-media-1 Started" >&2; exit 0; }\n'
         '  echo "$UP_ERROR" | sed "s/PORT/$DERBYNET_WEBRTC_PORT/g" >&2; exit 1 ;;\n'
@@ -1080,8 +1082,7 @@ def test_free_udp_port_finds_the_one_free_port_wherever_it_is(tmp_path, where):
 
 
 def up_calls(tmp_path: Path) -> list[list[str]]:
-    """Each docker call's RTMP port, WebRTC port and compose arguments:
-    compose_up's are all `up` calls."""
+    """Each docker call's RTMP port, WebRTC port and arguments."""
     lines = (tmp_path / "docker.log").read_text().splitlines()
     return [line.split(" ", 2) for line in lines]
 
@@ -1154,8 +1155,8 @@ def test_compose_up_on_a_second_taken_port_stops_the_run(tmp_path):
     assert "went on" not in done.stdout
 
 
-def test_compose_up_that_passes_runs_one_up_on_media_ports_ports(tmp_path):
-    done = run_media(tmp_path, "media_ports; compose_up docker compose -p t739")
+def test_the_first_compose_up_picks_the_media_ports(tmp_path):
+    done = run_media(tmp_path, "compose_up docker compose -p t739")
     assert done.returncode == 0, done.stderr
     [[rtmp, webrtc, _]] = up_calls(tmp_path)
     assert done.stderr == " Container t739-media-1 Started\n"
@@ -1163,43 +1164,84 @@ def test_compose_up_that_passes_runs_one_up_on_media_ports_ports(tmp_path):
     assert int(webrtc) in range(61000, 65536)
 
 
-# What runs a compose command in checks.sh: compose_up, a compose array, or
-# the README's commands, which start the README's stack under its project.
-RUNS_COMPOSE = re.compile(r'compose_up |"\$\{compose\[@\]\}" |COMPOSE_PROJECT_NAME=')
+def test_compose_up_keeps_the_media_ports_a_caller_exported(tmp_path):
+    done = run_media(
+        tmp_path,
+        "compose_up docker compose -p t739",
+        DERBYNET_RTMP_PORT="192.0.2.7:0",
+        DERBYNET_WEBRTC_PORT="61739",
+    )
+    assert done.returncode == 0, done.stderr
+    assert up_calls(tmp_path) == [
+        ["192.0.2.7:0", "61739", "compose -p t739 up -d --wait"]
+    ]
 
 
-def test_every_compose_up_runs_after_media_ports_moved_the_ports():
-    """Each check that starts a compose stack calls media_ports before it
-    first runs one, and every `up` of checks.sh runs through compose_up, so
-    no stack publishes host port 1935 or 8189 (#739)."""
+# Stand-ins for what check_readme_compose calls beyond the media ports: the
+# README's commands write .env's address and the ports they start the
+# stack on, and every request answers.
+README_STUBS = """
+ROOT=/nonexistent PREFIX=t739 IMAGE=derbynet_server:dev
+compose_version_at_least() { :; }
+lan_address() { echo 192.0.2.9; }
+readme_block() {
+    case "$1" in
+        yaml) echo 'services: {}' ;;
+        sh) echo 'echo DERBYNET_ADDRESS=192.0.2.9 >> .env'
+            echo 'echo "$DERBYNET_RTMP_PORT $DERBYNET_WEBRTC_PORT" > readme-ports' ;;
+    esac
+}
+caddy_port() { echo 127.0.0.1:1; }
+in_dev() { echo 200; }
+readme_media() { :; }
+"""
+
+
+def test_readme_compose_starts_its_stack_on_its_own_media_ports(tmp_path):
+    """The README's commands and compose_up start the stack with RTMP on the
+    LAN address, where readme_media publishes, and the check leaves the
+    run's ports as they were for the checks after it."""
+    functions = "\n".join(
+        [
+            one_line_functions(),
+            *(
+                shell_function(name)
+                for name in (
+                    "free_udp_port",
+                    "media_ports",
+                    "compose_up",
+                    "check_readme_compose",
+                )
+            ),
+            README_STUBS,
+        ]
+    )
+    done = run_media(
+        tmp_path,
+        "media_ports; before=$DERBYNET_WEBRTC_PORT\n"
+        "check_readme_compose\n"
+        'echo "after $DERBYNET_RTMP_PORT $DERBYNET_WEBRTC_PORT $before"',
+        functions=functions,
+    )
+    assert done.returncode == 0, done.stderr
+    readme = (tmp_path / "readme" / "readme-ports").read_text().split()
+    assert readme[0] == "192.0.2.9:0"
+    [up] = [call for call in up_calls(tmp_path) if call[2].endswith(" up -d --wait")]
+    assert up[:2] == readme
+    [rtmp, webrtc, before] = done.stdout.splitlines()[-1].split()[1:]
+    assert rtmp == "127.0.0.1:0"
+    assert webrtc == before
+
+
+def test_every_up_of_checks_sh_runs_through_compose_up():
+    """So every stack gets compose_up's media ports (#739): a compose `up`
+    outside compose_up, `"${compose[@]}" up`, is found."""
     text = CHECKS.read_text()
-    starters = []
-    for match in re.finditer(r"^(\w+)\(\) \{\n(.*?)^\}$", text, re.M | re.S):
-        name, body = match.groups()
-        if "compose_up " not in body:
-            continue
-        starters.append(name)
-        first = RUNS_COMPOSE.search(body)
-        moved = body.find("\n    media_ports")
-        assert 0 <= moved < first.start(), name
-    assert starters == [
-        "check_uid_exec",
-        "check_caddy",
-        "check_old_cert",
-        "check_readme_compose",
-        "check_acme",
-        "check_postgres_password",
-        "check_exec_database",
-        "check_root",
-        "check_backup",
-    ]
-    ups = [line for line in text.splitlines() if re.search(r"\bup -d --wait\b", line)]
-    assert ups == [
-        "# compose_up <compose...>: `<compose...> up -d --wait`.  Another run can",
-        '    if "$@" up -d --wait 2>"$out"; then',
-        '        || fail "$* up -d --wait failed"',
-        '    "$@" up -d --wait',
-    ]
+    body = re.search(r"^compose_up\(\) \{\n.*?^\}$", text, re.M | re.S)
+    ups = list(re.finditer(r'^(?!\s*#).*"\s+up\b.*$', text, re.M))
+    assert ups
+    outside = [up.group() for up in ups if not body.start() < up.start() < body.end()]
+    assert outside == []
 
 
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
