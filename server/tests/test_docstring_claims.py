@@ -1218,3 +1218,63 @@ def test_fix_to_a_path_it_cannot_write_says_so_in_a_line(tmp_path):
     assert str(stop.value) == (
         f"docstring_claims.py: --fix cannot write {out}: No such file or directory"
     )
+
+
+def test_a_claim_about_a_loaded_machine_is_a_claim(tmp_path, capsys):
+    """#742's docstrings said 15 fps was a rate "which a loaded machine
+    keeps to" with no run behind it, and review found it (#742 retro)."""
+    path = tmp_path / "test_rates.py"
+    path.write_text(
+        "def test_rate():\n"
+        '    """The stream comes at 15 fps, which a loaded machine keeps to."""\n'
+    )
+    found = [(c.scope, c.text, c.line) for c, _ in dc.claims(path)]
+    assert ("test_rate", "load", 2) in found
+    body = tmp_path / "body.md"
+    body.write_text("<details>\n| `test_rate` | 15 | x |\n</details>\n")
+    assert dc.main(["--check", str(body), str(path)]) == 1
+    assert "test_rate: load is in no <details> block line" in capsys.readouterr().out
+    body.write_text(
+        "<details>\n| `test_rate` | 15 | x |\n"
+        "| `test_rate` | load | load-livestream.log |\n</details>\n"
+    )
+    assert dc.main(["--check", str(body), str(path)]) == 0
+
+
+@pytest.mark.parametrize(
+    "prose, loaded",
+    [
+        ("which a loaded machine keeps to", True),
+        ("Under load the page can take long", True),
+        ("under heavy\n    load", True),
+        ("a slow host's gap", True),
+        ("on busy runners", True),
+        ("a slower machine", True),
+        ("A timer a loaded page queued", False),
+        ("the page loads under a second", False),
+        ("`under load`", False),
+        ('"under load"', False),
+        ("a download under a minute", False),
+        ("under high load", True),
+        ("under CPU load", True),
+        ("under a heavy load", True),
+        ("under the\n    machine's load", True),
+        ("a slow CI host", True),
+        ("a loaded laptop", True),
+        ("on a busy CI machine", True),
+        ("a busy box", True),
+        ("when the machine is loaded", True),
+        ("while the host is busy", True),
+        ("under load-test", False),
+        ("under load-run", False),
+        ("under a load-test run", False),
+        ("under a load balancer", False),
+        ("the page is loaded", False),
+        ("the box is checked", False),
+    ],
+)
+def test_load_counts_only_said_of_a_machine(tmp_path, prose, loaded):
+    path = tmp_path / "t.py"
+    path.write_text(f'def test_x():\n    """{prose}."""\n')
+    found = [c.text for c, _ in dc.claims(path) if c.text == "load"]
+    assert found == ["load"] * loaded

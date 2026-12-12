@@ -1077,7 +1077,7 @@ readme_media() {
     rtmp="$lan:${rtmp##*:}"
     say "ffmpeg publishes to rtmp://$rtmp/live/other, then to live/$key"
     local publish=(ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=640x480:rate=30
-                   -t 3 -c:v libx264 -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -f flv)
+                   -t 3 -c:v libx264 -maxrate 1M -bufsize 200k -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -f flv)
     ! in_dev "${publish[@]}" "rtmp://$rtmp/live/other" \
         || fail "the media service took a publish to live/other"
     in_dev "${publish[@]}" "rtmp://$rtmp/live/$key" \
