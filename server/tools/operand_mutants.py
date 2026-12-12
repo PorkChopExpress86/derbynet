@@ -164,6 +164,8 @@ SH_SHEBANG = re.compile(rb"^#!\s*\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b")
 # decimal or a base's `10#`, and with no leading zero; and a string or a
 # comment in either, whose `#` starts a word (`$#` is a count).
 AWK = re.compile(r"(?<![^\s(|;&{`])awk(?=[ \t]|\\\n)")
+# A string in single quotes, to the text's end when nothing closes it.
+SINGLE_QUOTED = re.compile(r"'[^']*'?")
 SH_NUMBER = re.compile(r"(?<![\w.$#\\])(?:0|[1-9]\d*)(?![\w.#])")
 SH_NOT_CODE = re.compile(r'"(?:\\.|[^"\\\n])*"|(?<!\S)#[^\n]*')
 OPEN, CLOSE = "([{", ")]}"
@@ -456,7 +458,7 @@ def paren_end(text: str, i: int) -> int:
             i += 2
             continue
         if c == "'":
-            i = text.find("'", i + 1) + 1 or len(text)
+            i = SINGLE_QUOTED.match(text, i).end()
             continue
         if c == '"':
             i = quoted_end(text, i + 1)
@@ -478,7 +480,7 @@ def word_end(text: str, i: int) -> int:
         if c == "\\":
             i += 2
         elif c == "'":
-            i = text.find("'", i + 1) + 1 or len(text)
+            i = SINGLE_QUOTED.match(text, i).end()
         elif c == '"':
             i = quoted_end(text, i + 1)
         elif text.startswith("$(", i):
@@ -510,13 +512,11 @@ def awk_programs(text: str) -> dict[int, tuple[int, int]]:
                 break
             if arg or word.startswith(("-F", "-v")) or word == "--":
                 arg = not arg and word in ("-F", "-v")
-            elif not word.startswith("-"):
-                if word[0] == "'" and text.find("'", i + 1) == end - 1:
-                    out[m.start()] = (i + 1, end - 1)
-                break
-            else:
-                break
-            i = end
+                i = end
+                continue
+            if word[0] == "'" and text.find("'", i + 1) == end - 1:
+                out[m.start()] = (i + 1, end - 1)
+            break
     return out
 
 

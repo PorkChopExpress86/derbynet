@@ -1423,6 +1423,10 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
         ("awk -v p=$(f", None),
         ("awk -v p=$(f ')", None),
         ("awk -F'x", None),
+        ("awk -F -v 'P'", "P"),
+        ("awk x'P'", None),
+        ("awk 'P'x", None),
+        ("awk -F'x y", None),
     ],
 )
 def test_an_awk_program_is_read_after_its_options(command, program):
