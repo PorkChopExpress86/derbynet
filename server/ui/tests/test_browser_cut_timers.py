@@ -274,6 +274,7 @@ def test_first_head(page):
     """Acceptance: the picker lists Remote Camera and Livestream within
     5 s."""
     expect(options(page)).to_have_text(["Remote Camera"], timeout=5000)
+    expect(options(page)).to_have_count(1, timeout=5000)
 
 
 def test_underscored(page):
@@ -310,9 +311,9 @@ class TestPicker:
 '''
     assert unslacked_bounds(source) == [
         ("test_first_head", 5),
-        ("test_underscored", 10),
-        ("test_fraction", 15),
-        ("TestPicker.test_method", 38),
+        ("test_underscored", 11),
+        ("test_fraction", 16),
+        ("TestPicker.test_method", 39),
     ]
 
 
