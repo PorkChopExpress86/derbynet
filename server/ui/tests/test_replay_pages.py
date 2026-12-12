@@ -83,6 +83,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog, settings):
         replay_pre_roll_ms=500,
         replay_post_roll_ms=1500,
         replay_max_clip_ms=4000,
+        replay_livestream_delay_ms=1200,
         replay_ice_servers="stun:a.example:3478, turn:b.example",
         websocket_url="ws://example/ws",
     )
@@ -106,6 +107,7 @@ def test_the_replay_page_gets_its_settings(login, event, caplog, settings):
         "upload_max_bytes": 7_000_000,
         # No key: no livestream (#736); the token is the page's own.
         "livestream": False,
+        "livestream_delay_ms": 1200,
         "livestream_url": "/livestream/whep",
         "csrf_token": config(response)["csrf_token"],
     }

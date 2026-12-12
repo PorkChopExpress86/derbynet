@@ -561,7 +561,10 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         "D161: with replay-livestream-key set, the camera picker lists"
         " Livestream, a camera's RTMP livestream the media service takes and"
         " the page plays over WHEP through /livestream/whep (#736); PHP has"
-        " no livestream source.",
+        " no livestream source. A clip from it moves"
+        " replay-livestream-delay-ms later, its recording stopping that much"
+        " later and the replay RACE_STARTS sets waiting that much longer"
+        " (#744).",
         "D9: the setup picks the camera, the resolution and the frame rate,"
         " opens the camera with them as exact constraints, and this browser"
         " remembers them; PHP asks for the window's size as ideal values and"

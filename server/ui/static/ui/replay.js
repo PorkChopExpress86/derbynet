@@ -6,8 +6,9 @@
 // handles the six commands of racing/services/replay.py:
 //   HELLO; TEST, REPLAY and RACE_STARTS `<skipback> <showings> <rate>`;
 //   START `<class>_Round<n>_Heat<NN>`, which names the next clip; CANCEL.
-// RACE_STARTS replays LONGEST_HEAT_MS plus the post-roll after the gate
-// opens unless a REPLAY comes first, where PHP waits `skipback` (D159), and
+// RACE_STARTS replays LONGEST_HEAT_MS plus the post-roll, and from the
+// livestream its delay (#744), after the gate opens unless a REPLAY comes
+// first, where PHP waits `skipback` (D159), and
 // a REPLAY after such a timeout replay is ignored until the next START
 // (replay.php:125-162).
 //
@@ -18,6 +19,9 @@
 // manual replay, it plays from `skipback` before the finish. Either way
 // its start is cut so it never runs longer than the maximum. PHP stopped
 // recording at the finish and played `skipback` ms.
+// From the livestream (#736), whose frame of a moment arrives the stream's
+// delay after it, the whole window and the stop move that delay later
+// (`replay-livestream-delay`, #744), so the clip keeps its length.
 // Playback starts the operator's delay after recording stops, as
 // replay.php:296-307 does; recording now stops at the end of the post-roll.
 // A second finish while a clip plays starts another, as PHP's does.
@@ -41,7 +45,8 @@ var g_preempted = false;
 // next replay it sets or REPLAY takes it; START and CANCEL clear it (D159).
 var g_race_started_at = null;
 // The timer stops a heat at 9.999 s, so the replay RACE_STARTS sets waits
-// this plus the post-roll for the finish (D159).
+// this plus the post-roll for the finish (D159), and from the livestream
+// its delay too (#744).
 var LONGEST_HEAT_MS = 10000;
 var g_remote_poller = null;
 var g_recorder = null;
@@ -139,13 +144,19 @@ function handle_replay_message(cmdline) {
       g_preempted = true;
       logstream('Replay after the RACE_STARTS timeout');
       on_replay(root, take_race_start());
-    }, LONGEST_HEAT_MS + g_replay_config.post_roll_ms);
+    }, LONGEST_HEAT_MS + g_replay_config.post_roll_ms + stream_delay_ms());
   } else {
     console.log('Unrecognized replay message: ' + cmdline);
   }
 }
 
 // ----- the clip --------------------------------------------------------------
+
+// How late the replayed camera's frames arrive: the livestream's delay
+// when the livestream is the source, and 0 for any other camera (#744).
+function stream_delay_ms() {
+  return replay_el('device-picker').value == LIVESTREAM ? g_replay_config.livestream_delay_ms : 0;
+}
 
 // `root` names the clip. A right-click replay names it after the current
 // START; PHP's passes no name and uploads `undefined.mkv` (#64 C53,
@@ -164,9 +175,10 @@ function on_replay(root, race_start) {
   var finish = performance.now();
   var post_roll = g_replay_config.post_roll_ms;
   var delay = Math.max(0, (replay_el('delay').valueAsNumber || 0) * 1000);
-  var end = finish + post_roll;
-  var start = race_start == null ? finish - g_replay_options.length
-    : race_start - g_replay_config.pre_roll_ms;
+  var late = stream_delay_ms();
+  var end = finish + post_roll + late;
+  var start = (race_start == null ? finish - g_replay_options.length
+    : race_start - g_replay_config.pre_roll_ms) + late;
   var clip = {
     root: root,
     race_start: race_start == null ? null : race_start,
@@ -179,10 +191,11 @@ function on_replay(root, race_start) {
   set_replay_state('post-roll');
   stop_camera_test(true);
   setTimeout(function () {
+    clip.stopped_at = performance.now();
     clip.ring.stop_recording();
     set_replay_state('waiting');
     setTimeout(function () { start_playback(clip, upload); }, delay);
-  }, post_roll);
+  }, post_roll + late);
 }
 
 function announce_to_interior(msg) {

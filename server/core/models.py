@@ -176,6 +176,10 @@ class RaceSettings(PerEvent):
     # media service takes only on `live/<key>` (#736). Empty, the default,
     # turns the livestream off.
     replay_livestream_key = models.CharField(max_length=64, blank=True, default="")
+    # How late the livestream's frames reach the replay page, which shifts a
+    # clip recorded from it that much later (#744). 0, the default, for a
+    # camera on the LAN.
+    replay_livestream_delay_ms = models.PositiveIntegerField(default=0)
 
     photo_directory = models.CharField(max_length=500, blank=True, default="")
     car_photo_directory = models.CharField(max_length=500, blank=True, default="")

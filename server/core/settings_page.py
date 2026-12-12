@@ -440,6 +440,22 @@ FIELDS: tuple[Field, ...] = (
         " Leave it empty to turn the livestream off.",
         model_field="replay_livestream_key",
     ),
+    Field(
+        "replay-livestream-delay",
+        Section.REPLAY,
+        Kind.SECONDS,
+        "Livestream delay",
+        "How late the livestream's picture reaches the replay page. To measure"
+        " it, film a clock on the replay machine's screen with the camera and"
+        " read the gap between the clock and its image in the livestream; add"
+        " a little to it, since a phone's link drifts. A clip from the"
+        " livestream starts and ends this much later (#744).",
+        unit="s",
+        minimum=Decimal("0"),
+        maximum=Decimal("10"),
+        step=Decimal("0.1"),
+        model_field="replay_livestream_delay_ms",
+    ),
 )
 
 BY_KEY: dict[str, Field] = {setting.key: setting for setting in FIELDS}

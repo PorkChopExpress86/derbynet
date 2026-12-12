@@ -9,6 +9,7 @@ import pytest
 
 import derbynet.settings
 from core.models import RaceSettings
+from ui.tests.test_replay_pages import config
 from ui.tests.test_settings_page import html, save
 
 pytestmark = pytest.mark.django_db
@@ -208,3 +209,68 @@ def test_a_post_naming_no_field_is_refused(coordinator, new_key):
         HTTP_HX_REQUEST="true",
     )
     assert response.status_code == 400
+
+
+DELAY = "replay-livestream-delay"
+
+
+def replay_config(client) -> dict:
+    """The replay page's config, as the page reads it."""
+    return config(client.get("/replay/"))
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [("0", 0), ("0.1", 100), ("2", 2000), ("2.5", 2500), ("9.9", 9900), ("10", 10000)],
+)
+def test_the_livestream_delay_saves_and_the_replay_page_reads_it(
+    coordinator, event, typed, stored
+):
+    """Acceptance (#744): the delay saves, in seconds from 0 to 10, and the
+    replay page's config carries it in milliseconds."""
+    response = save(coordinator, DELAY, typed)
+
+    assert "data-saved" in html(response), html(response)
+    assert RaceSettings.for_event(event).replay_livestream_delay_ms == stored
+    assert replay_config(coordinator)["livestream_delay_ms"] == stored
+
+
+@pytest.mark.parametrize("typed", ["-0.1", "10.1", "-1", "11"])
+def test_a_livestream_delay_outside_0_to_10_is_refused(coordinator, event, typed):
+    """Acceptance (#744): -0.1 and 10.1 are refused, as are -1 and 11, and
+    the stored delay stays."""
+    RaceSettings.objects.filter(event=event).update(replay_livestream_delay_ms=1500)
+    response = save(coordinator, DELAY, typed)
+
+    assert "data-saved" not in html(response)
+    assert "pick 0 to 10" in html(response)
+    assert RaceSettings.for_event(event).replay_livestream_delay_ms == 1500
+    assert replay_config(coordinator)["livestream_delay_ms"] == 1500
+
+
+def test_the_livestream_delay_defaults_to_0(coordinator):
+    assert replay_config(coordinator)["livestream_delay_ms"] == 0
+    field = field_html(html(coordinator.get("/settings/")), DELAY)
+    assert 'value="0"' in field
+
+
+def field_html(body: str, key: str) -> str:
+    start = body.index(f'id="field-{key}"')
+    return body[start : body.index("</form>", start)]
+
+
+def test_the_livestream_delay_sits_beside_the_key_and_says_how_to_measure_it(
+    coordinator,
+):
+    """Scope (#744): the field comes right after the livestream key, takes
+    steps of 0.1 s from 0 to 10, and its help says to film a clock on the
+    replay machine's screen and read the gap to its image in the
+    livestream."""
+    body = html(coordinator.get("/settings/"))
+    fields = re.findall(r'data-field="([\w-]+)"', body)
+    assert fields[fields.index(LIVESTREAM) + 1] == DELAY
+    field = field_html(body, DELAY)
+    assert 'min="0"' in field and 'max="10"' in field and 'step="0.1"' in field
+    start = body.index(f'id="help-{DELAY}"')
+    help_line = body[start : body.index("</p>", start)]
+    assert "clock" in help_line and "screen" in help_line and "gap" in help_line
