@@ -211,17 +211,24 @@ def waiting(page):
 
 
 # The preview shows frames of the livestream's size that keep coming: its
-# time moves on from one frame to the next.
+# time moves on from one frame to the next, within a second.
 SHOWS_LIVE = """([w, h]) => new Promise((resolve) => {
   const v = document.getElementById('preview');
   if (v.videoWidth != w || v.videoHeight != h || v.paused) return resolve(false);
   const t = v.currentTime;
   v.requestVideoFrameCallback(() => resolve(v.currentTime > t));
+  setTimeout(() => resolve(false), 1000);
 })"""
 
 
-def shows_live(page):
-    page.wait_for_function(SHOWS_LIVE, arg=[WIDTH, HEIGHT], timeout=20000)
+def shows_live(page, timeout_s: float = 20):
+    """Waits until the preview shows the livestream live. page.evaluate
+    awaits SHOWS_LIVE's promise, where wait_for_function took the promise
+    itself as a truthy answer."""
+    deadline = time.monotonic() + timeout_s
+    while not page.evaluate(SHOWS_LIVE, [WIDTH, HEIGHT]):
+        assert time.monotonic() < deadline, "the preview shows no live livestream"
+        page.wait_for_timeout(100)
 
 
 def choose_livestream(page):

@@ -235,13 +235,17 @@ def test_with_no_event_open_the_media_service_is_refused(keyed):
     assert ask(Client(), "publish", f"live/{KEY}").status_code == 401
 
 
-def test_the_offer_goes_to_the_keys_path_and_the_answer_comes_back(login, keyed, media):
+def test_the_offer_goes_to_the_keys_path_and_the_answer_comes_back(
+    login, keyed, media, caplog
+):
     """Scope: Django forwards the page's SDP offer to the media service's
     WHEP endpoint for `live/<key>`, adding the key, and the page never holds
     it: the Location names a session on this server."""
-    response = offer(login("RaceCoordinator"))
+    with caplog.at_level("WARNING", logger="racing.services.livestream"):
+        response = offer(login("RaceCoordinator"))
 
     assert response.status_code == 201
+    assert caplog.records == []
     assert response.content == ANSWER
     assert response["Content-Type"] == "application/sdp"
     [(method, path, body, content_type)] = media.requests
