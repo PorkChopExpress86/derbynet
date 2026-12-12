@@ -2,6 +2,7 @@
 `min()`, `max()`, `clamp()` and conditions (#283 retro)."""
 
 import ast
+import re
 import subprocess
 from pathlib import Path
 
@@ -1393,3 +1394,49 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
         (2, "fallback"),
         (3, "fallback"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("command", "program"),
+    [
+        ("awk -F'\\t' '$1 == 3 { print $2 + 7 }' f", "$1 == 3 { print $2 + 7 }"),
+        ("awk -F '\\t' -v f=\"$r\" '$1 == f' f", "$1 == f"),
+        ("x=$(awk -v p=\"$(printf ':%04X' \"$1\")\" '\n  NR > 3\n' f)", "\n  NR > 3\n"),
+        ("awk \\\n  -va=1 \\\n  '{print 5}'", "{print 5}"),
+        ("a | awk -- 'NR > 1'", "NR > 1"),
+        ("need 'awk' || die x", None),
+        ("x-awk 'NR > 1'", None),
+        ('awk "{print 3}"', None),
+        ("awk -f p.awk f", None),
+        ("echo x # awk 'NR > 1'", None),
+    ],
+)
+def test_an_awk_program_is_read_after_its_options(command, program):
+    """PR 741's review: `-F'\\t'` was read as the program."""
+    found = [command[a:b] for a, b in om.awk_programs(command).values()]
+    assert found == ([program] if program else [])
+
+
+def test_a_bound_below_0_is_no_decrement(tmp_path):
+    (tmp_path / "x.sh").write_text("y=$(( i-0 ))\n")
+    diff = shell("y=$(( i-0 ))", path="x.sh")
+    assert [m[2:] for m in listed_in(diff, tmp_path)] == [("0", "(-1)"), ("0", "1")]
+
+
+def test_every_awk_of_the_repos_scripts_is_read_or_named():
+    """Each `awk` word of the repo's scripts starts a program
+    awk_programs() reads, or is named here with why it is not
+    (plan/AGENT-BRIEF.md: a reader of the repo's own source)."""
+    unread = {
+        ("server/docker/ci/checks.sh", 481): "a program in double quotes",
+        ("server/docker/ci/host-ports.sh", 4): "a comment",
+        ("server/docker/ci/host-ports.sh", 14): "a comment",
+    }
+    found = set()
+    for path in repo_scripts():
+        text = (ROOT / path).read_text()
+        read = om.awk_programs(text)
+        for m in re.finditer(r"\bawk\b", text):
+            if m.start() not in read:
+                found.add((path, text.count("\n", 0, m.start()) + 1))
+    assert found == set(unread)
