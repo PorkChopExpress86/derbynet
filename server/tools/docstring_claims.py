@@ -92,10 +92,12 @@ a number word that counts something (`two lines`, `four tall windows`), a
 double-quoted string, or a probe cited as a ticket's, a review's or a
 log's (`#360's probe`, listed as `probe`): the row names the test that
 holds what the probe showed. What a loaded machine does ("under load", "a
-loaded machine", "a slow host", listed as `load`) is a claim too: the row
-names the run that showed it, or the ticket line that allows for it. #742's
-docstrings said 15 fps was a rate "which a loaded machine keeps to" with no
-run behind it, and review found it (#742 retro). Ticket and decision
+loaded machine", "a slow CI host", "the machine is busy", listed as `load`)
+is a claim too: the row names the run that showed it, or the ticket line
+that allows for it. #742's docstrings said 15 fps was a rate "which a
+loaded machine keeps to" with no run behind it, and review found it (#742
+retro). Such phrases already in the tests owe their rows only when a PR
+changes their scope, as any claim does under `--base`. Ticket and decision
 ids (`#273`, `D10`, `ADR-10`, `C25`), file:line cites (`ondeck.css:49-51`)
 and numbers inside backticks are left out: their own checks cover them
 (tests/test_php_cite_lines.py).
@@ -169,12 +171,15 @@ PROBE = re.compile(
     r"(?:#\d+(?:\s+review)?|\breview|\.log|\blog)['’]s\s+(?:[\w-]+\s+)?probe\b",
     re.IGNORECASE,
 )
-# What a machine under load does ("under load", "a loaded machine", "a
-# slow host"): a claim listed as `load` (#742 retro). "A loaded page" is a
-# page that has loaded.
+# What a machine under load does ("under load", "under a heavy load", "a
+# loaded machine", "a slow CI host", "the machine is busy"): a claim listed
+# as `load` (#742 retro). "A loaded page" is a page that has loaded, and a
+# "load-test" or "load-run" is a tool's name.
+MACHINE = r"(?:machine|host|runner|laptop|box)s?"
 LOAD = re.compile(
-    r"\bunder\s+(?:heavy\s+)?load\b"
-    r"|\b(?:loaded|busy|slow|slower)\s+(?:machine|host|runner)s?\b",
+    r"\bunder\s+(?:[\w'’]+\s+){0,2}?load\b(?![-\w])(?!\s+balanc)"
+    rf"|\b(?:loaded|busy|slow|slower)\s+(?:CI\s+)?{MACHINE}\b"
+    rf"|\b{MACHINE}\s+is\s+(?:heavily\s+)?(?:loaded|busy)\b",
     re.IGNORECASE,
 )
 BACKTICKS = re.compile(r"`[^`\n]*`")
