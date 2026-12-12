@@ -16,6 +16,8 @@ images; a run without them fails, never skips.
 - The choice is remembered, and a page whose key was cleared falls back to
   a camera of its own.
 - The camera test measures the livestream and offers no ladder.
+- The camera test takes the livestream's size, not the Resolution
+  picker's, which shows that size and is disabled (#742).
 """
 
 import re
@@ -146,16 +148,23 @@ def media(settings, live_server, tmp_path):
     found.stop()
 
 
-def ffmpeg(url: str, *, seconds: float | None = None, bframes: int = 0) -> list[str]:
-    """ffmpeg publishing a test pattern, H.264 High with no B-frames unless
-    `bframes` says otherwise."""
+def ffmpeg(
+    url: str,
+    *,
+    seconds: float | None = None,
+    bframes: int = 0,
+    size: tuple[int, int] = (WIDTH, HEIGHT),
+    rate: int = FPS,
+) -> list[str]:
+    """ffmpeg publishing a test pattern of `size` at `rate`, H.264 High with
+    no B-frames unless `bframes` says otherwise."""
     length = ["-t", str(seconds)] if seconds else []
     return [
         tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re",
-        "-f", "lavfi", "-i", f"testsrc2=size={WIDTH}x{HEIGHT}:rate={FPS}",
+        "-f", "lavfi", "-i", f"testsrc2=size={size[0]}x{size[1]}:rate={rate}",
         *length,
         "-c:v", "libx264", "-profile:v", "high", "-preset", "ultrafast",
-        "-bf", str(bframes), "-g", str(FPS), "-pix_fmt", "yuv420p",
+        "-bf", str(bframes), "-g", str(rate), "-pix_fmt", "yuv420p",
         "-f", "flv", url,
     ]  # fmt: skip
 
@@ -167,9 +176,11 @@ class Camera:
         self.url = url
         self.process = None
 
-    def start(self, bframes: int = 0):
+    def start(
+        self, bframes: int = 0, size: tuple[int, int] = (WIDTH, HEIGHT), rate: int = FPS
+    ):
         self.process = subprocess.Popen(
-            ffmpeg(self.url, bframes=bframes),
+            ffmpeg(self.url, bframes=bframes, size=size, rate=rate),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
@@ -412,26 +423,100 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
 ):
     """Scope: the camera test measures the livestream's frame rate as it
     measures the Remote Camera's, with the link's figures, and offers no
-    ladder, since the camera's app sets the size and frame rate."""
-    camera.start()
+    ladder, since the camera's app sets the size and frame rate. The
+    stream passes every check (#742): it comes at 15 fps, the Frame rate
+    picker's lowest, which a loaded machine keeps to."""
+    rate = 15
+    camera.start(rate=rate)
     page = login("RaceCoordinator")
     open_replay(page)
     choose_livestream(page)
+    page.get_by_label("Frame rate").select_option(str(rate))
     shows_live(page)
     expect(page.locator("#camera-test-ladder")).to_be_disabled()
 
     page.locator("#camera-test-one").click()
     row = page.locator("#camera-test-results tbody tr")
     expect(row).to_have_count(1, timeout=30000)
-    expect(row).to_have_attribute("data-result", re.compile("pass|fail"), timeout=30000)
+    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
     expect(page.locator("#camera-test-livestream-note")).to_be_visible()
     expect(page.locator("#camera-test-remote-note")).to_be_hidden()
     delivered = row.locator("[data-field=delivered]").inner_text()
     found = re.fullmatch(rf"{WIDTH} × {HEIGHT}, (\d+) fps", delivered)
     assert found, delivered
-    # ffmpeg sends `FPS`; a loaded machine shows fewer.
-    assert FPS // 3 <= int(found[1]) <= FPS + 1, delivered
+    # ffmpeg sends `rate`; the frame rate check passed 90 percent of it.
+    assert 0.9 * rate <= int(found[1]) <= rate + 1, delivered
     expect(row.locator("[data-field=bitrate]")).to_have_text(re.compile(r"Mbps$"))
+
+
+@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
+    camera, login, keyed
+):
+    """Acceptance (#742): a livestream at another size than the Resolution
+    picker's passes the camera test, and the row's Setting names the size
+    the stream delivers, for a test started before the stream's first
+    frame and for one started while it plays. With Livestream picked the
+    picker is disabled: until the first frame it shows the size it showed,
+    and then the size the stream delivers alone. The stream comes at 15
+    fps, the Frame rate picker's lowest, which a loaded machine keeps to."""
+    (width, height), rate = (1280, 720), 15
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    page.get_by_label("Frame rate").select_option(str(rate))
+    resolution = page.get_by_label("Resolution")
+    expect(waiting(page)).to_be_visible()
+    expect(resolution).to_be_disabled()
+    expect(resolution).to_have_value(f"{WIDTH}x{HEIGHT}")
+
+    test_one = page.locator("#camera-test-one")
+    status = page.locator("#camera-test-status")
+    row = page.locator("#camera-test-results tbody tr")
+    setting = f"{width} × {height}, {rate} fps"
+    test_one.click()
+    camera.start(size=(width, height), rate=rate)
+    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
+    expect(row.locator("[data-field=setting]")).to_have_text(setting)
+    expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
+    expect(resolution).to_have_value(f"{width}x{height}")
+    expect(resolution).to_be_disabled()
+
+    test_one.click()
+    expect(status).to_have_text(f"Testing {setting}...")
+    expect(status).to_have_text("This setting passed every check.", timeout=30000)
+    expect(row).to_have_attribute("data-result", "pass")
+    expect(row.locator("[data-field=setting]")).to_have_text(setting)
+
+    picker(page).select_option("remote")
+    expect(resolution).to_be_enabled()
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_test_that_gets_no_livestream_names_the_pickers_size(
+    media, login, keyed
+):
+    """A livestream that sends no frame has no size to name: the camera test
+    names the Resolution picker's size, as before #742, and the setting
+    fails its size check, which a size of 0 × 0 would pass. The page's
+    20 s wait for a first frame is cut to 1 s."""
+    rate = 15
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    page.get_by_label("Frame rate").select_option(str(rate))
+    page.evaluate("CAMERA_FIRST_FRAME_MS = 1000")
+    page.locator("#camera-test-one").click()
+    row = page.locator("#camera-test-results tbody tr")
+    expect(row).to_have_attribute("data-result", "fail", timeout=10000)
+    expect(row.locator("[data-field=setting]")).to_have_text(
+        f"{WIDTH} × {HEIGHT}, {rate} fps"
+    )
+    expect(row.locator("[data-field=delivered]")).to_have_text("0 × 0, 0 fps")
+    expect(row.locator("[data-field=result]")).to_contain_text(
+        "The camera sent a different size."
+    )
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")

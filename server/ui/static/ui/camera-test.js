@@ -220,7 +220,10 @@ function measure_camera(stream, connection, ms, options) {
   video.srcObject = copy;
   video.play().catch(function () {});
   var counts_frames = typeof video.requestVideoFrameCallback == 'function';
-  var waits = !!connection && counts_frames;
+  // A livestream comes at the size the camera's app sends, which the
+  // setting then takes (`own_size`, replay.js), so it waits for no size
+  // (#742).
+  var waits = !!connection && counts_frames && !options.own_size;
 
   function stats() { return connection ? connection.getStats() : Promise.resolve(null); }
   function camera_stats() {
