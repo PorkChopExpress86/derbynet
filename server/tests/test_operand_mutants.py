@@ -1403,6 +1403,7 @@ def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
         ("awk -F '\\t' -v f=\"$r\" '$1 == f' f", "$1 == f"),
         ("x=$(awk -v p=\"$(printf ':%04X' \"$1\")\" '\n  NR > 3\n' f)", "\n  NR > 3\n"),
         ("awk \\\n  -va=1 \\\n  '{print 5}'", "{print 5}"),
+        ("awk\\\n  'P'", "P"),
         ("a | awk -- 'NR > 1'", "NR > 1"),
         ("need 'awk' || die x", None),
         ("x-awk 'NR > 1'", None),
