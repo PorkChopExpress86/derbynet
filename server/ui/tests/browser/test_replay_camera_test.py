@@ -1471,6 +1471,31 @@ def test_find_the_best_setting_with_the_remote_camera_shows_the_link(
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_remote_cameras_test_keeps_the_pickers_size(replay_and_camera):
+    """Unlike a livestream's (#742), the Remote Camera's test goes by the
+    Resolution picker's size, which the camera page asks of its camera:
+    Chromium's fake camera gives no 3840 x 2160, so the setting fails its
+    size check once the wait for that size, cut to 2 s, ends. The picker
+    stays enabled and lists each of its 5 sizes."""
+    page, camera = replay_and_camera
+    choose_remote(page, "3840x2160", "30")
+    page.evaluate("CAMERA_SETTLE_MS = 2000")
+    page.get_by_role("button", name="Test this setting").click()
+    tried = results(page).locator("tbody tr")
+    expect(tried).to_have_attribute("data-result", "fail", timeout=30000)
+    expect(tried).to_have_attribute("data-setting", "3840x2160@30")
+    expect(tried.locator('[data-field="setting"]')).to_have_text("3840 × 2160, 30 fps")
+    expect(tried.locator('[data-field="settle_ms"]')).to_have_text("Not in 2 s")
+    expect(tried.locator('[data-field="result"]')).to_contain_text(
+        "The camera did not reach this size within 2 s."
+    )
+    resolution = page.get_by_label("Resolution")
+    expect(resolution).to_be_enabled()
+    expect(resolution.locator("option")).to_have_count(5)
+    close_tab(page, camera)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_replay_between_remote_settings_plays(login, event):
     """Between two settings the Remote Camera reconnects, and a REPLAY
     then plays the frames the last setting's ring holds."""

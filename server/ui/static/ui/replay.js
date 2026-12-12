@@ -369,7 +369,9 @@ function open_remote_camera(remember, source) {
   // No capabilities to read from a camera not yet connected: offer every
   // size, which the camera page asks of its own camera as ideal values. A
   // livestream's size and frame rate are the camera app's: the operator
-  // picks what the app sends, which the ring and the camera test go by.
+  // picks the frame rate the app sends, which the ring and the camera test
+  // go by, and the Resolution picker, disabled (on_device_selection), shows
+  // the size the stream delivers once its first frame comes (#742).
   fill_select(replay_el('resolution-picker'),
               REPLAY_RESOLUTIONS.map(function (r) { return [r[0] + 'x' + r[1], r[0] + ' × ' + r[1]]; }),
               (g_choice.width || 1280) + 'x' + (g_choice.height || 720));
@@ -387,6 +389,13 @@ function open_remote_camera(remember, source) {
   // (test_replay.py::test_a_remote_stream_that_waited_for_a_camera_changed_since_is_not_shown).
   var opening = g_open_count;
   var closed_before = g_camera_request;
+  function show_size(width, height) {
+    show_stream_info(width + 'x' + height);
+    if (source == LIVESTREAM) {
+      fill_select(replay_el('resolution-picker'), [[width + 'x' + height, width + ' × ' + height]],
+                  width + 'x' + height);
+    }
+  }
   function on_stream(stream) {
     closed_before.then(function () {
       if (opening != g_open_count) return;
@@ -394,7 +403,7 @@ function open_remote_camera(remember, source) {
       // -1x-1 says a stream came before its first frame (replay.php:181).
       var size = stream.getVideoTracks()[0].getSettings();
       show_stream_info(size.width ? size.width + 'x' + size.height : '-1x-1');
-      g_recorder.on_resize(function (w, h) { show_stream_info(w + 'x' + h); });
+      g_recorder.on_resize(show_size);
     });
   }
   if (source == LIVESTREAM) {
@@ -474,6 +483,7 @@ function on_device_selection(remember, keep_ring) {
   camera_error('');
   var device_id = replay_el('device-picker').value;
   replay_el('camera-test-ladder').disabled = device_id == LIVESTREAM;
+  replay_el('resolution-picker').disabled = device_id == LIVESTREAM;
   if (device_id == REMOTE || device_id == LIVESTREAM) {
     open_remote_camera(remember, device_id);
   } else if (device_id) {
@@ -587,14 +597,14 @@ function draw_camera_results(rows, remote) {
   }));
 }
 
-function test_setting(run, setting, reopen) {
+function test_setting(run, setting, reopen, own_size) {
   return new Promise(function (resolve) {
     var measuring = 0;
     function measure(stream) {
       var mine = ++measuring;
       var connection = g_remote_poller ? g_remote_poller.connection() : null;
       measure_camera(stream, connection, CAMERA_TEST_MS,
-                     {ring: g_recorder, setting: setting,
+                     {ring: g_recorder, setting: setting, own_size: own_size,
                       camera_stats: g_remote_poller ? g_remote_poller.camera_stats : null,
                       on_settling: function () {
                         if (run != g_camera_test.run) return;
@@ -624,7 +634,8 @@ function start_camera_test(ladder) {
   var device_id = replay_el('device-picker').value;
   if (!device_id) return;
   // The camera's app sets a livestream's size and frame rate, so its
-  // ladder button is disabled (on_device_selection, #736).
+  // ladder button is disabled (on_device_selection, #736), and its setting
+  // takes the size of the first frame the test measured (#742).
   var livestream = device_id == LIVESTREAM;
   var remote = device_id == REMOTE || livestream;
   var stream = g_stream;
@@ -658,9 +669,12 @@ function start_camera_test(ladder) {
     }
     camera_test_status('Testing ' + setting_text(setting) +
                        (ladder ? ' (' + (index + 1) + ' of ' + settings.length + ')' : '') + '...');
-    test_setting(run, setting, ladder).then(function (m) {
+    test_setting(run, setting, ladder, livestream).then(function (m) {
       if (run != g_camera_test.run) return;
       if (m.exposure_control) replay_el('camera-test-exposure').hidden = false;
+      // A livestream that sent no frame keeps the picker's size, which its
+      // size check then fails.
+      if (livestream && m.first) setting = {width: m.first.width, height: m.first.height, frameRate: setting.frameRate};
       results.push({setting: setting, measurement: m});
       step(index + 1);
     });

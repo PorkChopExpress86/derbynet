@@ -153,7 +153,7 @@ Then:
 
 1. On the settings page, under Replay, press New key. The page then shows the address to type into the camera's app, such as `rtmp://192.168.1.20:1935/live/<key>`. A key you type instead is 16 to 64 letters, digits, `-` and `_`.
 2. Start the camera's livestream to that address. The media service takes a stream only on the key's path, and refuses any other.
-3. On the replay page, choose Livestream as the camera, and pick the resolution and frame rate the camera's app sends. The page shows "Waiting for the livestream to start..." until the stream arrives, and again whenever it stops, such as when the camera's battery runs out; it plays the stream again when it comes back.
+3. On the replay page, choose Livestream as the camera, and pick the frame rate the camera's app sends. The Resolution picker then shows the size the stream delivers. The page shows "Waiting for the livestream to start..." until the stream arrives, and again whenever it stops, such as when the camera's battery runs out; it plays the stream again when it comes back.
 
 The camera's stream reaches the media service on TCP port 1935, and the replay page gets it over UDP port 8189, so the computer's firewall must let in both. The media service passes the camera's H.264 through unchanged, and closes the replay page's connection at the stream's first B-frame, which WebRTC cannot carry, so a camera whose stream has B-frames shows the waiting text again within seconds. Anyone who reads the key from the settings page can stream in its place, so press New key again to shut out an old one.
 
