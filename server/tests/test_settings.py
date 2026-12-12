@@ -1,4 +1,5 @@
 import os
+import re
 import runpy
 import stat
 from pathlib import Path
@@ -352,3 +353,21 @@ def test_the_livestream_takes_the_media_service_address_and_port_from_the_enviro
     assert loaded["LIVESTREAM_MEDIA_URL"] == media_url
     assert loaded["LIVESTREAM_ADDRESS"] == address
     assert loaded["LIVESTREAM_RTMP_PORT"] == port
+
+
+def test_every_derbynet_variable_settings_reads_has_a_row_in_the_readme():
+    """server/README.md's Settings table says it lists every install-level
+    setting; #736 added four DERBYNET_* reads without rows, which review
+    found (#736 retro)."""
+    source = Path(derbynet.settings.__file__).read_text()
+    read = set(re.findall(r'"(DERBYNET_[A-Z0-9_]+)"', source))
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    table = readme.split("\n## Settings\n", 1)[1].split("\n## ", 1)[0]
+    rows = {
+        name
+        for line in table.splitlines()
+        if line.startswith("| `")
+        for name in re.findall(r"`([A-Z][A-Z0-9_]*)`", line.split(" | ", 1)[0])
+    }
+    assert read
+    assert sorted(read - rows) == []
