@@ -490,6 +490,9 @@ function on_device_selection(remember, keep_ring) {
     if (device_id != g_choice.deviceId) g_choice = {deviceId: device_id};
     open_local_camera(device_id, true, remember);
   } else {
+    // An operator's pick of a camera the browser has not named is the
+    // choice the picker keeps, so a refused prompt leaves it picked (#743).
+    if (remember) g_choice = {deviceId: device_id};
     name_cameras(remember);
   }
 }
@@ -503,6 +506,7 @@ var g_naming = Promise.resolve();
 // operator makes meanwhile stays, and a refused prompt asks no more (#743).
 function name_cameras(remember) {
   var opening = g_open_count;
+  replay_el('waiting-for-remote').hidden = true;
   g_naming = granted_video_devices().then(refresh_device_picker).then(function (devices) {
     if (opening != g_open_count || !devices.some(function (d) { return d.named; })) return;
     g_choice.deviceId = find_device(devices, g_choice);

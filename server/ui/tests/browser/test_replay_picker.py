@@ -15,7 +15,8 @@ each `getUserMedia` call waits, as behind a prompt left open.
 - A remembered local camera still asks, and opens once the prompt is
   answered, with a devicechange before or after the answer's camera
   opens (#553).
-- A refused prompt is asked no more.
+- A refused prompt is asked no more, and a camera picked over a
+  remembered Remote Camera or Livestream stays picked when it is refused.
 """
 
 import re
@@ -23,9 +24,10 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from ui.tests.browser.test_replay import cameras, saved_choice, stream_info
+from ui.tests.browser.test_replay import cameras, stream_info
 from ui.tests.browser.test_replay_livestream import (  # noqa: F401
     HEIGHT,
+    WAITING,
     WIDTH,
     camera,
     keyed,
@@ -42,7 +44,9 @@ from ui.tests.browser.test_replay_livestream import (  # noqa: F401
 # go on, and with `before` fires a devicechange before those calls get their
 # camera, with `after` once the first has. `__listsSinceAnswer` counts the
 # enumerateDevices calls after the answer, and `__listedSinceAnswer` those
-# that have answered.
+# that have answered, each in a task after its answer: by then the page has
+# run every promise callback that answer started, so a read once it counts
+# sees what the page made of that listing.
 HOLD_THE_PROMPT = """(() => {
   const media = navigator.mediaDevices;
   const enumerate = media.enumerateDevices.bind(media);
@@ -66,7 +70,7 @@ HOLD_THE_PROMPT = """(() => {
     const late = given;
     if (late) window.__listsSinceAnswer++;
     return enumerate().then((devices) => {
-      if (late) window.__listedSinceAnswer++;
+      if (late) setTimeout(() => { window.__listedSinceAnswer++; });
       if (allowed) return devices;
       const kinds = [...new Set(devices.map((d) => d.kind))];
       return kinds.map((kind) => ({kind, deviceId: '', label: '', groupId: ''}));
@@ -105,6 +109,15 @@ def remember(page, choice: dict):
     )
 
 
+def wait_until_saved(page, field: str, value):
+    """Waits until the remembered choice's `field` is `value`."""
+    page.wait_for_function(
+        "([f, v]) => (JSON.parse(localStorage.getItem('derbynet.replay.camera'))"
+        " || {})[f] === v",
+        arg=[field, value],
+    )
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_picker_offers_remote_camera_and_livestream_while_the_prompt_is_open(
     login,
@@ -113,7 +126,11 @@ def test_the_picker_offers_remote_camera_and_livestream_while_the_prompt_is_open
 ):
     """Acceptance: in a context with no camera permission and the prompt
     left unanswered, the picker lists Remote Camera and Livestream within
-    5 s, beside the camera the browser has not named yet."""
+    5 s, beside the camera the browser has not named yet.
+
+    The 5 s bound is the ticket's. Its slack is 5 s less the time from the
+    page's load to its first fill: with the first fill held 4.5 s the test
+    still passes, and held 6 s it fails (the PR's H10 and H9)."""
     page = login("RaceCoordinator")
     page.context.clear_permissions()
     hold_the_prompt(page)
@@ -175,15 +192,14 @@ def test_a_camera_picked_before_it_is_named_opens_once_the_prompt_is_answered(
     expect(picker(page).locator("option:checked")).to_have_text(first)
     expect(options(page)).to_have_text([first, second, "Remote Camera"])
     expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, \d+ fps$"))
-    # one read: the choice is saved once the camera opened
-    assert saved_choice(page)["label"] == first
+    wait_until_saved(page, "label", first)
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_choice_made_while_the_prompt_is_open_stays_once_it_is_answered(login, event):
     """Scope: once the prompt is answered the picker is filled again with
     the cameras' names, keeping the operator's choice: the Remote Camera
-    picked while the prompt was open stays chosen, and remembered."""
+    picked while the prompt was open is remembered, and stays chosen."""
     page = login("RaceCoordinator")
     first, second = cameras(page)
     hold_the_prompt(page)
@@ -191,13 +207,12 @@ def test_a_choice_made_while_the_prompt_is_open_stays_once_it_is_answered(login,
     expect(options(page)).to_have_text(["Camera 1", "Remote Camera"])
     picker(page).select_option("remote")
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
+    wait_until_saved(page, "deviceId", "remote")
 
     page.evaluate("window.__answerPrompt('allow')")
     expect(options(page)).to_have_text([first, second, "Remote Camera"])
     expect(picker(page)).to_have_value("remote")
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
-    # one read: the choice was saved as the operator picked it
-    assert saved_choice(page)["deviceId"] == "remote"
 
 
 @pytest.mark.parametrize("devicechange", ["before", "after"])
@@ -239,9 +254,47 @@ def test_a_refused_prompt_is_asked_no_more(login, event):
 
     page.evaluate("window.__answerPrompt('refuse')")
     page.wait_for_function("window.__listedSinceAnswer >= 1")
-    # one read: a second listing would start in the task the first answered
+    # one read: a second listing would start before the first counts
     assert page.evaluate("[window.__listsSinceAnswer, window.__cameraRequests]") == [
         1,
         1,
     ]
     expect(options(page)).to_have_text(["Camera 1", "Remote Camera"])
+
+
+@pytest.mark.parametrize(
+    "source, text",
+    [
+        pytest.param("remote", "Waiting for remote camera to connect...", id="remote"),
+        pytest.param("livestream", WAITING, id="livestream"),
+    ],
+)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_picked_over_a_remembered_source_stays_picked_when_refused(
+    login,
+    keyed,  # noqa: F811
+    media,  # noqa: F811
+    source,
+    text,
+):
+    """Scope: the operator's choice is kept. With Remote Camera or
+    Livestream remembered, the operator picks the camera the browser has
+    not named, then refuses the prompt: the picker stays on that camera and
+    no longer says it waits for the source it left (#743 review)."""
+    page = login("RaceCoordinator")
+    remember(page, {"deviceId": source})
+    hold_the_prompt(page)
+    page.goto("/replay/")
+    expect(picker(page)).to_have_value(source)
+    expect(waiting(page)).to_have_text(text)
+
+    picker(page).select_option(label="Camera 1")
+    page.wait_for_function(f"{CAMERA_REQUESTS} == 1")
+    page.evaluate("window.__answerPrompt('refuse')")
+    page.wait_for_function("window.__listedSinceAnswer >= 1")
+    # one read: the page's refill lands before the listing counts
+    assert page.evaluate(
+        "[document.getElementById('device-picker').value,"
+        " document.querySelector('#device-picker option:checked').textContent]"
+    ) == ["", "Camera 1"]
+    expect(waiting(page)).to_be_hidden()
