@@ -2055,6 +2055,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         for line in ('all 25 pass', '25 counts under load', 'about 1 in 1,850 items',
                      '1,850 passed', 'Ran 137 tests', 'FAILED (failures=21)', '4 runners',
                      'a rate of 4%', '2 warnings in 3.10s', 'test_5 passed', '2/5 passed',
+                     'Bind for 0.0.0.0:61789 failed: port is already allocated',
                      '0 listed: none for the diff, so the round is hand mutants',
                      'passed 25 times', '1.5 passed', '63 subtests passed',
                      "KILLED  x.py: 'a' -> 'b'  (by t.py::test_c; 3 passed with the mutant in: t.py::d)"):
