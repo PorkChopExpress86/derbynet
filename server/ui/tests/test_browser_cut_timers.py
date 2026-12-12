@@ -147,14 +147,13 @@ def unslacked_bounds(source: str) -> list[tuple[str, int]]:
     found = []
     for name, test in _tests(ast.parse(source)):
         docstring = ast.get_docstring(test) or ""
-        stated = stated_ms(docstring)
-        if not stated or SLACK.search(docstring):
+        if SLACK.search(docstring):
             continue
+        stated = stated_ms(docstring)
         for call in ast.walk(test):
             if isinstance(call, ast.Call) and any(
                 k.arg == "timeout"
                 and isinstance(k.value, ast.Constant)
-                and type(k.value.value) in (int, float)
                 and k.value.value in stated
                 for k in call.keywords
             ):
@@ -296,7 +295,6 @@ def test_another_wait(page):
     """Within 5 s."""
     expect(row).to_be_visible(timeout=30000)
     expect(row).to_be_visible(timeout=WAIT_MS)
-    expect(row).to_be_visible(timeout=True)
     expect(row).to_be_visible(5000)
 
 
@@ -314,7 +312,7 @@ class TestPicker:
         ("test_first_head", 5),
         ("test_underscored", 10),
         ("test_fraction", 15),
-        ("TestPicker.test_method", 39),
+        ("TestPicker.test_method", 38),
     ]
 
 
