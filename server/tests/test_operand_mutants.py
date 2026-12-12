@@ -1296,3 +1296,98 @@ def test_a_script_that_parses_keeps_each_mutant_that_does(tmp_path):
 
 def listed_in(diff: str, root: Path) -> list[tuple[int, str, str, str]]:
     return [(m.line, m.kind, m.old, m.new) for m in om.mutants(diff, root)]
+
+
+# #739's free_udp_port picked `$((61000 + RANDOM % 4536))`, and review's
+# `% 4535`, `% 4537` and `61001 +` survived, since the lister moved no number
+# (#739 retro). Its final version ran the loop in awk, whose `exit 1` the
+# lister read as shell and made `:`, an awk syntax error every test failed on.
+SCRIPT = (
+    "x=$((61000 + RANDOM % 4536))\n"
+    '(( tries < 100 )) || fail "no"\n'
+    'echo "$((10#$n)) $1 $(( 0755 )) $(( $# - 1 ))"\n'
+    "# $((7 + 1)) in a comment\n"
+    'awk -v s="$RANDOM" \'\n'
+    "    {held[substr($2, length($2) - 3)] = 1}\n"
+    "    print a || b\n"
+    '    END { printf "%04X 5", 61000 }   # comment 9\n'
+    "        exit 1\n"
+    "        n = ((s + 7))\n"
+    '}\' f || fail "taken"\n'
+    "y=$(( (a - 2) / 3 ))\n"
+    'echo "((x 5) y)"\n'
+    "bash -c '\n"
+    "mkdir d || die x\n"
+    "'\n"
+    "echo '(('\n"
+    "grep awk f | sed 's/7/8/'\n"
+    "# awk 'NR > 3'\n"
+)
+
+
+def test_a_shell_number_in_arithmetic_or_awk_is_moved_each_way(tmp_path):
+    """A number in a `$(( ))`, an `(( ))` or an awk program gets one less and
+    one more, once where an `(( ))` sits in awk; one in a string or a
+    comment, a `$1`, `10#`'s base, `0755` and a `((` closed by one `)` or
+    by none get none, and `$#` starts no comment. Only the program of an
+    `awk` command, outside a comment, is awk."""
+    (tmp_path / "x.sh").write_text(SCRIPT)
+    found = [m for m in om.mutants(shell(*SCRIPT.splitlines(), path="x.sh"), tmp_path)]
+    bounds = [(m.line, m.old, m.new) for m in found if m.kind == "bound"]
+    assert bounds == [
+        (1, "61000", "60999"),
+        (1, "61000", "61001"),
+        (1, "4536", "4535"),
+        (1, "4536", "4537"),
+        (2, "100", "99"),
+        (2, "100", "101"),
+        (3, "1", "0"),
+        (3, "1", "2"),
+        (6, "3", "2"),
+        (6, "3", "4"),
+        (6, "1", "0"),
+        (6, "1", "2"),
+        (8, "61000", "60999"),
+        (8, "61000", "61001"),
+        (9, "1", "0"),
+        (9, "1", "2"),
+        (10, "7", "6"),
+        (10, "7", "8"),
+        (12, "2", "1"),
+        (12, "2", "3"),
+        (12, "3", "2"),
+        (12, "3", "4"),
+    ]
+    for m in found:
+        assert SCRIPT[m.span[0] : m.span[1]] == m.old, m
+
+
+def test_an_awk_program_is_read_as_no_shell(tmp_path):
+    """Its `||` and `exit 1` list no shell mutant; the line that closes it
+    is shell from its quote on, and a `bash -c` script stays shell."""
+    (tmp_path / "x.sh").write_text(SCRIPT)
+    diff = shell(*SCRIPT.splitlines(), path="x.sh")
+    assert [m[:2] for m in listed_in(diff, tmp_path) if m[1] != "bound"] == [
+        (2, "fallback"),
+        (11, "fallback"),
+        (15, "fallback"),
+    ]
+    assert ("fallback", '|| fail "taken"', "|| true") in [
+        m[1:] for m in listed_in(diff, tmp_path)
+    ]
+
+
+def test_a_shell_number_on_a_line_the_diff_keeps_is_not_moved(tmp_path):
+    (tmp_path / "x.sh").write_text(SCRIPT)
+    diff = shell(*SCRIPT.splitlines()[:2], path="x.sh")
+    assert {m[0] for m in listed_in(diff, tmp_path)} == {1, 2}
+
+
+def test_a_shell_line_past_the_file_s_end_keeps_its_line_mutants(tmp_path):
+    (tmp_path / "x.sh").write_text("x || die y\n")
+    diff = shell("x || die y", "z || die w", "v || die u", path="x.sh")
+    assert [m[:2] for m in listed_in(diff, tmp_path)] == [
+        (1, "fallback"),
+        (2, "fallback"),
+        (3, "fallback"),
+    ]
