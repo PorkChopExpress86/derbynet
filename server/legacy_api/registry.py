@@ -561,7 +561,8 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         "D161: with replay-livestream-key set, the camera picker lists"
         " Livestream, a camera's RTMP livestream the media service takes and"
         " the page plays over WHEP through /livestream/whep (#736); PHP has"
-        " no livestream source.",
+        " no livestream source. A clip from it waits out"
+        " replay-livestream-delay-ms, as the D159 entry says (#744).",
         "D9: the setup picks the camera, the resolution and the frame rate,"
         " opens the camera with them as exact constraints, and this browser"
         " remembers them; PHP asks for the window's size as ideal values and"
@@ -579,12 +580,16 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " arrived for the heat, or with no RACE_STARTS from replay-skipback"
         " before the finish, to the post-roll after it, its start cut to the"
         " longest-clip setting, and the setup shows these settings with a"
-        " link to the settings page; PHP stops recording at the finish and"
-        " plays the last replay-skipback ms. The replay RACE_STARTS sets waits"
-        " 10 s, the timer's longest heat, plus replay-post-roll-ms, where PHP's"
-        " waits replay-skipback (replay.php:148-158). The operator's delay counts from"
-        " the end of the post-roll, where recording now stops; PHP's counts"
-        " from the finish, where its recording stopped.",
+        " link to the settings page; from the livestream (D161) the window"
+        " moves replay-livestream-delay-ms later (#744). PHP stops recording"
+        " at the finish and plays the last replay-skipback ms. The replay"
+        " RACE_STARTS sets waits 10 s, the timer's longest heat, plus"
+        " replay-post-roll-ms, and from the livestream"
+        " replay-livestream-delay-ms more (#744), where PHP's waits"
+        " replay-skipback (replay.php:148-158). The operator's delay counts"
+        " from where recording now stops, the end of the post-roll, or from"
+        " the livestream replay-livestream-delay-ms after it (#744); PHP's"
+        " counts from the finish, where its recording stopped.",
         "D12: the ring keeps the camera encoded with WebCodecs, H.264 or VP8"
         " at 0.1 bits per pixel per frame with a keyframe each second, under"
         " 50 MB after 15 s at 1920x1080 and 60 fps (test_replay_ring.py); a"

@@ -236,6 +236,7 @@ EVERY_SETTING = {
     "replay_max_clip_ms": 14000,
     "replay_ice_servers": "stun:stun.example.org:3478",
     "replay_livestream_key": "k3y",
+    "replay_livestream_delay_ms": 1500,
     "websocket_url": "ws://example.org/ws",
     "ws_trigger_port": "8080",
 }

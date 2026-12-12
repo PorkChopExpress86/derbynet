@@ -15,8 +15,8 @@ Three things differ from `settings.php`, each for #48's or #241's scope:
 - the replay pre-roll, the post-roll and the longest clip are Django-only
   settings (D18, D159),
   written to `RaceSettings` directly, since no legacy key holds them, and
-  so are the ICE servers (D76, #241), one URL per line, STUN only, and the
-  livestream's stream key (#736);
+  so are the ICE servers (D76, #241), one URL per line, STUN only, the
+  livestream's stream key (#736) and the livestream's delay (#744);
 - the car numbering's two controls each save on their own, where PHP's
   page posts both as one `car-numbering` value.
 """
@@ -439,6 +439,22 @@ FIELDS: tuple[Field, ...] = (
         " to the address below, and the replay page offers it as Livestream."
         " Leave it empty to turn the livestream off.",
         model_field="replay_livestream_key",
+    ),
+    Field(
+        "replay-livestream-delay",
+        Section.REPLAY,
+        Kind.SECONDS,
+        "Livestream delay",
+        "How late the livestream's picture reaches the replay page. To measure"
+        " it, film a clock on the replay machine's screen with the camera and"
+        " read the gap between the clock and its image in the livestream; add"
+        " a little to it, since a phone's link drifts. A clip from the"
+        " livestream starts and ends this much later (#744).",
+        unit="s",
+        minimum=Decimal("0"),
+        maximum=Decimal("10"),
+        step=Decimal("0.1"),
+        model_field="replay_livestream_delay_ms",
     ),
 )
 

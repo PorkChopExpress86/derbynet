@@ -51,9 +51,10 @@ def _config(request, page_settings) -> tuple[RaceSettings, dict]:
 
 def _livestream_config(request, settings: RaceSettings) -> dict:
     """What the replay page needs for the livestream, which is never the
-    key (#736)."""
+    key (#736), and how late its frames arrive (#744)."""
     return {
         "livestream": livestream.available(settings),
+        "livestream_delay_ms": settings.replay_livestream_delay_ms,
         "livestream_url": reverse("livestream-whep"),
         "csrf_token": get_token(request),
     }
