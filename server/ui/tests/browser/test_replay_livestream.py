@@ -176,11 +176,9 @@ class Camera:
         self.url = url
         self.process = None
 
-    def start(
-        self, bframes: int = 0, size: tuple[int, int] = (WIDTH, HEIGHT), rate: int = FPS
-    ):
+    def start(self, bframes: int = 0, rate: int = FPS):
         self.process = subprocess.Popen(
-            ffmpeg(self.url, bframes=bframes, size=size, rate=rate),
+            ffmpeg(self.url, bframes=bframes, rate=rate),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
@@ -449,51 +447,6 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
     expect(row.locator("[data-field=bitrate]")).to_have_text(re.compile(r"Mbps$"))
 
 
-@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
-@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
-    camera, login, keyed
-):
-    """Acceptance (#742): a livestream at another size than the Resolution
-    picker's passes the camera test, and the row's Setting names the size
-    the stream delivers, for a test started before the stream's first
-    frame and for one started while it plays. With Livestream picked the
-    picker is disabled: until the first frame it shows the size it showed,
-    and then the size the stream delivers alone. The stream comes at 15
-    fps, the Frame rate picker's lowest, as #742's Risks allows for a
-    loaded machine."""
-    (width, height), rate = (1280, 720), 15
-    page = login("RaceCoordinator")
-    open_replay(page)
-    choose_livestream(page)
-    page.get_by_label("Frame rate").select_option(str(rate))
-    resolution = page.get_by_label("Resolution")
-    expect(waiting(page)).to_be_visible()
-    expect(resolution).to_be_disabled()
-    expect(resolution).to_have_value(f"{WIDTH}x{HEIGHT}")
-
-    test_one = page.locator("#camera-test-one")
-    status = page.locator("#camera-test-status")
-    row = page.locator("#camera-test-results tbody tr")
-    setting = f"{width} × {height}, {rate} fps"
-    test_one.click()
-    camera.start(size=(width, height), rate=rate)
-    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
-    expect(row.locator("[data-field=setting]")).to_have_text(setting)
-    expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
-    expect(resolution).to_have_value(f"{width}x{height}")
-    expect(resolution).to_be_disabled()
-
-    test_one.click()
-    expect(status).to_have_text(f"Testing {setting}...")
-    expect(status).to_have_text("This setting passed every check.", timeout=30000)
-    expect(row).to_have_attribute("data-result", "pass")
-    expect(row.locator("[data-field=setting]")).to_have_text(setting)
-
-    picker(page).select_option("remote")
-    expect(resolution).to_be_enabled()
-
-
 def encode(path: Path, size: tuple[int, int], rate: int, seconds: float):
     """Encodes `seconds` of the test pattern at `size` to `path`, as
     `ffmpeg()` publishes it."""
@@ -509,6 +462,90 @@ def encode(path: Path, size: tuple[int, int], rate: int, seconds: float):
         check=True,
         timeout=120,
     )  # fmt: skip
+
+
+def publish(url: str, source: str, *, loop: bool = False) -> subprocess.Popen:
+    """ffmpeg publishing `source`, files `encode()` wrote, unchanged and at
+    their own rate, again and again with `loop`. A live encode at 1280 x
+    720 cannot stand in for it
+    (`test_a_live_publish_at_1280x720_on_one_x264_thread_is_dropped`)."""
+    return subprocess.Popen(
+        [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re"]
+        + (["-stream_loop", "-1"] if loop else [])
+        + ["-i", source, "-c", "copy", "-f", "flv", url],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+
+def test_a_live_publish_at_1280x720_on_one_x264_thread_is_dropped(keyed, media):
+    """Why the tests publish 1280 x 720 from a file (#742): `ffmpeg()`'s
+    live encode at that size on one x264 thread fails its publish with
+    "Error submitting a packet to the muxer: End of file", where the same
+    encode at 640 x 480 publishes."""
+    error = b"Error submitting a packet to the muxer: End of file"
+
+    def publish_live(size):
+        args = ffmpeg(media.url(KEY), seconds=3, size=size, rate=15)
+        args[args.index("-c:v") : args.index("-c:v")] = ["-threads", "1"]
+        return subprocess.run(args, capture_output=True, timeout=60)
+
+    dropped = publish_live((1280, 720))
+    assert dropped.returncode != 0, dropped.stderr
+    assert error in dropped.stderr, dropped.stderr
+    taken = publish_live((640, 480))
+    assert taken.returncode == 0, taken.stderr
+
+
+@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
+    media, login, keyed, tmp_path
+):
+    """Acceptance (#742): a livestream at another size than the Resolution
+    picker's passes the camera test, and the row's Setting names the size
+    the stream delivers, for a test started before the stream's first
+    frame and for one started while it plays. With Livestream picked the
+    picker is disabled: until the first frame it shows the size it showed,
+    and then the size the stream delivers alone. The stream comes at 15
+    fps, the Frame rate picker's lowest, as #742's Risks allows for a
+    loaded machine, from a file `publish()` sends again and again."""
+    (width, height), rate = (1280, 720), 15
+    stream = tmp_path / "stream.ts"
+    encode(stream, (width, height), rate, 10)
+    page = login("RaceCoordinator")
+    open_replay(page)
+    choose_livestream(page)
+    page.get_by_label("Frame rate").select_option(str(rate))
+    resolution = page.get_by_label("Resolution")
+    expect(waiting(page)).to_be_visible()
+    expect(resolution).to_be_disabled()
+    expect(resolution).to_have_value(f"{WIDTH}x{HEIGHT}")
+
+    test_one = page.locator("#camera-test-one")
+    status = page.locator("#camera-test-status")
+    row = page.locator("#camera-test-results tbody tr")
+    setting = f"{width} × {height}, {rate} fps"
+    test_one.click()
+    publisher = publish(media.url(KEY), str(stream), loop=True)
+    try:
+        expect(row).to_have_attribute("data-result", "pass", timeout=30000)
+        expect(row.locator("[data-field=setting]")).to_have_text(setting)
+        expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
+        expect(resolution).to_have_value(f"{width}x{height}")
+        expect(resolution).to_be_disabled()
+
+        test_one.click()
+        expect(status).to_have_text(f"Testing {setting}...")
+        expect(status).to_have_text("This setting passed every check.", timeout=30000)
+        expect(row).to_have_attribute("data-result", "pass")
+        expect(row.locator("[data-field=setting]")).to_have_text(setting)
+
+        picker(page).select_option("remote")
+        expect(resolution).to_be_enabled()
+    finally:
+        publisher.terminate()
+        publisher.wait(10)
 
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
@@ -537,13 +574,7 @@ def test_a_livestream_that_changes_size_mid_test_fails_its_size_check(
     page.get_by_label("Frame rate").select_option(str(rate))
     page.evaluate(f"CAMERA_TEST_MS = {window_ms}")
     page.locator("#camera-test-one").click()
-    publish = subprocess.Popen(
-        [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re"]
-        + ["-i", f"concat:{first}|{second}", "-c", "copy", "-f", "flv"]
-        + [media.url(KEY)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+    publisher = publish(media.url(KEY), f"concat:{first}|{second}")
     try:
         expect(stream_info(page)).to_have_text("1280x720", timeout=first_s * 1000)
         row = page.locator("#camera-test-results tbody tr")
@@ -560,8 +591,8 @@ def test_a_livestream_that_changes_size_mid_test_fails_its_size_check(
             "The camera sent a different size."
         )
     finally:
-        publish.terminate()
-        publish.wait(10)
+        publisher.terminate()
+        publisher.wait(10)
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
