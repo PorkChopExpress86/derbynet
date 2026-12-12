@@ -442,16 +442,17 @@ PUSH_HEADER = re.compile(r"^pre-push: the checks run in .+, at (?P<sha>[0-9a-f]{
 # A pytest summary (#719): pytest's words in any order, joined by ", ", with
 # pytest-subtests' `N subtests passed` among them, with or without `in Ns`,
 # holding at least one OUTCOME; and a tools/mutate.py tally, whole or cut. No
-# word, ".", ",", "/" or "-" before the first count, so `1,850 passed` and
-# `2/5 passed` are no result, and neither is a mutate.py row's `3 passed with
-# the mutant in: ...`, which names the tests a mutant passed.
+# word, ".", ",", "/", ":" or "-" before the first count, so `1,850 passed`,
+# `2/5 passed` and Docker's `Bind for 0.0.0.0:61789 failed` (#739 retro)
+# are no result, and neither is a mutate.py row's `3 passed with the mutant
+# in: ...`, which names the tests a mutant passed.
 RESULT_PAIR = (r"\d+ (?:subtests )?"
                r"(?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?)\b")
-RESULT = re.compile(rf"(?<![\w.,/-]){RESULT_PAIR}(?:, {RESULT_PAIR})*(?: in \d+(?:\.\d+)?s\b)?"
+RESULT = re.compile(rf"(?<![\w.,/:-]){RESULT_PAIR}(?:, {RESULT_PAIR})*(?: in \d+(?:\.\d+)?s\b)?"
                     r"(?! with the mutant in\b)")
 OUTCOME = re.compile(r"\d+ (?:passed|failed|skipped|errors?)\b")
 TALLY_WORD = r"\d+ (?:KILLED|SURVIVED|REFUSED|ERROR)\b"
-TALLY = re.compile(rf"(?<![\w.,/-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
+TALLY = re.compile(rf"(?<![\w.,/:-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
                    r"(?:; \d+ skipped, not run)?")
 # A log line that is a run's result: a whole summary to the end of a line
 # at the first column, in pytest's `=` banner or not, with its `(h:mm:ss)`

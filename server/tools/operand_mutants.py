@@ -97,10 +97,24 @@ tools/dev.sh, which no listed mutant reached (#549 retro):
 A mutant that `bash -n` rejects, where the script passes, is not listed:
 #560's review found 7 of 1148, among them `|| {` made `|| true` and
 `exit 0 ;;` made `:`. A shebang may hold a space, `#! /bin/bash`, as the
-git hooks' do. A shell line inside a string that spans lines, such as an
-`awk` program, is read as shell too. A condition or fallback that spans lines, a
-`[[ ... ]]`'s own operators and a function's body as a whole are left to
-hand mutants.
+git hooks' do. A shell line inside a string that spans lines, such as a
+`bash -c` script, is read as shell too, but an `awk` program in single
+quotes is not, after options such as `-F'\\t'` or `-v a="$(f)"` and line
+continuations, and the line that closes one is read from its quote on:
+#739's `exit 1` in one was made `:`, an awk syntax error that every test
+failed on, and read KILLED, and the `|| fail` after it went unlisted
+(#739 retro). A condition or fallback that spans lines, a `[[ ... ]]`'s
+own operators and a function's body as a whole are left to hand mutants.
+
+In a shell script each whole number in a `$(( ))`, an `(( ))` or an awk
+program, on one line or spanning lines, gets two `bound` mutants, the
+number one less and one more, so a test sits at each value beside it:
+#739's `$((61000 + RANDOM % 4536))` survived review's `% 4535`, `% 4537`
+and `61001 +` (#739 retro). A number in a string or a comment, a `$1`, a
+base's `10#` and a number with a leading zero get none; one less than 0
+is written `(-1)`, since `x-0` made `x--1` is a decrement. An awk program
+in double quotes, one read with `-f`, and an `awk` in a comment are not
+read: test_every_awk_of_the_repos_scripts_is_read_or_named names each.
 
 A Python file read by its AST also lists each member of a set literal
 (`frozenset({...})`'s too) and of the tuple or list an `in` or `not in`
@@ -121,6 +135,7 @@ import ast
 import re
 import subprocess
 import sys
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -144,6 +159,15 @@ SH_STOP = re.compile(r"^\s*((?:die|fail|exit)(?:\s.*?)?)\s*$")
 # An arm's statements that move an option loop on, or stop it.
 SH_KEEP = re.compile(r"^(?:shift|break|continue|exit|die|fail|return)(?:\s|$)")
 SH_SHEBANG = re.compile(rb"^#!\s*\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b")
+# The word `awk` where a shell command starts, not `'awk'` or `x-awk`; a
+# whole number in shell arithmetic or awk, no part of a name, a `$1`, a
+# decimal or a base's `10#`, and with no leading zero; and a string or a
+# comment in either, whose `#` starts a word (`$#` is a count).
+AWK = re.compile(r"(?<![^\s(|;&{`])awk(?=[ \t]|\\\n)")
+# A string in single quotes, to the text's end when nothing closes it.
+SINGLE_QUOTED = re.compile(r"'[^']*'?")
+SH_NUMBER = re.compile(r"(?<![\w.$#\\])(?:0|[1-9]\d*)(?![\w.#])")
+SH_NOT_CODE = re.compile(r'"(?:\\.|[^"\\\n])*"|(?<!\S)#[^\n]*')
 OPEN, CLOSE = "([{", ")]}"
 
 
@@ -408,6 +432,128 @@ def shell_mutants(text: str) -> list[tuple[str, str, str]]:
     elif m := SH_STOP.match(text):
         found.append(("stop", m.group(1), ":"))
     return found
+
+
+def quoted_end(text: str, i: int) -> int:
+    """Where the double-quoted string opened just before `i` ends, past a
+    `$(...)` inside it, whose own quotes start again."""
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i + 1
+        elif text.startswith("$(", i):
+            i = paren_end(text, i + 2)
+        else:
+            i += 1
+    return i
+
+
+def paren_end(text: str, i: int) -> int:
+    """Where the `(` opened just before `i` closes, past quotes."""
+    depth = 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            i = SINGLE_QUOTED.match(text, i).end()
+            continue
+        if c == '"':
+            i = quoted_end(text, i + 1)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return i
+
+
+def word_end(text: str, i: int) -> int:
+    """Where the shell word that starts at `i` ends."""
+    while i < len(text) and text[i] not in " \t\n;|&<>()":
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            i = SINGLE_QUOTED.match(text, i).end()
+        elif c == '"':
+            i = quoted_end(text, i + 1)
+        elif text.startswith("$(", i):
+            i = paren_end(text, i + 2)
+        else:
+            i += 1
+    return i
+
+
+def awk_programs(text: str) -> dict[int, tuple[int, int]]:
+    """For each `awk` command of a shell script whose program is one word
+    in single quotes, the offset of `awk` and the (start, end) offsets of
+    the program, on one line or spanning lines. Its options, `-F x`,
+    `-F'x'`, `-v a="$(...)"`, come first, across line continuations; an
+    `awk` in a comment, one with `-f` and a program in double quotes are
+    not read (#739 retro)."""
+    out = {}
+    for m in AWK.finditer(text):
+        first = text.rfind("\n", 0, m.start()) + 1
+        if m.start() - first >= shell_operators(text[first:].split("\n", 1)[0])[1]:
+            continue
+        i, arg = m.end(), False
+        while True:
+            while text.startswith((" ", "\t", "\\\n"), i):
+                i += 2 if text[i] == "\\" else 1
+            end = word_end(text, i)
+            word = text[i:end]
+            if not word:
+                break
+            if arg or word.startswith(("-F", "-v")) or word == "--":
+                arg = not arg and word in ("-F", "-v")
+                i = end
+                continue
+            if word[0] == "'" and text.find("'", i + 1) == end - 1:
+                out[m.start()] = (i + 1, end - 1)
+            break
+    return out
+
+
+def shell_arithmetic(text: str) -> list[tuple[int, int]]:
+    """The (start, end) offsets of what each `$(( ))` and `(( ))` of a shell
+    script holds, outside comments."""
+    out = []
+    for m in re.finditer(r"\(\(", text):
+        first = text.rfind("\n", 0, m.start()) + 1
+        line = text[first:].split("\n", 1)[0]
+        if m.start() - first >= shell_operators(line)[1]:
+            continue
+        end = closing(text, m.end())
+        if end is not None and text[end + 1 : end + 2] == ")":
+            out.append((m.end(), end))
+    return out
+
+
+def shell_bounds(text: str, added: set[int]) -> list[tuple]:
+    """(line, "bound", old, new, span): each whole number on a line in
+    `added` of a shell script's arithmetic or awk programs, one less and
+    one more (#739 retro)."""
+    starts = offsets(text)
+    out, seen = [], set()
+    for a, b in sorted(shell_arithmetic(text) + [*awk_programs(text).values()]):
+        code = SH_NOT_CODE.sub(lambda m: " " * len(m[0]), text[a:b])
+        for m in SH_NUMBER.finditer(code):
+            start, end = a + m.start(), a + m.end()
+            line = bisect_right(starts, start) - 1
+            if line not in added or start in seen:
+                continue
+            seen.add(start)
+            # `x-0` made `x--1` is a decrement; `x-(-1)` is no syntax error.
+            for new in (int(m[0]) - 1, int(m[0]) + 1):
+                new = f"({new})" if new < 0 else str(new)
+                out.append((line, "bound", m[0], new, (start, end)))
+    return out
 
 
 def line_mutants(
@@ -817,6 +963,10 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
         # dropped: #560's review found 7 of 1148, `|| {` made `|| true` among
         # them, and each left a `--listed` round at exit 2.
         check_shell = shell and text is not None and shell_parses(text)
+        awk = []
+        if shell and text is not None:
+            awk = awk_programs(text).values()
+            conditions = shell_bounds(text, {line for line, _ in rows})
         for line, row in rows:
             if code is not None and line <= len(code):
                 row = code[line - 1]
@@ -824,6 +974,11 @@ def mutants(diff: str, root: Path | None = None) -> list[Mutant]:
             if spans is not None and line <= len(lines):
                 strings = [(a - starts[line], b - starts[line]) for a, b in spans]
             if shell:
+                # A line an awk program spans is shell only after its quote.
+                at = starts[line] if lines is not None and line <= len(lines) else -1
+                for start, end in awk:
+                    if start <= at < end:
+                        row = " " * (end - at + 1) + row[end - at + 1 :]
                 each = shell_mutants(row)
             else:
                 each = line_mutants(path, row, python, by_ast, strings)
