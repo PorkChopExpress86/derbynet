@@ -7,17 +7,17 @@ passed with a mutant that never showed a frame. Poll `page.evaluate`,
 which awaits the promise, as `test_replay_livestream.py`'s `shows_live`
 does.
 
-It reads every `wait_for_function` call in the tracked Python files of
-server/, its function given first or as `expression=`: a string, an
-f-string or a `+` of strings, where a name the file binds once to such a
-value, or to a number, stands for that value. A call whose text holds a
+It reads every `wait_for_function` call in the Python files of server/,
+none under a dot folder, var/ or node_modules/, its function given first
+or as `expression=`: a string, an f-string or a `+` of strings, where a
+name the file binds once to such a value, or to a number, stands for that
+value. A call whose text holds a
 name it can't resolve, such as a parameter, is unread, and READ_BY_HAND
 names each one with what a reader found there.
 """
 
 import ast
 import re
-import subprocess
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2]
@@ -53,6 +53,9 @@ READ_BY_HAND = {
         "callers' plain functions, the chart's fields and HEAT_SHAPE"
     ),
 }
+
+# Folders of server/ that hold no source of the repo's own.
+OUTSIDE = {"var", "node_modules"}
 
 PROMISE = re.compile(r"\basync\b|\bPromise\b|\.then\s*\(|\bfetch\s*\(")
 JS_STRING = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"")
@@ -176,16 +179,12 @@ page.wait_for_function()
 
 
 def test_no_wait_for_function_waits_on_a_promise():
-    tracked = subprocess.run(
-        ["git", "ls-files", "*.py"],
-        cwd=SERVER,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split()
     found, unread = [], set()
-    for name in tracked:
-        source = (SERVER / name).read_text()
+    for path in sorted(SERVER.rglob("*.py")):
+        name = str(path.relative_to(SERVER))
+        if any(part.startswith(".") or part in OUTSIDE for part in Path(name).parts):
+            continue
+        source = path.read_text()
         if "wait_for_function" not in source:
             continue
         waits, parts = read_waits(source)
