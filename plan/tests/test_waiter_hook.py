@@ -218,5 +218,38 @@ class MonitorWatch(unittest.TestCase):
         self.assertEqual(matchers, [['Bash', 'Monitor']])
 
 
+
+class Detach(unittest.TestCase):
+    """A run that `disown`, `nohup` or `setsid` detaches has no task id to
+    stop and sends no notification: #743's last mutation chain ran with `&`
+    and `disown`, and its log was polled (#743 retro)."""
+
+    # #743's chain as its retro list tells it, and the other two words.
+    DETACHED = (
+        'bash ~/.cache/derbynet-drafts/743/chain3.sh > ~/.cache/derbynet-drafts/743/chain3.log '
+        '2>&1 & disown',
+        'nohup bash chain.sh > chain.log 2>&1 &',
+        'cd server && /usr/bin/setsid bash chain.sh > chain.log 2>&1 < /dev/null &',
+        'bash chain.sh &\ndisown %1',
+    )
+
+    def test_each_detach_is_refused_in_the_foreground_and_the_background(self):
+        for command in self.DETACHED:
+            for background in (False, True):
+                with self.subTest(command=command, background=background):
+                    self.assertEqual(decision(command, background=background), 'deny')
+
+    def test_the_words_in_a_string_a_heredoc_a_comment_or_a_name_run(self):
+        for command in (
+            'git commit -m "start it with run_in_background, not disown"',
+            "grep -n 'nohup' chain.sh",
+            "cat > note <<'EOF'\nsetsid bash chain.sh &\nEOF",
+            'bash chain.sh  # no nohup here',
+            'cat nohup.out test_setsid.py my-disown',
+            'server/tools/detach.sh ~/.cache/derbynet-drafts/743/chain.log bash chain.sh',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(decision(command))
+
 if __name__ == '__main__':
     unittest.main()
