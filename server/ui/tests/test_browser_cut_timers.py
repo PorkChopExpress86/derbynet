@@ -69,9 +69,7 @@ NOT_GLOBAL = re.compile(r"(?:\b(?:const|let|var)\s+|\.\s*)$")
 SLACK = re.compile(r"\bslack\b", re.IGNORECASE)
 # A duration in prose, by its number and unit: `5 s`, `1.5 s`, `5-second`,
 # `3 sec`, `5_000 ms`, `1,500 ms`; not a cite's number (`#724`).
-DURATION = re.compile(
-    r"(?<![\w#.,])(\d[\d_,]*(?:\.\d+)?)\s*-?\s*(ms|s|secs?|seconds?)\b"
-)
+DURATION = re.compile(r"(?<![\w#])(\d[\d_,]*(?:\.\d+)?)\s*-?\s*(ms|s|secs?|seconds?)\b")
 # A sentence, and a word that makes a duration in it a wait.
 SENTENCE = re.compile(r"(?<=[.!?;])\s+")
 WAIT = re.compile(
