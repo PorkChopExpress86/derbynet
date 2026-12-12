@@ -255,19 +255,23 @@ compose_version_at_least() {
 
 # free_udp_port: a port from 61000 to 65535, past the kernel's default
 # ephemeral ports (32768-60999), that no UDP socket of this host is bound
-# to, read as port_holder reads /proc/net/tcp.
+# to: the first free one from a random start, wrapping around.  A socket's
+# port is its local address's last four hex digits, as port_holder reads
+# /proc/net/tcp.
 free_udp_port() {
-    local tables=() table port
+    local tables=() table
     for table in /proc/net/udp /proc/net/udp6; do
         [ ! -e "$table" ] || tables+=("$table")
     done
-    for _ in $(seq 100); do
-        port=$((61000 + RANDOM % 4536))
-        awk -v port="$(printf ':%04X' "$port")" \
-            'substr($2, length($2) - 4) == port {held = 1} END {exit held}' "${tables[@]}" \
-            && { echo "$port"; return; }
-    done
-    fail "no free UDP port from 61000 to 65535 in 100 tries"
+    awk -v start="$RANDOM" '
+        {held[substr($2, length($2) - 3)] = 1}
+        END {
+            for (i = 0; i < 4536; i++) {
+                port = 61000 + (start + i) % 4536
+                if (!(sprintf("%04X", port) in held)) {print port; exit}
+            }
+            exit 1
+        }' "${tables[@]}" || fail "every UDP port from 61000 to 65535 is taken"
 }
 
 # media_ports [RTMP port]: moves the media service of a compose stack off

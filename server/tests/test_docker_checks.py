@@ -968,7 +968,8 @@ def run_media(
     compose_up (or `functions` in their place), under its shell options, with
     a docker that logs each call's media ports and arguments to docker.log.
     Its first FAIL_UPS `up` calls print UP_ERROR, PORT there replaced by the
-    call's DERBYNET_WEBRTC_PORT, and fail."""
+    call's DERBYNET_WEBRTC_PORT, and fail; the others print a compose line
+    on stderr, as compose does."""
     functions = functions or "\n".join(
         [one_line_functions()]
         + [shell_function(n) for n in ("free_udp_port", "media_ports", "compose_up")]
@@ -980,7 +981,8 @@ def run_media(
         f"log={tmp_path / 'docker.log'}\n"
         'echo "$DERBYNET_RTMP_PORT $DERBYNET_WEBRTC_PORT $*" >> "$log"\n'
         'case "$*" in *" up -d --wait")\n'
-        '  [ "$(grep -c " up -d --wait$" "$log")" -gt "${FAIL_UPS:-0}" ] && exit 0\n'
+        '  [ "$(grep -c " up -d --wait$" "$log")" -gt "${FAIL_UPS:-0}" ] &&\n'
+        '    { echo " Container t739-media-1 Started" >&2; exit 0; }\n'
         '  echo "$UP_ERROR" | sed "s/PORT/$DERBYNET_WEBRTC_PORT/g" >&2; exit 1 ;;\n'
         "esac\n"
     )
@@ -1024,15 +1026,17 @@ def test_free_udp_port_passes_over_a_port_a_udp_socket_is_bound_to(
     assert second in range(61000, 65536)
 
 
-def test_free_udp_port_with_every_port_bound_fails_saying_so(tmp_path):
-    """A udp table holding every port from 61000 to 65535, on a host with no
-    udp6 table, as one booted with ipv6.disable=1."""
+def on_a_udp_table(tmp_path: Path, free: int | None) -> subprocess.CompletedProcess:
+    """free_udp_port, seeded as picked() seeds it, on a udp table holding
+    every port from 61000 to 65535 but `free`, on a host with no udp6 table,
+    as one booted with ipv6.disable=1."""
     table = tmp_path / "udp"
     table.write_text(
         "  sl  local_address rem_address   st\n"
         + "".join(
             f"{n:4}: 00000000:{port:04X} 00000000:0000 07\n"
             for n, port in enumerate(range(61000, 65536))
+            if port != free
         )
     )
     text = shell_function("free_udp_port")
@@ -1040,14 +1044,39 @@ def test_free_udp_port_with_every_port_bound_fails_saying_so(tmp_path):
     function = text.replace(
         "/proc/net/udp /proc/net/udp6", f"{table} {tmp_path / 'no-udp6'}"
     )
-    done = run_media(
+    return run_media(
         tmp_path,
-        "free_udp_port",
+        "RANDOM=739; free_udp_port",
         functions=f"{one_line_functions()}\n{function}",
     )
+
+
+def test_free_udp_port_with_every_port_bound_fails_saying_so(tmp_path):
+    done = on_a_udp_table(tmp_path, None)
     assert done.returncode == 1
     assert done.stdout == ""
-    assert done.stderr == "FAILED: no free UDP port from 61000 to 65535 in 100 tries\n"
+    assert done.stderr == "FAILED: every UDP port from 61000 to 65535 is taken\n"
+
+
+@pytest.mark.parametrize("where", ["lowest", "highest", "scanned last"])
+def test_free_udp_port_finds_the_one_free_port_wherever_it_is(tmp_path, where):
+    """The scan reaches both ends of the range, and the port just before
+    its random start, which it comes to last."""
+    seeded = subprocess.run(
+        ["bash", "-c", "RANDOM=739; echo $RANDOM"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    start = int(seeded.stdout)
+    free = {
+        "lowest": 61000,
+        "highest": 65535,
+        "scanned last": 61000 + (start - 1) % 4536,
+    }[where]
+    done = on_a_udp_table(tmp_path, free)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"{free}\n"
 
 
 def up_calls(tmp_path: Path) -> list[list[str]]:
@@ -1129,6 +1158,7 @@ def test_compose_up_that_passes_runs_one_up_on_media_ports_ports(tmp_path):
     done = run_media(tmp_path, "media_ports; compose_up docker compose -p t739")
     assert done.returncode == 0, done.stderr
     [[rtmp, webrtc, _]] = up_calls(tmp_path)
+    assert done.stderr == " Container t739-media-1 Started\n"
     assert rtmp == "127.0.0.1:0"
     assert int(webrtc) in range(61000, 65536)
 
