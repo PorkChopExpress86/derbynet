@@ -1029,7 +1029,7 @@ def test_every_service_the_compose_file_declares_runs_and_no_other(
 ):
     """runs_every_service reads the list from `docker compose config
     --services`, under the stage's options, where #736's stages spelled it
-    out and its media service failed CI once for each (#736 retro)."""
+    out and missed its media service (#736 retro)."""
     docker = tmp_path / "docker"
     docker.write_text(
         r"""#!/bin/bash
