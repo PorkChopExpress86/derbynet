@@ -489,7 +489,30 @@ function on_device_selection(remember, keep_ring) {
   } else if (device_id) {
     if (device_id != g_choice.deviceId) g_choice = {deviceId: device_id};
     open_local_camera(device_id, true, remember);
+  } else {
+    // An operator's pick of a camera the browser has not named is the
+    // choice the picker keeps, so a refused prompt leaves it picked (#743).
+    if (remember) g_choice = {deviceId: device_id};
+    name_cameras(remember);
   }
+}
+
+// The naming of the cameras under way: a devicechange waits for it.
+var g_naming = Promise.resolve();
+
+// A camera the browser has not named has no id to open it by, so the page
+// asks for a camera, which shows the permission prompt, then opens the
+// remembered camera, or else the first, once they are named. A choice the
+// operator makes meanwhile stays, and a refused prompt asks no more (#743).
+function name_cameras(remember) {
+  var opening = g_open_count;
+  replay_el('waiting-for-remote').hidden = true;
+  g_naming = granted_video_devices().then(refresh_device_picker).then(function (devices) {
+    if (opening != g_open_count || !devices.some(function (d) { return d.named; })) return;
+    g_choice.deviceId = find_device(devices, g_choice);
+    replay_el('device-picker').value = g_choice.deviceId || devices[0].deviceId;
+    on_device_selection(remember);
+  });
 }
 
 function on_constraint_selection() {
@@ -511,9 +534,12 @@ function refresh_device_picker() {
   });
 }
 
+// The picker is filled before any camera is asked for, so it lists Remote
+// Camera and Livestream while the permission prompt is open, and a
+// remembered Remote Camera or Livestream opens with no prompt; a camera the
+// browser has not named yet asks then (name_cameras, #743).
 function build_device_picker() {
-  var ready = navigator.mediaDevices ? granted_video_devices() : Promise.resolve([]);
-  return ready.then(refresh_device_picker).then(function (devices) {
+  return refresh_device_picker().then(function (devices) {
     var picker = replay_el('device-picker');
     var known = find_device(devices, g_choice);
     if (g_choice.deviceId == REMOTE || (g_choice.deviceId == LIVESTREAM && g_replay_config.livestream)) {
@@ -775,21 +801,25 @@ document.addEventListener('DOMContentLoaded', function () {
   }
   // A camera unplugged mid-race brings the setup back: replay.php:249-251
   // passes on_setup as build_device_picker's not-found callback. The
-  // handler goes on once the picker is built: WebKit fires devicechange as
-  // the first grant names the cameras, and a change handled then replaced
-  // the saved choice before the picker could find it
+  // handler goes on once the picker is built, and a change waits for the
+  // cameras' naming (g_naming): WebKit fires devicechange as the first
+  // grant names the cameras, and a change handled then replaced the saved
+  // choice before the picker could find it
   // (test_a_size_the_camera_cannot_give_says_so_and_opens_its_own, #553;
-  // D9's remembered choice, registry, replay.php).
+  // test_replay_picker.py::test_a_remembered_camera_asks_and_opens_once_the_prompt_is_answered,
+  // #743; D9's remembered choice, registry, replay.php).
   build_device_picker().then(function () {
     navigator.mediaDevices.ondevicechange = function () {
-      var before = replay_el('device-picker').value;
-      refresh_device_picker().then(function () {
-        if (replay_el('device-picker').value != before) {
-          stop_camera_test(false);
-          g_camera_test.restore_after_replay = false;
-          on_setup();
-          on_device_selection(false);
-        }
+      g_naming.then(function () {
+        var before = replay_el('device-picker').value;
+        refresh_device_picker().then(function () {
+          if (replay_el('device-picker').value != before) {
+            stop_camera_test(false);
+            g_camera_test.restore_after_replay = false;
+            on_setup();
+            on_device_selection(false);
+          }
+        });
       });
     };
   });
