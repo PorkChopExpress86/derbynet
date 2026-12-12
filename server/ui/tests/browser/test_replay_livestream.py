@@ -464,15 +464,14 @@ def encode(path: Path, size: tuple[int, int], rate: int, seconds: float):
     )  # fmt: skip
 
 
-def publish(url: str, source: str, *, loop: bool = False) -> subprocess.Popen:
+def publish(url: str, source: str) -> subprocess.Popen:
     """ffmpeg publishing `source`, files `encode()` wrote, unchanged and at
-    their own rate, again and again with `loop`. A live encode at 1280 x
-    720 cannot stand in for it
+    their own rate, again and again. A live encode at 1280 x 720 cannot
+    stand in for it
     (`test_a_live_publish_at_1280x720_on_one_x264_thread_is_dropped`)."""
     return subprocess.Popen(
         [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-re"]
-        + (["-stream_loop", "-1"] if loop else [])
-        + ["-i", source, "-c", "copy", "-f", "flv", url],
+        + ["-stream_loop", "-1", "-i", source, "-c", "copy", "-f", "flv", url],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
@@ -509,10 +508,11 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     picker is disabled: until the first frame it shows the size it showed,
     and then the size the stream delivers alone. The stream comes at 15
     fps, the Frame rate picker's lowest, as #742's Risks allows for a
-    loaded machine, from a file `publish()` sends again and again."""
+    loaded machine, from a 4 s file that `publish()` sends again and
+    again, so the stream outlasts both tests."""
     (width, height), rate = (1280, 720), 15
     stream = tmp_path / "stream.ts"
-    encode(stream, (width, height), rate, 10)
+    encode(stream, (width, height), rate, 4)
     page = login("RaceCoordinator")
     open_replay(page)
     choose_livestream(page)
@@ -527,7 +527,7 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     row = page.locator("#camera-test-results tbody tr")
     setting = f"{width} × {height}, {rate} fps"
     test_one.click()
-    publisher = publish(media.url(KEY), str(stream), loop=True)
+    publisher = publish(media.url(KEY), str(stream))
     try:
         expect(row).to_have_attribute("data-result", "pass", timeout=30000)
         expect(row.locator("[data-field=setting]")).to_have_text(setting)
