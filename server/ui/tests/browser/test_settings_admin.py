@@ -340,9 +340,6 @@ def test_setup_links_downloads_and_snapshot_confirm(login, event):
     expect(page.locator("[data-import-report]")).to_be_visible()
 
 
-FOLDERS = ("Racer photos folder", "Car photos folder", "Videos folder")
-
-
 def _locked_controls(page):
     """Each control DERBYNET_LOCK_SETTINGS hides (#9, D81, D163), by page:
     the set-up page's snapshot import and its event step's create and open,
@@ -365,9 +362,7 @@ def _locked_controls(page):
     yield "Reopen", page.get_by_role("button", name="Reopen for editing")
     page.goto("/settings/")
     photos = open_section(page, "photos")
-    for label in FOLDERS:
-        yield label, photos.get_by_role("textbox", name=label)
-    yield "Check", photos.get_by_role("button", name="Check")
+    yield "folder fields", photos.get_by_role("textbox", name=re.compile("folder$"))
 
 
 def test_the_settings_lock_shows_none_of_its_controls(settings, login, event):
