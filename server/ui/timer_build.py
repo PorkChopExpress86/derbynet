@@ -23,7 +23,9 @@ under `STATIC_ROOT`, which `asset_roots()` reads after `ASSETS` (#312).
 The legacy files the page also loads, jQuery, `mobile.js`, `modal.js`,
 `ajax-setup.js`, `global.css`, `mobile.css` and the images, are committed
 copies under `ui/static/timer/`, so the page keeps working once `website/`
-is gone (#4).
+is gone (#4). derby-timer.jar and the Electron timer app build from the same
+copies (`timer-assets` in `timer/build.xml`, #765), so renaming or removing
+one breaks `timer/build.xml` and server.yml's group 3 race step.
 """
 
 import os
