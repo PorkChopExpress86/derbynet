@@ -135,26 +135,34 @@ index 00000000..cab8987b
 +    expect(resolution).to_be_enabled()
 diff --git a/server/ui/tests/browser/probe_756_nostall.py b/server/ui/tests/browser/probe_756_nostall.py
 new file mode 100644
-index 00000000..8cee9bf6
+index 00000000..81162a09
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_756_nostall.py
-@@ -0,0 +1,39 @@
-+"""#756's copy of test_replay_ring_rate.py::
-+test_a_ring_reads_every_frame_a_stall_leaves_waiting without its cause,
-+not for master: `git apply plan/notes/livestream-ring-probe.patch` adds
-+it. The same frames and stall, each frame written once the ring read the
-+one before, so none waits in the track processor. With the fix taken out
-+it still passes, where the test fails, from server/:
+@@ -0,0 +1,60 @@
++"""#756's copies of test_replay_ring_rate.py's stall tests without their
++cause, not for master: `git apply plan/notes/livestream-ring-probe.patch`
++adds them. Each passes with a mutant its test fails on.
++
++- test_copy_without_the_stall is
++  test_a_ring_reads_every_frame_a_stall_leaves_waiting with each frame
++  written once the ring read the one before; it passes with
++  `maxBufferSize: BURST`.
++- test_copy_at_the_rings_rate[15] and [0] are
++  test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it and
++  test_a_ring_reads_every_frame_of_a_stall_of_a_camera_that_gives_no_rate
++  with the camera at the ring's 15 fps; they pass with
++  `Math.max(frame_rate, track_rate)` and `REPLAY_MAX_FPS` made
++  `frame_rate`.
++
++From server/, as #756's PR ran them:
 +
 +    tools/dev.sh --git-write uv run python tools/mutate.py --expect pass \\
 +        --file ui/static/ui/circular-frame-buffer.js \\
-+        --old 'maxBufferSize: Math.ceil(frame_rate * TRACK_BUFFER_MS / 1000)' \\
++        --old 'maxBufferSize: Math.ceil(rate * TRACK_BUFFER_MS / 1000)' \\
 +        --new 'maxBufferSize: BURST' -- -m browser \\
 +        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-15-15]' \\
 +        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-60-60]'
 +"""
-+
-+import math
 +
 +import pytest
 +
@@ -162,6 +170,7 @@ index 00000000..8cee9bf6
 +    LONGEST_GAP_MS,
 +    TOP_FPS,
 +    drive,
++    stall_of,
 +    stamps,
 +    step,
 +)
@@ -178,6 +187,88 @@ index 00000000..8cee9bf6
 +    read_at = found["read_at"]
 +    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
 +    assert found["kept"] == first + held, found
++
++
++@pytest.mark.chromium_only(reason="as test_replay_ring_rate.py")
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++@pytest.mark.parametrize("track_fps", [15, 0])
++def test_copy_at_the_rings_rate(login, event, track_fps):
++    page = login("RaceCoordinator")
++    first, held, steps = stall_of(15)
++    found = drive(page, steps, track_fps=track_fps)
++    read_at = found["read_at"]
++    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
++    assert found["read"] == first + held, found
+diff --git a/server/ui/tests/browser/probe_756_settings.py b/server/ui/tests/browser/probe_756_settings.py
+new file mode 100644
+index 00000000..1835be72
+--- /dev/null
++++ b/server/ui/tests/browser/probe_756_settings.py
+@@ -0,0 +1,64 @@
++"""#756's probe of the frame rate a track's settings give, not for master:
++`git apply plan/notes/livestream-ring-probe.patch` adds it. It raises
++getSettings() of a MediaStreamTrackGenerator's track and of the page's
++own fake camera, and of a 320 x 240, 30 fps livestream's track as the
++ring got it, when the page made its CircularFrameBuffer, and after 6 s
++and 9 s of play:
++
++    tools/dev.sh uv run pytest -m browser -p no:cacheprovider --tb=line \\
++        ui/tests/browser/probe_756_settings.py
++"""
++
++import pytest
++
++from ui.tests.browser.test_replay import open_replay
++from ui.tests.browser.test_replay_livestream import (  # noqa: F401
++    camera,
++    choose_livestream,
++    keyed,
++    media,
++)
++
++SETTINGS = """() => {
++  const s = document.getElementById('preview').srcObject;
++  return s ? s.getVideoTracks().map((t) => t.getSettings()) : null;
++}"""
++
++
++@pytest.mark.chromium_only(reason="MediaStreamTrackGenerator is Chromium's")
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_settings(page, camera, login, keyed):  # noqa: F811
++    login("RaceCoordinator")
++    open_replay(page)
++    own = page.evaluate(
++        """async () => {
++      const g = new MediaStreamTrackGenerator({kind: 'video'});
++      const w = g.writable.getWriter();
++      const px = new Uint8Array(320 * 240 * 4);
++      for (let i = 0; i < 5; i++) {
++        await w.write(new VideoFrame(px, {format: 'RGBA', codedWidth: 320,
++                                          codedHeight: 240, timestamp: i * 33333}));
++      }
++      const local = document.getElementById('preview').srcObject;
++      return {generator: g.getSettings(), local: local.getVideoTracks()[0].getSettings()};
++    }"""
++    )
++    page.evaluate(
++        """() => {
++      const C = window.CircularFrameBuffer;
++      window.__made = [];
++      window.CircularFrameBuffer = function (stream, ms, fps) {
++        window.__made.push(stream.getVideoTracks()[0].getSettings());
++        return C.call(this, stream, ms, fps);
++      };
++      window.CircularFrameBuffer.prototype = C.prototype;
++    }"""
++    )
++    choose_livestream(page)
++    camera.start(size=(320, 240), rate=30)
++    page.wait_for_timeout(6000)
++    at_6 = page.evaluate(SETTINGS)
++    page.wait_for_timeout(3000)
++    at_9 = page.evaluate(SETTINGS)
++    made = page.evaluate("() => window.__made")
++    raise RuntimeError(f"{own} livestream when the ring was made {made}, at 6 s {at_6}, at 9 s {at_9}")
 diff --git a/server/ui/tests/browser/probe_frame_callback_metadata.py b/server/ui/tests/browser/probe_frame_callback_metadata.py
 new file mode 100644
 index 00000000..61f45734

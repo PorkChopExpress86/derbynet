@@ -183,20 +183,27 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // While the page stalls no read runs, and the track's processor holds
   // the frames that come meanwhile, up to its buffer, dropping the oldest:
   // a buffer of 2 frames lost the older frames of each stall (#756's
-  // probe). It holds TRACK_BUFFER_MS of the ring's frames, the owner's
-  // choice (#756), which covers the longest gap between the ring's reads
-  // #756's probe saw, 988 ms, at any rate: at the Frame rate picker's
-  // highest, 60 fps, that gap is 988 * 60 / 1000 = 59.3 frames, under the
-  // 60 one second holds (plan/notes/livestream-ring-probe.patch, its run
-  // with PROBE_LOG=var/probe-756/probe1.jsonl, read with --delivered). A
-  // frame it holds keeps its camera buffer open until it is read.
+  // probe). It holds TRACK_BUFFER_MS of the frames that come, the owner's
+  // choice (#756): at the ring's rate or the track's, whichever is faster,
+  // where the track gives its rate when the ring is made, as a camera of
+  // this browser's own does; and at REPLAY_MAX_FPS, the Frame rate
+  // picker's highest (REPLAY_FRAME_RATES), where it gives none, as a
+  // MediaStreamTrackGenerator's does not, nor a livestream's before its
+  // first frame (probe_756_settings.py). That covers the longest gap
+  // between the ring's reads #756's probe saw, 988 ms, at any rate: at
+  // 60 fps it is 988 * 60 / 1000 = 59.3 frames, under the 60 one second
+  // holds (plan/notes/livestream-ring-probe.patch, its run with
+  // PROBE_LOG=var/probe-756/probe1.jsonl, read with --delivered). A frame
+  // it holds keeps its camera buffer open until it is read.
   var TRACK_BUFFER_MS = 1000;
   var reads = false;
   var read_ended = Promise.resolve();
   function read_track_frames() {
+    var track = stream.getVideoTracks()[0];
+    var track_rate = track.getSettings().frameRate;
+    var rate = track_rate ? Math.max(frame_rate, track_rate) : REPLAY_MAX_FPS;
     var reader = new MediaStreamTrackProcessor(
-      {track: stream.getVideoTracks()[0],
-       maxBufferSize: Math.ceil(frame_rate * TRACK_BUFFER_MS / 1000)}).readable.getReader();
+      {track: track, maxBufferSize: Math.ceil(rate * TRACK_BUFFER_MS / 1000)}).readable.getReader();
     reads = true;
     read_ended = new Promise(function (ended) {
       (function read_next() {

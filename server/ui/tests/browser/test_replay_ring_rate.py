@@ -17,7 +17,9 @@ page up after writing frames, as a stall leaves a camera's frames waiting.
   and of 4 more 2 s later, 2 again.
 - A ring at 15 fps and at 60 fps reads and keeps every frame a camera at
   its rate delivered while the page stalled for the longest gap between
-  the ring's reads #756's probe saw (#756).
+  the ring's reads #756's probe saw, and a 15 fps ring reads every frame
+  such a stall leaves of a 30 fps camera, whose track says that rate or
+  gives none (#756).
 """
 
 import math
@@ -51,19 +53,23 @@ BURST = 2
 # the ring has read the one before. A `held` step writes them all first,
 # then holds the page up, so no read runs until they wait in the ring's
 # track processor, and waits at most HELD_READ_MS for the ring to read
-# them. Returns the timestamps of the frames
+# them. A camera at `track_fps` says that rate in its track's settings,
+# as a camera of this browser's own does; otherwise it says none. Returns
+# the timestamps of the frames the ring read, and of the frames
 # the ring kept, the ones capture() makes a VideoFrame of for its encoder
 # before its queue checks, and when the ring read each frame.
-DRIVE_RING = """async ({fps, steps, held_read_ms}) => {
+DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
   const Frame = VideoFrame;
   const Processor = MediaStreamTrackProcessor;
   const read_at = [];
+  const read = [];
   const kept = [];
   window.MediaStreamTrackProcessor = function (init) {
     const reader = new Processor(init).readable.getReader();
     return {readable: {getReader: () => ({
       read: () => reader.read().then((result) => {
         read_at.push(performance.now());
+        if (!result.done) read.push(result.value.timestamp);
         return result;
       }),
       cancel: () => reader.cancel(),
@@ -76,6 +82,10 @@ DRIVE_RING = """async ({fps, steps, held_read_ms}) => {
     }
   };
   const generator = new MediaStreamTrackGenerator({kind: 'video'});
+  if (track_fps) {
+    const settings = generator.getSettings();
+    generator.getSettings = () => Object.assign({}, settings, {frameRate: track_fps});
+  }
   const writer = generator.writable.getWriter();
   const pixels = new Uint8Array(320 * 240 * 4);
   g_recorder.release();
@@ -104,7 +114,7 @@ DRIVE_RING = """async ({fps, steps, held_read_ms}) => {
       while (read_at.length < written) await wait(0);
     }
   }
-  return {kept, read_at};
+  return {kept, read, read_at};
 }"""
 
 
@@ -120,12 +130,18 @@ def step(
     return {"stamps": stamps, "wait_ms": wait_ms, "stall_ms": stall_ms, "held": held}
 
 
-def drive(page, steps: list[dict], fps: int = RING_FPS) -> dict:
+def drive(page, steps: list[dict], fps: int = RING_FPS, track_fps: int = 0) -> dict:
     open_replay(page)
     # one read: the ring has read every frame when the evaluate returns, or
     # a held step's HELD_READ_MS has passed
     return page.evaluate(
-        DRIVE_RING, {"fps": fps, "steps": steps, "held_read_ms": HELD_READ_MS}
+        DRIVE_RING,
+        {
+            "fps": fps,
+            "steps": steps,
+            "held_read_ms": HELD_READ_MS,
+            "track_fps": track_fps,
+        },
     )
 
 
@@ -221,3 +237,58 @@ def test_a_ring_reads_every_frame_a_stall_leaves_waiting(login, event, fps, fram
     read_at = found["read_at"]
     assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
     assert found["kept"] == first + held, found
+
+
+def stall_of(camera_fps: int) -> tuple[list[int], list[int], list[dict]]:
+    """The frame before a stall of LONGEST_GAP_MS, the
+    ceil(LONGEST_GAP_MS * camera_fps / 1000) frames of a camera at
+    `camera_fps` written during it, and the steps that drive them."""
+    first = stamps(0, 1, camera_fps)
+    held = stamps(1, math.ceil(LONGEST_GAP_MS * camera_fps / 1000), camera_fps)
+    return (
+        first,
+        held,
+        [step(first), step(held, wait_ms=100, stall_ms=LONGEST_GAP_MS, held=True)],
+    )
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it(login, event):
+    """Acceptance (#756, the lead's answer): a 15 fps ring reads every
+    frame a 30 fps camera, whose track says 30 fps, delivered while the
+    page stalled for the longest gap between the ring's reads #756's probe
+    saw: the 30 frames of the stall, written while no read can run, and
+    the frame before them. One second of frames is one second of the
+    faster rate, the camera's."""
+    page = login("RaceCoordinator")
+    first, held, steps = stall_of(30)
+    assert len(held) == 30
+    found = drive(page, steps, track_fps=30)
+    read_at = found["read_at"]
+    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    assert found["read"] == first + held, found
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_that_gives_no_rate(
+    login, event
+):
+    """Acceptance (#756, the lead's answer): a 15 fps ring reads every
+    frame a 30 fps camera whose track gives no rate, as a
+    MediaStreamTrackGenerator's does not, delivered while the page stalled
+    for the longest gap between the ring's reads #756's probe saw: the 30
+    frames of the stall, and the frame before them. A track with no rate
+    takes one second at the Frame rate picker's highest, 60 fps, the
+    ring's REPLAY_MAX_FPS."""
+    page = login("RaceCoordinator")
+    first, held, steps = stall_of(30)
+    assert len(held) == 30
+    found = drive(page, steps)
+    # one read: two constants of the page's scripts
+    top = page.evaluate(
+        "[REPLAY_MAX_FPS, REPLAY_FRAME_RATES[REPLAY_FRAME_RATES.length - 1]]"
+    )
+    assert top == [60, 60]
+    read_at = found["read_at"]
+    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    assert found["read"] == first + held, found
