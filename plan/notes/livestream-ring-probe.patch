@@ -1,9 +1,67 @@
+diff --git a/server/ui/tests/browser/probe_frame_callback_metadata.py b/server/ui/tests/browser/probe_frame_callback_metadata.py
+new file mode 100644
+index 00000000..61f45734
+--- /dev/null
++++ b/server/ui/tests/browser/probe_frame_callback_metadata.py
+@@ -0,0 +1,52 @@
++"""The probe for #753, not for master: `git apply
++plan/notes/livestream-ring-probe.patch` adds it beside
++probe_livestream_ring.py. It prints the metadata of the first 3 frames a
++video of the replay page's camera presents to requestVideoFrameCallback,
++captureTime among them where the browser gives one, as a JSON line in
++var/probe-753/metadata.jsonl, in each browser:
++
++    tools/dev.sh uv run pytest -m browser -p no:cacheprovider \\
++        ui/tests/browser/probe_frame_callback_metadata.py
++    tools/dev.sh uv run pytest -m browser --browser webkit \\
++        -p no:cacheprovider ui/tests/browser/probe_frame_callback_metadata.py
++"""
++
++import json
++from pathlib import Path
++
++import pytest
++
++from ui.tests.browser.test_replay import open_replay
++
++
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_the_frame_callback_metadata(login, event):
++    page = login("RaceCoordinator")
++    open_replay(page)
++    found = page.evaluate(
++        """async () => {
++          const v = document.createElement('video');
++          v.muted = true;
++          v.playsInline = true;
++          v.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
++          document.body.appendChild(v);
++          // Clones, as the ring's video takes (copy_of()).
++          const stream = document.getElementById('preview').srcObject;
++          v.srcObject = new MediaStream(stream.getTracks().map((t) => t.clone()));
++          v.play();
++          const metadata = [];
++          // Bounded: WebKit now and then gives such a video no frame (#653).
++          await new Promise((done) => {
++            setTimeout(done, 10000);
++            v.requestVideoFrameCallback(function on_frame(now, meta) {
++              metadata.push(Object.assign({}, meta, {now}));
++              if (metadata.length < 3) v.requestVideoFrameCallback(on_frame); else done();
++            });
++          });
++          return {browser: navigator.userAgent, readyState: v.readyState, metadata};
++        }"""
++    )
++    log = Path("var/probe-753/metadata.jsonl")
++    log.parent.mkdir(parents=True, exist_ok=True)
++    with log.open("a") as out:
++        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..9fe5f449
+index 00000000..840ba0c4
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,379 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -52,6 +110,18 @@ index 00000000..9fe5f449
 +and read the log:
 +
 +    tools/dev.sh uv run python ui/tests/browser/probe_livestream_ring.py LOG
++
++#753 added the VideoFrame.timestamp of each frame the ring read, and
++whether allowed() kept it, to each line (`stamped`). Its run was run 6's
++arm of 1280x720 with `-e PROBE_LOG=var/probe-753/probe1.jsonl`,
++`--loops 64` and `--count 96`, at base e5fdfcce, and
++
++    tools/dev.sh uv run python ui/tests/browser/probe_livestream_ring.py \\
++        LOG --timestamps
++
++prints, for the windows' frames, the gaps between their timestamps beside
++the gaps between their reads, and how many a limiter by read time and one
++by timestamp refuse, replayed over the ring's reads (`timestamps()`).
 +"""
 +
 +import json
@@ -80,17 +150,22 @@ index 00000000..9fe5f449
 +
 +COUNTERS = """(() => {
 +  const p = window.__ring_probe = {reads: [], captures: [], encodes: [], outputs: [], kept: [],
-+                                   windows: [], configured: []};
++                                   windows: [], configured: [], stamped: [], taken: [],
++                                   processors: 0};
 +  const MSTP = window.MediaStreamTrackProcessor;
 +  if (MSTP) {
 +    window.MediaStreamTrackProcessor = function (init) {
 +      const inner = new MSTP(init);
++      const index = ++p.processors;
 +      return {readable: {getReader() {
 +        const r = inner.readable.getReader();
 +        return {
 +          read() {
 +            return r.read().then((res) => {
-+              if (!res.done) p.reads.push(performance.now());
++              if (!res.done) {
++                p.reads.push(performance.now());
++                p.stamped.push([performance.now(), res.value.timestamp, index]);
++              }
 +              return res;
 +            });
 +          },
@@ -103,7 +178,10 @@ index 00000000..9fe5f449
 +  window.VideoFrame = class extends VF {
 +    constructor(source, init) {
 +      super(source, init);
-+      if (source instanceof VF) p.captures.push(performance.now());
++      if (source instanceof VF) {
++        p.captures.push(performance.now());
++        p.taken.push(source.timestamp);
++      }
 +    }
 +  };
 +  const VE = window.VideoEncoder;
@@ -166,6 +244,16 @@ index 00000000..9fe5f449
 +    reads_under_20_ms: gaps.filter((g) => g < 20).length,
 +    configured: p.configured.map((c) => [c[0] - w[0], c[1], c[2], c[3]]),
 +    first_output_ms: p.outputs.length ? p.outputs[0] - w[0] : null,
++    // #753: every frame the ring's latest processor read, as [read time,
++    // VideoFrame.timestamp in ms, kept by allowed()], and the window's ends.
++    window: [w[0], w[1]],
++    stamped: (() => {
++      const taken = new Set(p.taken);
++      const before = p.stamped.filter((r) => r[0] <= w[1]);
++      const last = before.length ? before[before.length - 1][2] : 0;
++      return p.stamped.filter((r) => r[2] == last)
++        .map((r) => [r[0], r[1] / 1000, taken.has(r[1])]);
++    })(),
 +  };
 +}"""
 +
@@ -268,5 +356,88 @@ index 00000000..9fe5f449
 +            )
 +
 +
++def limit(times, interval_ms, reset=False, burst=2):
++    """Which of `times` (ms) the ring's allowed() keeps, at `interval_ms`;
++    with `reset`, a time that goes backwards or jumps over 1 s gives back
++    the whole allowance (#753's Scope)."""
++    allowance, at, kept = burst, 0, []
++    for t in times:
++        if reset and (t < at or t - at > 1000):
++            allowance = burst
++        else:
++            allowance = min(burst, allowance + (t - at) / interval_ms)
++        at = t
++        kept.append(allowance >= 1)
++        if allowance >= 1:
++            allowance -= 1
++    return kept
++
++
++def steps(values, edges):
++    found = dict.fromkeys([f"<{edges[0]}"] + [f"{a}-{b - 1}" for a, b in zip(edges, edges[1:])]
++                          + [f">={edges[-1]}"], 0)
++    for v in values:
++        if v < edges[0]:
++            found[f"<{edges[0]}"] += 1
++        elif v >= edges[-1]:
++            found[f">={edges[-1]}"] += 1
++        else:
++            a, b = next((a, b) for a, b in zip(edges, edges[1:]) if a <= v < b)
++            found[f"{a}-{b - 1}"] += 1
++    return found
++
++
++def timestamps(path: Path):
++    """#753: for the frames each window's ring read, the gaps between
++    their VideoFrame timestamps beside the gaps between their read times,
++    for every frame and for the frames allowed() refused; and how many of
++    them a limiter by read time and one by timestamp (with the reset)
++    refuse when replayed over the ring's reads, against the refusals seen."""
++    lines = [json.loads(line) for line in path.read_text().splitlines()]
++    lines = [x for x in lines if x.get("stamped")]
++    interval = 0.9 * 1000 / 15
++    edges = [20, 50, 80, 150]
++    seen = by_read = by_stamp = reads = 0
++    all_ts, all_read, ref_ts, ref_read, backwards = [], [], [], [], 0
++    windows_refused = windows_by_stamp = 0
++    for x in lines:
++        lo, hi = x["window"]
++        rows = x["stamped"]
++        read_kept = limit([r[0] for r in rows], interval)
++        stamp_kept = limit([r[1] for r in rows], interval, reset=True)
++        w_seen = w_stamp = 0
++        for i, r in enumerate(rows):
++            if not lo <= r[0] <= hi or i == 0:
++                continue
++            reads += 1
++            gap_ts, gap_read = r[1] - rows[i - 1][1], r[0] - rows[i - 1][0]
++            backwards += gap_ts < 0
++            all_ts.append(gap_ts)
++            all_read.append(gap_read)
++            if not r[2]:
++                seen += 1
++                w_seen += 1
++                ref_ts.append(gap_ts)
++                ref_read.append(gap_read)
++            by_read += not read_kept[i]
++            by_stamp += not stamp_kept[i]
++            w_stamp += not stamp_kept[i]
++        windows_refused += w_seen > 0
++        windows_by_stamp += w_stamp > 0
++    print(f"{len(lines)} windows, {reads} frames read in them, {backwards} timestamps backwards")
++    print(f"refused, seen: {seen} in {windows_refused} windows")
++    print(f"refused, replayed by read time: {by_read}")
++    print(f"refused, replayed by timestamp: {by_stamp} in {windows_by_stamp} windows")
++    print(f"every read, timestamp gap ms: {steps(all_ts, edges)}")
++    print(f"every read, read gap ms:      {steps(all_read, edges)}")
++    print(f"refused, timestamp gap ms:    {steps(ref_ts, edges)}")
++    print(f"refused, read gap ms:         {steps(ref_read, edges)}")
++
++
 +if __name__ == "__main__":
-+    summary(Path(sys.argv[1]))
++    if len(sys.argv) == 3 and sys.argv[2] == "--timestamps":
++        timestamps(Path(sys.argv[1]))
++    elif len(sys.argv) == 2:
++        summary(Path(sys.argv[1]))
++    else:
++        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps]")
