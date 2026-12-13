@@ -1,9 +1,9 @@
 """The replay ring's frame rate limit (#753), with a camera the test
 drives: a MediaStreamTrackGenerator whose frames carry the
 VideoFrame.timestamp the test gives them, their capture time. The test
-writes a frame only once the ring has read the one before, since the
-ring's track processor holds its last 2 frames and drops older ones; a
-frame the test does not wait for comes as soon as that read.
+writes a frame only once the ring has read the one before, so each frame
+reaches the ring when the test writes it, except where a test holds the
+page up after writing frames, as a stall leaves a camera's frames waiting.
 
 - A 15 fps ring whose page stalls 400 ms keeps every frame of a 15 fps
   camera: the 6 captured during the stall, which reach the ring one after
@@ -15,7 +15,12 @@ frame the test does not wait for comes as soon as that read.
   10 s, as a sender's restart can, and every frame after it; of 4 frames
   with one timestamp, which has not gone back, it keeps its allowance of 2,
   and of 4 more 2 s later, 2 again.
+- A ring at 15 fps and at 60 fps reads and keeps every frame a camera at
+  its rate delivered while the page stalled for the longest gap between
+  the ring's reads #756's probe saw (#756).
 """
+
+import math
 
 import pytest
 
@@ -28,16 +33,28 @@ pytestmark = pytest.mark.chromium_only(
 )
 
 RING_FPS = 15
+# How long a held step waits for the ring to read its frames once the page
+# runs again; a ring that dropped some never reads them all.
+HELD_READ_MS = 5000
+# The longest gap between the ring's reads #756's probe saw, in its run
+# with PROBE_LOG=var/probe-756/probe1.jsonl (`--delivered`,
+# plan/notes/livestream-ring-probe.patch), and the Frame rate picker's
+# highest rate (REPLAY_FRAME_RATES, video-device-picker.js).
+LONGEST_GAP_MS = 988
+TOP_FPS = 60
 # The ring lets BURST frames through at once.
 BURST = 2
 
 # Gives a ring at `fps` a camera the test drives, and runs `steps` on it
 # (`step()`): each waits `wait_ms`, holds the page up `stall_ms`, then
 # writes a frame for each timestamp of `stamps` (microseconds), each once
-# the ring has read the one before. Returns the timestamps of the frames
+# the ring has read the one before. A `held` step writes them all first,
+# then holds the page up, so no read runs until they wait in the ring's
+# track processor, and waits at most HELD_READ_MS for the ring to read
+# them. Returns the timestamps of the frames
 # the ring kept, the ones capture() makes a VideoFrame of for its encoder
 # before its queue checks, and when the ring read each frame.
-DRIVE_RING = """async ({fps, steps}) => {
+DRIVE_RING = """async ({fps, steps, held_read_ms}) => {
   const Frame = VideoFrame;
   const Processor = MediaStreamTrackProcessor;
   const read_at = [];
@@ -66,13 +83,23 @@ DRIVE_RING = """async ({fps, steps}) => {
   g_recorder.start_recording();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let written = 0;
+  const frame = (stamp) => new Frame(pixels, {format: 'RGBA', codedWidth: 320,
+                                               codedHeight: 240, timestamp: stamp});
   for (const step of steps) {
     await wait(step.wait_ms);
+    if (step.held) {
+      step.stamps.forEach((stamp) => writer.write(frame(stamp)));
+      written += step.stamps.length;
+      const until = performance.now() + step.stall_ms;
+      while (performance.now() < until) {}
+      const deadline = performance.now() + held_read_ms;
+      while (read_at.length < written && performance.now() < deadline) await wait(10);
+      continue;
+    }
     const until = performance.now() + step.stall_ms;
     while (performance.now() < until) {}
     for (const stamp of step.stamps) {
-      await writer.write(new Frame(pixels, {format: 'RGBA', codedWidth: 320,
-                                            codedHeight: 240, timestamp: stamp}));
+      await writer.write(frame(stamp));
       ++written;
       while (read_at.length < written) await wait(0);
     }
@@ -87,14 +114,19 @@ def stamps(first: int, count: int, fps: int) -> list[int]:
     return [round((first + i) * 1_000_000 / fps) for i in range(count)]
 
 
-def step(stamps: list[int], wait_ms: float = 0, stall_ms: float = 0) -> dict:
-    return {"stamps": stamps, "wait_ms": wait_ms, "stall_ms": stall_ms}
+def step(
+    stamps: list[int], wait_ms: float = 0, stall_ms: float = 0, held: bool = False
+) -> dict:
+    return {"stamps": stamps, "wait_ms": wait_ms, "stall_ms": stall_ms, "held": held}
 
 
-def drive(page, steps: list[dict]) -> dict:
+def drive(page, steps: list[dict], fps: int = RING_FPS) -> dict:
     open_replay(page)
-    # one read: the ring has read every frame when the evaluate returns
-    return page.evaluate(DRIVE_RING, {"fps": RING_FPS, "steps": steps})
+    # one read: the ring has read every frame when the evaluate returns, or
+    # a held step's HELD_READ_MS has passed
+    return page.evaluate(
+        DRIVE_RING, {"fps": fps, "steps": steps, "held_read_ms": HELD_READ_MS}
+    )
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -166,3 +198,26 @@ def test_a_timestamp_that_jumps_ahead_gives_back_the_allowance(login, event):
     sent = [1_000_000] * 4 + [3_000_000] * 4
     found = drive(page, [step(sent)])
     assert found["kept"] == sent[:BURST] + sent[4 : 4 + BURST], found
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(("fps", "frames"), [(15, 15), (TOP_FPS, 60)])
+def test_a_ring_reads_every_frame_a_stall_leaves_waiting(login, event, fps, frames):
+    """Acceptance (#756): a ring at the Frame rate picker's lowest rate,
+    15 fps, and at its highest, 60 fps, reads and keeps every frame a
+    camera at its rate delivered while the page stalled for the longest
+    gap between the ring's reads #756's probe saw: the
+    ceil(gap * rate / 1000) frames of the stall, 15 at 15 fps and 60 at
+    60 fps, written while no read can run, and the frame before them."""
+    page = login("RaceCoordinator")
+    assert frames == math.ceil(LONGEST_GAP_MS * fps / 1000)
+    first = stamps(0, 1, fps)
+    held = stamps(1, frames, fps)
+    found = drive(
+        page,
+        [step(first), step(held, wait_ms=100, stall_ms=LONGEST_GAP_MS, held=True)],
+        fps=fps,
+    )
+    read_at = found["read_at"]
+    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    assert found["kept"] == first + held, found

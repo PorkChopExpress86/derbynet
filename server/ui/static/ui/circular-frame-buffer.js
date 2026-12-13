@@ -179,11 +179,24 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // a ring ends its reader with no read waiting: `reads` goes false, the
   // read that waits takes its frame, and no other follows. `read_ended`
   // settles then, or when the track ends.
+  //
+  // While the page stalls no read runs, and the track's processor holds
+  // the frames that come meanwhile, up to its buffer, dropping the oldest:
+  // a buffer of 2 frames lost the older frames of each stall (#756's
+  // probe). It holds TRACK_BUFFER_MS of the ring's frames, the owner's
+  // choice (#756), which covers the longest gap between the ring's reads
+  // #756's probe saw, 988 ms, at any rate: at the Frame rate picker's
+  // highest, 60 fps, that gap is 988 * 60 / 1000 = 59.3 frames, under the
+  // 60 one second holds (plan/notes/livestream-ring-probe.patch, its run
+  // with PROBE_LOG=var/probe-756/probe1.jsonl, read with --delivered). A
+  // frame it holds keeps its camera buffer open until it is read.
+  var TRACK_BUFFER_MS = 1000;
   var reads = false;
   var read_ended = Promise.resolve();
   function read_track_frames() {
     var reader = new MediaStreamTrackProcessor(
-      {track: stream.getVideoTracks()[0], maxBufferSize: BURST}).readable.getReader();
+      {track: stream.getVideoTracks()[0],
+       maxBufferSize: Math.ceil(frame_rate * TRACK_BUFFER_MS / 1000)}).readable.getReader();
     reads = true;
     read_ended = new Promise(function (ended) {
       (function read_next() {

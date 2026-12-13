@@ -58,10 +58,10 @@ index 00000000..61f45734
 +        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..5eca7099
+index 00000000..306c2c0c
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,575 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -538,7 +538,8 @@ index 00000000..5eca7099
 +    ring missed was: in a stall, among the older frames of it (every one
 +    before the stall's first read) or not, or elsewhere; and the frames
 +    missing from what the observer saw, lost before the track by the
-+    camera's rate. Then each window that failed, and the longest gap
++    camera's rate; the frames missed elsewhere by the gap before the
++    ring's read after them. Then each window that failed, and the longest gap
 +    between the ring's reads."""
 +    lines = [json.loads(line) for line in path.read_text().splitlines()]
 +    lines = [x for x in lines if "observed" in x]
@@ -549,7 +550,7 @@ index 00000000..5eca7099
 +            ["seen", "read", "missed", "older", "not_older", "elsewhere", "before_track"], 0
 +        )
 +        stall_count = stalls_missing = stalls_older = 0
-+        bursts, longest, rows_out = {}, 0, []
++        bursts, longest, rows_out, elsewhere_gaps = {}, 0, [], {}
 +        for x in cases:
 +            inside, seen = window_frames(x)
 +            read = {x["stamped"][i][1] for i in inside}
@@ -560,14 +561,22 @@ index 00000000..5eca7099
 +            for st in stalls:
 +                stall_count += 1
 +                bursts[len(st["burst"])] = bursts.get(len(st["burst"]), 0) + 1
++                # A stall's frames before the window's first read are no
++                # frames of the window.
++                here = set(st["missed"]) & missed
 +                if st["missed"]:
 +                    stalls_missing += 1
 +                    if max(st["missed"]) < min(st["burst"]):
 +                        stalls_older += 1
-+                        older += len(st["missed"])
++                        older += len(here)
 +                    else:
-+                        not_older += len(st["missed"])
-+                at_stall |= set(st["missed"])
++                        not_older += len(here)
++                at_stall |= here
++            rows = x["stamped"]
++            for m in missed - at_stall:
++                after = next(i for i in inside if rows[i][1] > m)
++                step = "<80" if rows[after][0] - rows[after - 1][0] < 80 else "80-149"
++                elsewhere_gaps[step] = elsewhere_gaps.get(step, 0) + 1
 +            before_track = sum(
 +                max(0, round((b - a) / interval) - 1) for a, b in zip(seen, seen[1:])
 +            )
@@ -598,6 +607,10 @@ index 00000000..5eca7099
 +            f" missed {totals['missed']}: {totals['older']} older ones of a stall,"
 +            f" {totals['not_older']} in a stall not all older, {totals['elsewhere']}"
 +            f" elsewhere; {totals['before_track']} lost before the track"
++        )
++        print(
++            "  missed elsewhere, by the gap in ms before the read after them:"
++            f" {dict(sorted(elsewhere_gaps.items()))}"
 +        )
 +        print(
 +            f"  {stall_count} stalls of {STALL_MS} ms or more, {stalls_missing} with"
