@@ -1,0 +1,228 @@
+diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
+new file mode 100644
+index 00000000..6796dafb
+--- /dev/null
++++ b/server/ui/tests/browser/probe_livestream_ring.py
+@@ -0,0 +1,222 @@
++"""The probe for #750, not for master: `git apply
++plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
++since pytest takes this file only when it is named. It runs
++test_replay_livestream.py::test_the_camera_test_takes_the_livestreams_size_not_the_pickers's
++two camera tests of a 1280 x 720, 15 fps livestream, one clicked before the
++stream's first frame and one while it plays, and writes a JSON line for each
++to PROBE_LOG (var/probe-750/results.jsonl by default): the row's Delivered
++and Recorded figures, the load average, and what the ring did with the
++frames of the camera test's window, from counters an init script wraps
++around the browser's own classes:
++
++  reads     frames the ring's MediaStreamTrackProcessor gave it
++  captures  VideoFrames the ring made of them, the ones its rate limit
++            (`allowed()`) let through while it recorded
++  encodes   frames it handed its VideoEncoder, with the encoder's queue
++            at each; a capture with none was dropped for a full queue
++            (ENCODE_QUEUE_MAX) or a codec still being chosen
++  outputs   chunks the encoder gave back, which the ring counts as its
++            recorded frames (`frames_captured()`)
++  kept      chunks of frames captured in the window, whenever the encoder
++            gave them back, up to the probe's read
++
++and the window's ends, which measure_camera() marks by reading the ring's
++`frames_captured()`. It fails a case whose row fails, so pytest's summary
++counts them.
++
++Run it from server/ under load, as #750's third probe run did:
++
++    tools/dev.sh --lock -e PROBE_LOG=var/probe-750/probe3.jsonl \\
++        tools/pytest-under-load.sh --flake-ticket --loops 32 -m browser \\
++        -n 16 --count 96 -p no:cacheprovider \\
++        ui/tests/browser/probe_livestream_ring.py
++
++and read the log:
++
++    tools/dev.sh uv run python ui/tests/browser/probe_livestream_ring.py LOG
++"""
++
++import json
++import re
++import os
++import sys
++from pathlib import Path
++
++import pytest
++from playwright.sync_api import expect
++
++# The summary runs with no Django, from the command line.
++if __name__ != "__main__":
++    from ui.tests.browser.test_replay import open_replay
++    from ui.tests.browser.test_replay_livestream import (
++        WEBKIT_WEBRTC_SIZE,
++        camera,  # noqa: F401
++        choose_livestream,
++        keyed,  # noqa: F401
++        media,  # noqa: F401
++    )
++
++LOG = Path(os.environ.get("PROBE_LOG", "var/probe-750/results.jsonl"))
++
++COUNTERS = """(() => {
++  const p = window.__ring_probe = {reads: [], captures: [], encodes: [], outputs: [], kept: [],
++                                   windows: [], configured: []};
++  const MSTP = window.MediaStreamTrackProcessor;
++  if (MSTP) {
++    window.MediaStreamTrackProcessor = function (init) {
++      const inner = new MSTP(init);
++      return {readable: {getReader() {
++        const r = inner.readable.getReader();
++        return {
++          read() {
++            return r.read().then((res) => {
++              if (!res.done) p.reads.push(performance.now());
++              return res;
++            });
++          },
++          cancel() { return r.cancel(); },
++        };
++      }}};
++    };
++  }
++  const VF = window.VideoFrame;
++  window.VideoFrame = class extends VF {
++    constructor(source, init) {
++      super(source, init);
++      if (source instanceof VF) p.captures.push(performance.now());
++    }
++  };
++  const VE = window.VideoEncoder;
++  window.VideoEncoder = class extends VE {
++    constructor(init) {
++      super({output: (chunk, meta) => {
++               p.outputs.push(performance.now());
++               p.kept.push(chunk.timestamp / 1000);
++               init.output(chunk, meta);
++             },
++             error: init.error});
++    }
++    configure(config) {
++      p.configured.push([performance.now(), config.codec, config.width, config.height]);
++      return super.configure(config);
++    }
++    encode(frame, options) {
++      p.encodes.push([performance.now(), this.encodeQueueSize]);
++      return super.encode(frame, options);
++    }
++  };
++})()"""
++
++# Marks each camera test's window: measure_camera() reads the ring's
++# frames_captured() at its start and at its end.
++MARK_WINDOWS = """() => {
++  const measure = window.measure_camera;
++  window.measure_camera = function (stream, connection, ms, options) {
++    const ring = options.ring;
++    const marks = [];
++    window.__ring_probe.windows.push(marks);
++    const marked = Object.create(ring);
++    marked.frames_captured = function () {
++      marks.push(performance.now());
++      return ring.frames_captured();
++    };
++    return measure(stream, connection, ms, Object.assign({}, options, {ring: marked}));
++  };
++}"""
++
++# The counts of each event inside the last window.
++READ_WINDOW = """() => {
++  const p = window.__ring_probe;
++  const w = p.windows[p.windows.length - 1];
++  const inside = (t) => t >= w[0] && t <= w[1];
++  const encodes = p.encodes.filter((e) => inside(e[0]));
++  const queues = {};
++  encodes.forEach((e) => { queues[e[1]] = (queues[e[1]] || 0) + 1; });
++  const gaps = p.reads.filter(inside).map((t, i, all) => i ? t - all[i - 1] : null).slice(1);
++  return {
++    window_ms: w[1] - w[0],
++    reads: p.reads.filter(inside).length,
++    captures: p.captures.filter(inside).length,
++    encodes: encodes.length,
++    outputs: p.outputs.filter(inside).length,
++    kept: p.kept.filter(inside).length,
++    late: p.outputs.length ? p.outputs[p.outputs.length - 1] - w[1] : null,
++    queues: queues,
++    read_gap_max_ms: gaps.length ? Math.max.apply(null, gaps) : null,
++    reads_under_20_ms: gaps.filter((g) => g < 20).length,
++    configured: p.configured.map((c) => [c[0] - w[0], c[1], c[2], c[3]]),
++    first_output_ms: p.outputs.length ? p.outputs[0] - w[0] : null,
++  };
++}"""
++
++
++def record(page, row, click: str):
++    # Time for the encoder to give back the window's last frames.
++    page.wait_for_timeout(1000)
++    line = {
++        "click": click,
++        "result": row.get_attribute("data-result"),
++        "delivered": row.locator("[data-field=delivered]").inner_text(),
++        "recorded": row.locator("[data-field=ring_rate]").inner_text(),
++        "text": row.locator("[data-field=result]").inner_text(),
++        "load": os.getloadavg(),
++        "worker": os.environ.get("PYTEST_XDIST_WORKER", "-"),
++        **page.evaluate(READ_WINDOW),
++    }
++    LOG.parent.mkdir(parents=True, exist_ok=True)
++    with LOG.open("a") as out:
++        out.write(json.dumps(line) + "\n")
++    return line
++
++
++@pytest.mark.chromium_only(reason="the livestream has no size in WebKit")
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_the_livestream_camera_test(page, camera, login, keyed):  # noqa: F811
++    (width, height), rate = (1280, 720), 15
++    page.add_init_script(COUNTERS)
++    login("RaceCoordinator")
++    open_replay(page)
++    page.evaluate(MARK_WINDOWS)
++    choose_livestream(page)
++    page.get_by_label("Frame rate").select_option(str(rate))
++    status = page.locator("#camera-test-status")
++    row = page.locator("#camera-test-results tbody tr")
++
++    page.locator("#camera-test-one").click()
++    camera.start(size=(width, height), rate=rate)
++    expect(row).to_have_attribute("data-result", re.compile("pass|fail"), timeout=30000)
++    first = record(page, row, "before")
++
++    page.locator("#camera-test-one").click()
++    expect(status).to_have_text(f"Testing {width} × {height}, {rate} fps...")
++    expect(status).not_to_have_text(re.compile("^Testing"), timeout=30000)
++    second = record(page, row, "playing")
++    assert (first["result"], second["result"]) == ("pass", "pass"), (first, second)
++
++
++def summary(path: Path):
++    """Prints, for each click, how many cases failed, and for every case
++    where the window's frames went: refused by the rate limit (reads less
++    captures), dropped before the encoder (captures less encodes), lost in
++    it (encodes less kept), and given back after the window ended (kept less
++    outputs)."""
++    lines = [json.loads(line) for line in path.read_text().splitlines()]
++    for click in ("before", "playing"):
++        cases = [x for x in lines if x["click"] == click]
++        failed = [x for x in cases if x["result"] != "pass"]
++        print(f"{click}: {len(failed)} of {len(cases)} failed")
++        for x in sorted(cases, key=lambda x: x["outputs"]):
++            print(
++                f"  {x['result']} {x['delivered']} recorded {x['recorded']}:"
++                f" reads {x['reads']} refused {x['reads'] - x['captures']}"
++                f" dropped {x['captures'] - x['encodes']}"
++                f" lost {x['encodes'] - x['kept']}"
++                f" after {x['kept'] - x['outputs']}"
++                f" outputs {x['outputs']} in {x['window_ms']:.0f} ms,"
++                f" queues {x['queues']}, max read gap {x['read_gap_max_ms']:.0f} ms,"
++                f" load {x['load'][0]:.1f}"
++            )
++
++
++if __name__ == "__main__":
++    summary(Path(sys.argv[1]))
