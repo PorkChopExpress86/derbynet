@@ -1,4 +1,4 @@
-{# A wizard step's primary action (#48). Under DERBYNET_LOCK_SETTINGS the event step's action is a locked note; PHP hides the whole step (D163). #}
+{# A wizard step's primary action (#48). Under DERBYNET_LOCK_SETTINGS the event step's action is a locked note; PHP hides the whole step (D165). #}
 {% if step.key == "event" and wizard.locked %}
 <p role="status" data-event-locked class="rounded-lg bg-surface-2 px-3 py-2 text-sm">Events are locked on this server (DERBYNET_LOCK_SETTINGS): no event can be created or opened here.</p>
 {% elif step.key == "event" %}

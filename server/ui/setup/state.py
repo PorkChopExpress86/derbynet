@@ -46,7 +46,7 @@ class Wizard:
     pending: list[str]
     role: str | None
     post_setup: str
-    # DERBYNET_LOCK_SETTINGS: no event create or open, no snapshot import (D163).
+    # DERBYNET_LOCK_SETTINGS: no event create or open (D165), no snapshot import (D163).
     locked: bool = False
     lanes: object = None
     folders: list = field(default_factory=list)

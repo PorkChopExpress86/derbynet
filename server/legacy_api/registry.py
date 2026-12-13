@@ -716,6 +716,13 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " can't be read; PHP warns under 8000 KB of upload_max_filesize, only"
         " when settings aren't locked, and keeps the icon"
         " (details-for-setup-page.inc:152-156).",
+        "D163: under DERBYNET_LOCK_SETTINGS the snapshot import is hidden, as"
+        " setup.php hides its import link (details-for-setup-page.inc:110-113),"
+        " and its view refuses with locked; PHP's snapshot.put still imports.",
+        "D165: under DERBYNET_LOCK_SETTINGS the event step stays, with its"
+        " status line and a locked note in place of its new-event and open"
+        " forms; setup.php's setup.js hides the whole #database_step when the"
+        " page's details say locked (details-for-setup-page.inc:277).",
     ),
     "about.php": (
         "D20: a 301 to /about/, the query string kept.",

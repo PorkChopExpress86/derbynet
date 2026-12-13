@@ -560,6 +560,13 @@ class PutFailure(Exception):
         self.description = description
 
 
+def refuse_if_locked() -> None:
+    """`DERBYNET_LOCK_SETTINGS` refuses a snapshot import with `locked`
+    (D163); PHP only hides its import link."""
+    if settings.LOCK_SETTINGS:
+        raise PutFailure("locked", "Settings are locked and cannot be changed.")
+
+
 def put(event: Event, content: bytes, before=None) -> list[tuple[str, str, int, int]]:
     """Replace `event` with the snapshot `content`. Returns, for each table of
     the file, its name, its id column, the rows the event held before, and the
@@ -567,10 +574,8 @@ def put(event: Event, content: bytes, before=None) -> list[tuple[str, str, int, 
     transaction that brings the new ones, so a snapshot that fails changes
     nothing. `before`, when given, runs first inside the import's
     transaction, as the set-up page's automatic snapshot needs (#48, D78).
-    `DERBYNET_LOCK_SETTINGS` refuses it first, with `locked`, before
-    `before` runs (D163); PHP only hides its import link."""
-    if settings.LOCK_SETTINGS:
-        raise PutFailure("locked", "Settings are locked and cannot be changed.")
+    `refuse_if_locked()` refuses it first, before `before` runs (D163)."""
+    refuse_if_locked()
     counts = {
         name: (columns[0], len(rows))
         for name, (columns, rows) in tables(event, False).items()

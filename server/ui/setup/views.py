@@ -194,9 +194,10 @@ def snapshot_import(request):
     of the event it replaces (D78)."""
     event = active_event(request)
     upload = request.FILES.get("snapshot")
-    if upload is None:
-        return service_error(request, "Pick a snapshot file.")
     try:
+        snapshot.refuse_if_locked()
+        if upload is None:
+            return service_error(request, "Pick a snapshot file.")
         imported = backups.import_snapshot(event, upload.read())
     except snapshot.PutFailure as failure:
         return service_error(

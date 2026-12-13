@@ -37,7 +37,7 @@ DIVERGENCES = (
 
 # PHP's settings.lock only hides import-snapshot.php's link
 # (details-for-setup-page.inc:110-113).
-D163 = "D163: DERBYNET_LOCK_SETTINGS refuses it with locked; PHP accepts it."
+LOCK_DIVERGENCE = "D163: DERBYNET_LOCK_SETTINGS refuses it with locked; PHP accepts it."
 
 
 @query("snapshot.get", permission=Perm.SET_UP, divergences=DIVERGENCES)
@@ -47,7 +47,9 @@ def snapshot_get(ctx: LegacyContext) -> None:
     )
 
 
-@action("snapshot.put", permission=Perm.SET_UP, divergences=(*DIVERGENCES, D163))
+@action(
+    "snapshot.put", permission=Perm.SET_UP, divergences=(*DIVERGENCES, LOCK_DIVERGENCE)
+)
 def snapshot_put(ctx: LegacyContext) -> None:
     upload = ctx.files.get("snapshot")
     ctx.xml.start_response()

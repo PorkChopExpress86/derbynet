@@ -378,6 +378,17 @@ def test_the_settings_lock_refuses_the_snapshot_import(coordinator, event, setti
     assert backups.snapshots(event) == []
 
 
+def test_the_settings_lock_refuses_an_import_with_no_file(coordinator, event, settings):
+    """D163: the lock is the import's first refusal, before a missing file."""
+    settings.LOCK_SETTINGS = True
+
+    response = coordinator.post("/setup/snapshot/", {}, HTTP_HX_REQUEST="true")
+
+    assert response.status_code == 422
+    assert "Settings are locked and cannot be changed." in html(response)
+    assert "Pick a snapshot file." not in html(response)
+
+
 def test_the_settings_lock_hides_the_snapshot_import(coordinator, event, settings):
     """D163, as PHP hides import-snapshot.php's link under its lock
     (`details-for-setup-page.inc:110-113`); the downloads stay."""
@@ -394,7 +405,7 @@ def test_the_settings_lock_hides_the_snapshot_import(coordinator, event, setting
 
 
 def test_the_settings_lock_hides_the_wizards_new_and_open(coordinator, event, settings):
-    """D163: the event step shows its status and no create or open form.
+    """D165: the event step shows its status and no create or open form.
     PHP's setup.js hides the whole #database_step under the lock."""
     events.create_event("Other")
     unlocked = html(coordinator.get("/setup/"))
