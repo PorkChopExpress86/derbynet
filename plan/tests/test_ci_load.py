@@ -380,8 +380,7 @@ class BrowserDependencies(unittest.TestCase):
     """ci-load's shards run what server.yml's ui job runs, so each installs
     the browser tests' dependencies through .github/browser-deps.sh and
     nothing else. The shards had installed Chromium alone, and every test of
-    #750's flake-ticket load run (run 49049904897) errored on "mediamtx is
-    not on PATH" (#750 retro)."""
+    #750's flake-ticket load run errored for want of mediamtx (#750 retro)."""
 
     def test_the_ui_job_and_the_shards_install_through_the_script_alone(self):
         server = WORKFLOW.with_name('server.yml').read_text()
