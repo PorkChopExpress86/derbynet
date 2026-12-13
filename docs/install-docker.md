@@ -198,7 +198,7 @@ The server reads these variables. With Compose, put each in `.env` when the Comp
 | `DERBYNET_ALLOWED_HOSTS` | `*` | The host names the server answers to, separated by commas. A server on the internet should name its own. `localhost` and `127.0.0.1` always answer, for the container's health check. |
 | `DERBYNET_CSRF_TRUSTED_ORIGINS` | empty | Extra origins, such as `https://derby.example.org`, for the pages behind another HTTPS proxy. |
 | `DERBYNET_TRUSTED_PROXIES` | empty | Addresses or networks of a proxy in front of the server, separated by commas. The server believes only these when they say a request came over HTTPS, and from which client address. The Compose file sets it, since only Caddy reaches the server there (D117, D118). |
-| `DERBYNET_LOCK_SETTINGS` | unset | `1` locks the photo and video folder settings, and hides the event controls, for a shared server. |
+| `DERBYNET_LOCK_SETTINGS` | unset | `1` locks the photo and video folder settings, and hides the event controls and snapshot import, for a shared server. |
 | `DATABASE_URL` | unset | Another database. See [the database guide](database.md). |
 | `POSTGRES_PASSWORD` | `derbynet` | The Postgres password under the `postgres` profile. Set it before the first start. |
 | `DJANGO_SECRET_KEY` | unset | The server's secret key. Unset, the server makes one on the volume on its first start. |

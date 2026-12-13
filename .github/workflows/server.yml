@@ -21,6 +21,10 @@ on:
       - lib/jssc.jar
       - lib/Java-WebSocket-1.5.2.jar
       - lib/json-20210307.jar
+      # The timer's build reads these too (timer/build.xml).
+      - lib/slf4j-nop-1.7.30.jar
+      - timer/derbynet-timer/package.json
+      - timer/derbynet-timer/timer.js
       # The guides: server/ui/tests/test_docs.py reads them, and the image
       # renders them (#61).
       - docs/*.md
@@ -47,6 +51,10 @@ on:
       - lib/jssc.jar
       - lib/Java-WebSocket-1.5.2.jar
       - lib/json-20210307.jar
+      # The timer's build reads these too (timer/build.xml).
+      - lib/slf4j-nop-1.7.30.jar
+      - timer/derbynet-timer/package.json
+      - timer/derbynet-timer/timer.js
       # The guides: server/ui/tests/test_docs.py reads them, and the image
       # renders them (#61).
       - docs/*.md
@@ -605,13 +613,21 @@ jobs:
 
       # The real derby-timer.jar, with its simulated timer, races a whole
       # round, as timer/testing/fake-timer runs it (#32, ADR-02).  The runner
-      # image ships Java and Ant.
+      # image ships Java and Ant.  The jar and the Electron app build from a
+      # tree with no website/, from the asset copies under server/ (#765),
+      # and the build script fails unless each holds the files the timer
+      # loads.
       - name: Race a round with derby-timer.jar against Django
         if: matrix.group == 3
         working-directory: .
         run: |
-          ant -noinput -buildfile timer/build.xml
-          bash testing/race-with-derby-timer.sh http://127.0.0.1:8080
+          tree="$RUNNER_TEMP/timer-tree"
+          mkdir "$tree"
+          git archive HEAD timer lib templates server/ui/static/timer \
+            | tar -x -C "$tree"
+          bash testing/build-timer-without-website.sh "$tree"
+          bash testing/race-with-derby-timer.sh http://127.0.0.1:8080 \
+            "$tree/timer/dist/lib/derby-timer.jar"
 
       # The dev and demo scripts of testing/ that end on their own (#37).  They
       # gate nothing, so they rotted unnoticed (#64 C44, C45).  setup-basic.sh
