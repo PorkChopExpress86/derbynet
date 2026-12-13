@@ -5,7 +5,9 @@ prints what it found, and imports each event folder with `import_derbynet`
 (#14), the roles with `import_roles` (#16), and the files PHP kept beside
 them. An event is named after its folder, or its path below the data dir
 when two folders share a name, and a folder whose name an event already
-has is skipped, so a second run imports only what the first did not.
+has is skipped, so a second run imports only what the first did not. Each
+folder of the data dir is walked once, where PHP follows links with no
+guard (D166).
 """
 
 import os
@@ -21,28 +23,41 @@ from core.events import EventRefused, make_active
 from core.models import Event, RaceSettings, RaceState, SiteState
 from core.services import event_dir
 from kiosks.pages import PAGES
-from transfer.importer import ImportFailed, copy_tree, import_derbynet
+from transfer.importer import (
+    EVENT_MEDIA,
+    RECORDINGS,
+    ImportFailed,
+    copy_tree,
+    import_derbynet,
+    tree_files,
+)
 from transfer.legacy.install import (
     FoundEvent,
     InstallError,
     OldRoot,
-    count_files,
     find_events,
     match_active,
     read_sqlite_path,
 )
-from transfer.legacy.photos import basename
+from transfer.legacy.photos import CAR_PHOTOS, HEADSHOTS, basename
 from transfer.legacy.raceinfo import latest_values
 from transfer.legacy.report import Kind
 from transfer.legacy.source import SourceError, read_source
 
 # The `RaceInfo` folder keys. The photo folders go to the importer's photo
 # search (`photos_dir`), which falls back to the event folder's `racers/` and
-# `cars/`; a recording folder found nowhere falls back to the event folder's
-# own folder named here.
-PHOTO_KEYS = ("photo-directory", "car-photo-directory")
-RECORDING_KEYS = {"video-directory": "videos", "logs-directory": "logs"}
-EVENT_MEDIA = ("imagery", "slides")
+# `cars/`, and are then copied whole beside the event folder's own; a
+# recording folder found nowhere falls back to the event folder's own.
+# Each photo key's `RaceSettings` field, and the event folder's own photo
+# folders as `is_standard_config()` names them
+# (`website/inc/standard-configs.inc:62-67`).
+PHOTO_KEYS = {
+    "photo-directory": ("photo_directory", HEADSHOTS.sibling_folders),
+    "car-photo-directory": ("car_photo_directory", CAR_PHOTOS.sibling_folders),
+}
+RECORDING_KEYS = dict(
+    zip(("video-directory", "logs-directory"), RECORDINGS, strict=True)
+)
 
 
 @dataclass
@@ -70,7 +85,8 @@ class Command(BaseCommand):
         "Import a PHP DerbyNet install: every event folder under its data dir,"
         " the event it had open as the active one, its roles, photos, videos,"
         " logs, and its custom images and slides. A second run skips the"
-        " events an earlier run imported."
+        " events an earlier run imported. A folder that links reach twice is"
+        " walked once (D166)."
     )
 
     def add_arguments(self, parser):
@@ -165,7 +181,8 @@ class Command(BaseCommand):
         return plans
 
     def _plan_folders(self, plan, raceinfo, old_root):
-        # `car_photo_directory()` falls back to the photo directory.
+        # `car_photo_directory()` falls back to the photo directory
+        # (`website/inc/photo-config.inc:35-39`).
         written = {
             key: raceinfo.get(key) or "" for key in (*PHOTO_KEYS, *RECORDING_KEYS)
         }
@@ -195,7 +212,8 @@ class Command(BaseCommand):
         return Folder(key, written, None, "not found")
 
     def _custom_pages(self):
-        """`all_kiosk_pages()`'s pages in `<configdir>/kiosks/`."""
+        """`all_kiosk_pages()`'s pages in `<configdir>/kiosks/`
+        (`website/inc/kiosks.inc:262-267`)."""
         folder = self.config_dir / "kiosks"
         if not folder.is_dir():
             return []
@@ -203,7 +221,9 @@ class Command(BaseCommand):
 
     def _show_event(self, plan):
         action = (
-            f"an event named {plan.name!r} exists; skipped" if plan.exists else "import"
+            f"an event named {plan.name!r} already exists; skipped"
+            if plan.exists
+            else "import"
         )
         active = ", active" if plan.active else ""
         self.stdout.write(
@@ -211,17 +231,20 @@ class Command(BaseCommand):
         )
         for folder in plan.folders.values():
             where = (
-                f"{folder.path}, {count_files(folder.path)} files"
+                f"{folder.path}, {len(tree_files(folder.path))} files"
                 if folder.path
                 else "nothing to copy"
             )
             self.stdout.write(
                 f"  {folder.key} {folder.written!r}: {folder.how}: {where}"
             )
-        for media in EVENT_MEDIA:
+        own_photos = [name for _, names in PHOTO_KEYS.values() for name in names]
+        for media in (*own_photos, *EVENT_MEDIA):
             source = plan.found.folder / media
             if source.is_dir():
-                self.stdout.write(f"  {media}/: {source}, {count_files(source)} files")
+                self.stdout.write(
+                    f"  {media}/: {source}, {len(tree_files(source))} files"
+                )
         for scene in plan.custom_scenes:
             self.stdout.write(f"  {scene}")
 
@@ -234,7 +257,7 @@ class Command(BaseCommand):
         if earlier is not None:
             self.stdout.write(
                 f"{roles}: roles left as they are, since an event named"
-                f" {earlier!r} exists from an earlier run"
+                f" {earlier!r} already exists"
             )
             return
         if dry_run:
@@ -251,7 +274,7 @@ class Command(BaseCommand):
             source = self.config_dir / media
             if source.is_dir():
                 self.stdout.write(
-                    f"shared {media}/: {source}, {count_files(source)} files"
+                    f"shared {media}/: {source}, {len(tree_files(source))} files"
                 )
         url = self.config_dir / "config-url"
         if url.is_file():
@@ -304,6 +327,7 @@ class Command(BaseCommand):
         if plan.active:
             self._make_active(event)
         race_settings = RaceSettings.for_event(event)
+        self._copy_photo_folders(plan, race_settings)
         for key, target in (
             ("video-directory", race_settings.video_directory),
             ("logs-directory", race_settings.logs_directory),
@@ -323,6 +347,21 @@ class Command(BaseCommand):
             copied = copy_tree(plan.found.folder / media, target)
             if copied:
                 self.stdout.write(f"{plan.name!r}: {copied} files to {target}")
+
+    def _copy_photo_folders(self, plan, race_settings):
+        """The photos no racer points at, which the import leaves behind:
+        each `RaceInfo` photo folder whole, then the event folder's own
+        `racers/` and `cars/`, where a file already there stays."""
+        for key, (field_name, own) in PHOTO_KEYS.items():
+            target = Path(getattr(race_settings, field_name))
+            sources = [plan.folders[key].path]
+            sources += [plan.found.folder / name for name in own]
+            for source in dict.fromkeys(s for s in sources if s and s.is_dir()):
+                copied = copy_tree(source, target, keep=True)
+                self.stdout.write(
+                    f"{plan.name!r}: {copied} more photo files from {source} to"
+                    f" {target}"
+                )
 
     def _make_active(self, event):
         try:
@@ -345,7 +384,7 @@ class Command(BaseCommand):
             target = settings.CONFIG_DIR / media
             copied = copy_tree(source, target, keep=True)
             if source.is_dir():
-                kept = count_files(source) - copied
+                kept = len(tree_files(source)) - copied
                 self.stdout.write(
                     f"shared {media}/: {copied} files to {target}, {kept} kept"
                     " as this server has them"

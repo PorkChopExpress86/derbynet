@@ -188,6 +188,8 @@ def test_a_dry_run_names_what_it_found_and_writes_nothing(tmp_path, settings, la
         f"  video-directory {install.written('videos', '2023', 'Pack 1')!r}:"
         f" {'as written' if layout == 'docker' else 'under the data dir'}:"
         f" {install.data_dir / 'videos' / '2023' / 'Pack 1'}, 1 files",
+        f"  racers/: {pack / 'racers'}, 3 files",
+        f"  cars/: {pack / 'cars'}, 1 files",
         f"  imagery/: {pack / 'imagery'}, 1 files",
         f"  slides/: {pack / 'slides'}, 1 files",
         f"event 'Webelos': {webelos / 'derbynet.sqlite3'}: import",
@@ -295,14 +297,14 @@ def test_a_second_run_skips_the_events_and_leaves_the_roles(tmp_path, client):
     webelos = install.data_dir / "2022" / "Webelos" / "derbynet.sqlite3"
     assert (
         f"event 'Pack 1', active: {pack / 'derbynet.sqlite3'}: an event named"
-        " 'Pack 1' exists; skipped"
+        " 'Pack 1' already exists; skipped"
     ) in lines
     assert (
-        f"event 'Webelos': {webelos}: an event named 'Webelos' exists; skipped"
+        f"event 'Webelos': {webelos}: an event named 'Webelos' already exists; skipped"
     ) in lines
     assert (
         f"{install.config_dir / 'config-roles.inc'}: roles left as they are, since"
-        " an event named 'Pack 1' exists from an earlier run"
+        " an event named 'Pack 1' already exists"
     ) in lines
     assert sorted(Event.objects.values_list("pk", flat=True)) == ids
     assert logs_in(client, "RaceCoordinator", "changed-in-django")
@@ -550,3 +552,72 @@ def test_the_windows_config_database_escapes_its_backslashes(tmp_path):
             "SELECT imagefile FROM RegistrationInfo WHERE racerid = 1"
         ).fetchall()
     assert path == "C:\\DerbyNet\\Data\\2023\\Pack 1\\racers\\0-cropped\\head-101.jpg"
+
+
+def test_the_photos_no_racer_shows_come_too(tmp_path):
+    """The import copies the photos racers point at; the rest of each
+    `RaceInfo` photo folder and of the event folder's `racers/` and `cars/`
+    comes after it, as PHP lists them all for assignment."""
+    install = php_install(tmp_path, "docker")
+    usb = tmp_path / "usb" / "photos"
+    folder = install.add_event("2024", "Bears", photos_outside=usb)
+    (usb / "unassigned.jpg").write_bytes(b"on the usb drive")
+    (folder / "racers" / "left-behind.jpg").write_bytes(b"in the event folder")
+    pack = install.data_dir / "2023" / "Pack 1"
+    (pack / "racers" / "unassigned.jpg").write_bytes(b"pack headshot")
+    (pack / "cars" / "unassigned-car.jpg").write_bytes(b"pack car")
+
+    migrate(install)
+
+    bears = event_files(Event.objects.get(name="Bears"), "racers")
+    assert bears["unassigned.jpg"] == b"on the usb drive"
+    assert bears["left-behind.jpg"] == b"in the event folder"
+    assert set(bears) == {
+        "head-101.jpg",
+        "head-111.jpg",
+        "0-cropped/head-101.jpg",
+        "unassigned.jpg",
+        "left-behind.jpg",
+    }
+    event = Event.objects.get(name="Pack 1")
+    assert event_files(event, "racers")["unassigned.jpg"] == b"pack headshot"
+    assert event_files(event, "cars") == {
+        "car-101.jpg": (pack / "cars" / "car-101.jpg").read_bytes(),
+        "unassigned-car.jpg": b"pack car",
+    }
+
+
+def test_the_open_event_imports_first_when_it_is_not_the_latest(tmp_path):
+    """PHP had 2022/Webelos open, which `compare_by_relpath()` sorts after
+    2023/Pack 1. Imported first, it is the active event on an empty server,
+    and no imported event is made read-only."""
+    install = php_install(tmp_path, "debian")
+    install.write_config_database("2022", "Webelos")
+
+    out = migrate(install)
+
+    assert SiteState.objects.get().active_event.name == "Webelos"
+    assert not Event.objects.filter(read_only=True).exists()
+    first = next(line for line in out.splitlines() if line.startswith("event "))
+    assert first.startswith("event 'Webelos', active: ")
+
+
+def test_a_car_photo_folder_left_unset_is_the_photo_folder(tmp_path):
+    """`car_photo_directory()` (`website/inc/photo-config.inc:35-39`)."""
+    install = php_install(tmp_path, "debian")
+    database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "UPDATE RaceInfo SET itemvalue = '' WHERE itemkey = 'car-photo-directory'"
+    )
+    connection.commit()
+    connection.close()
+
+    out = migrate(install, "--dry-run")
+
+    racers = install.data_dir / "2023" / "Pack 1" / "racers"
+    written = install.written("2023", "Pack 1", "racers")
+    assert (
+        f"  car-photo-directory {written!r}: under the data dir: {racers}, 3 files"
+        in out.splitlines()
+    )

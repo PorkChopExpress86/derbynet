@@ -120,7 +120,7 @@ def read_sqlite_path(path: Path) -> str:
     except (OSError, InstallError) as error:
         why = error.strerror if isinstance(error, OSError) else str(error)
         raise InstallError(f"cannot read {path}: {why}") from None
-    # `parse_connection_string()`.
+    # `parse_connection_string()` (`website/inc/parse-connection-string.inc:23-25`).
     if not connection.startswith("sqlite:"):
         raise InstallError(
             f"{path} names the database {connection!r}, which is not sqlite:."
@@ -132,7 +132,8 @@ def read_sqlite_path(path: Path) -> str:
 @dataclass(frozen=True)
 class FoundEvent:
     """An event folder under the data dir, as `is_standard_config()` counts
-    one: its path below the data dir, and its SQLite file."""
+    one (`website/inc/standard-configs.inc:56-74`): its path below the data
+    dir, and its SQLite file."""
 
     relpath: tuple[str, ...]
     database: Path
@@ -148,21 +149,24 @@ class FoundEvent:
 
 
 def _database_file(folder: Path) -> Path | None:
-    """`has_database_file()`."""
+    """`has_database_file()` (`website/inc/standard-configs.inc:6-19`): a
+    readable `derbynet.sqlite3`, or else `<folder name>.sqlite3`."""
     for name in ("derbynet.sqlite3", f"{folder.name}.sqlite3"):
-        if os.access(folder / name, os.R_OK) and (folder / name).exists():
+        if os.access(folder / name, os.R_OK):
             return folder / name
     return None
 
 
 def _has_subdirectory(folder: Path, names) -> bool:
+    """`has_subdirectory()` (`website/inc/standard-configs.inc:23-31`)."""
     return any(
         os.access(folder / name, os.R_OK) and (folder / name).is_dir() for name in names
     )
 
 
 def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
-    """`compare_by_relpath()`: decreasing year, then increasing group."""
+    """`compare_by_relpath()` (`website/inc/standard-configs.inc:35-50`):
+    decreasing year, then increasing group, and other depths as text."""
 
     def strcmp(a, b):
         return (a > b) - (a < b)
@@ -176,9 +180,12 @@ def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
 
 
 def find_events(data_dir: Path) -> list[FoundEvent]:
-    """`list_standard_configs()`: each event folder under `data_dir`, at any
-    depth, below which nothing more is looked for. A folder that cannot be
-    read is left out, and a linked folder already walked is not walked again.
+    """`list_standard_configs()` (`website/inc/standard-configs.inc:77-109`):
+    each event folder under `data_dir`, at any depth, below which nothing
+    more is looked for, in `compare_by_relpath()` order. A folder that cannot
+    be read is left out. A folder is walked once, so an event that links
+    reach twice is found once and a link loop ends, where PHP follows links
+    with no such guard (D166).
     """
     found, seen = [], set()
 
@@ -193,6 +200,7 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
                 found.append(FoundEvent(relpath, database))
                 return
         try:
+            # D166: each folder once.
             real = folder.resolve()
             if real in seen:
                 return
@@ -201,15 +209,15 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
         except OSError:
             return
         for entry in entries:
-            if entry.is_dir():
-                walk(Path(entry.path), (*relpath, entry.name))
+            # A file's scandir fails, so it is walked no further.
+            walk(Path(entry.path), (*relpath, entry.name))
 
     walk(Path(data_dir), ())
     return sorted(found, key=functools.cmp_to_key(_compare_by_relpath))
 
 
 def _split(path: str) -> list[str]:
-    return [part for part in re.split(r"[\\/]", path) if part not in ("", ".")]
+    return [part for part in re.split(r"[\\/]", path) if part]
 
 
 def is_windows_path(path: str) -> bool:
@@ -250,7 +258,7 @@ def match_active(sqlite_path: str, events: list[FoundEvent]) -> Match:
     windows = is_windows_path(sqlite_path)
     parts = _split(sqlite_path)
     written = Path(sqlite_path)
-    if not windows and written.is_file():
+    if written.is_file():
         for event in events:
             if os.path.samefile(written, event.database):
                 old = tuple(parts[: len(parts) - len(event.tail)])
@@ -260,10 +268,7 @@ def match_active(sqlite_path: str, events: list[FoundEvent]) -> Match:
         return [name.casefold() for name in names] if windows else list(names)
 
     matches = [
-        event
-        for event in events
-        if len(event.tail) <= len(parts)
-        and fold(parts[len(parts) - len(event.tail) :]) == fold(event.tail)
+        event for event in events if fold(parts[-len(event.tail) :]) == fold(event.tail)
     ]
     longest = max((len(event.tail) for event in matches), default=0)
     best = [event for event in matches if len(event.tail) == longest]
@@ -281,14 +286,3 @@ def match_active(sqlite_path: str, events: list[FoundEvent]) -> Match:
     [event] = best
     old = tuple(parts[: len(parts) - len(event.tail)])
     return Match(event, f"by the tail {'/'.join(event.tail)}", OldRoot(old, windows))
-
-
-def count_files(folder: Path) -> int:
-    """The regular files under `folder` that `importer.copy_tree()` copies:
-    links are left out."""
-    return sum(
-        1
-        for parent, _dirs, names in os.walk(folder)
-        for name in names
-        if not (path := Path(parent, name)).is_symlink() and path.is_file()
-    )

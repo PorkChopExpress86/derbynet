@@ -124,24 +124,42 @@ def test_each_form_php_wrote_gives_its_sqlite_path(
     assert read_sqlite_path(path) == expected
 
 
+NO_STRING = "it gives the database no connection string"
+
+
 @pytest.mark.parametrize(
-    "text",
+    ("text", "why"),
     [
-        "",
-        "<?php $db = new PDO($dsn, '', ''); ?>",
-        "<?php $db = new PDO('sqlite:' . $dir, '', ''); ?>",
-        "<?php $db_connection_string = 'sqlite:' . $dir; ?>",
-        '<?php $db = new PDO("sqlite:$dir/derbynet.sqlite3", "", ""); ?>',
-        "<?php $homedir = <<<END\nx\nEND;\n?>",
-        "<?php $db_connection_string = 'sqlite:/x.sqlite3",
+        ("", NO_STRING),
+        ("<?php $db = new PDO($dsn, '', ''); ?>", NO_STRING),
+        ("<?php $db = new PDO('sqlite:' . $dir, '', ''); ?>", NO_STRING),
+        ("<?php $db_connection_string = 'sqlite:' . $dir; ?>", NO_STRING),
+        ("<?php $db_connection_string = $dsn; ?>", NO_STRING),
+        ("<?php $homedir = '/var/lib/derbynet/2023/Pack 1'; ?>", NO_STRING),
+        (
+            '<?php $db = new PDO("sqlite:$dir/derbynet.sqlite3", "", ""); ?>',
+            "'\"sqlite:$dir/derbynet.sqlite3\"' is not a constant string",
+        ),
+        ("<?php $homedir = <<<END\nx\nEND;\n?>", "unexpected '<<<END\\nx\\nEND;\\n?>'"),
+        (
+            "<?php $db_connection_string = 'sqlite:/x.sqlite3",
+            'unexpected "\'sqlite:/x.sqlite3"',
+        ),
     ],
 )
-def test_a_file_it_cannot_read_names_the_path(tmp_path, text):
+def test_a_file_it_cannot_read_names_the_path(tmp_path, text, why):
     path = _config(tmp_path, text)
     with pytest.raises(InstallError) as raised:
         read_sqlite_path(path)
-    assert str(raised.value).startswith(f"cannot read {path}: ")
-    assert "\n" not in str(raised.value)
+    assert str(raised.value) == f"cannot read {path}: {why}"
+
+
+def test_a_config_database_that_cannot_be_opened_names_why(tmp_path):
+    path = tmp_path / "config-database.inc"
+    path.mkdir()
+    with pytest.raises(InstallError) as raised:
+        read_sqlite_path(path)
+    assert str(raised.value) == f"cannot read {path}: Is a directory"
 
 
 @pytest.mark.parametrize(
@@ -224,31 +242,62 @@ def test_find_events_never_looks_inside_an_event_or_at_the_data_dir_itself(tmp_p
 
 
 def test_find_events_sorts_as_compare_by_relpath(tmp_path):
-    """Decreasing year, then increasing group; other depths by text."""
+    """Decreasing year, then increasing group; other depths by text. The
+    order is what PHP's `usort($configs, 'compare_by_relpath')` gave for
+    these relpaths in PHP 8.4.27's CLI."""
     for parts in [
         ("2022", "Pack 9"),
         ("2023", "Pack 2"),
         ("2023", "Pack 1"),
         ("Alone",),
+        ("Beta",),
+        ("x", "2024", "Alpha"),
         ("2024", "Pack 5"),
+        ("deep", "er", "still", "Pack 4"),
+        ("2023", "Zeta"),
     ]:
         _event(tmp_path, *parts)
     assert _relpaths(find_events(tmp_path)) == [
         ("2024", "Pack 5"),
         ("2023", "Pack 1"),
         ("2023", "Pack 2"),
+        ("2023", "Zeta"),
         ("2022", "Pack 9"),
         ("Alone",),
+        ("Beta",),
+        ("deep", "er", "still", "Pack 4"),
+        ("x", "2024", "Alpha"),
     ]
 
 
+def test_an_unreadable_database_or_photo_folder_is_no_event(tmp_path):
+    """`has_database_file()` and `has_subdirectory()` take only what they can
+    read, and a `racers` that is a file is no folder."""
+    unreadable_db = _event(tmp_path, "2023", "Pack 1")
+    (unreadable_db / "derbynet.sqlite3").chmod(0)
+    unreadable_racers = _event(tmp_path, "2023", "Pack 2")
+    (unreadable_racers / "racers").chmod(0)
+    racers_file = _event(tmp_path, "2023", "Pack 3", racers=None)
+    (racers_file / "racers").write_bytes(b"")
+    cars_file = _event(tmp_path, "2023", "Pack 4", cars=None)
+    (cars_file / "cars").write_bytes(b"")
+    _event(tmp_path, "2023", "Pack 5")
+    try:
+        assert _relpaths(find_events(tmp_path)) == [("2023", "Pack 5")]
+    finally:
+        (unreadable_db / "derbynet.sqlite3").chmod(0o644)
+        (unreadable_racers / "racers").chmod(0o755)
+
+
 def test_find_events_follows_a_link_once(tmp_path):
-    """PHP's `is_dir()` follows a link; a loop is walked once."""
+    """PHP's `is_dir()` follows a link. A folder two links reach is walked
+    once, and so is a loop, where PHP walks each again (D166)."""
     elsewhere = tmp_path / "usb"
     _event(elsewhere, "Pack 1")
     data = tmp_path / "php-data"
     data.mkdir()
     (data / "2023").symlink_to(elsewhere)
+    (data / "2024").symlink_to(elsewhere)
     (elsewhere / "loop").symlink_to(elsewhere)
     assert _relpaths(find_events(data)) == [("2023", "Pack 1")]
 
