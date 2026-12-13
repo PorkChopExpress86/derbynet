@@ -378,6 +378,17 @@ def test_the_settings_lock_refuses_the_snapshot_import(coordinator, event, setti
     assert backups.snapshots(event) == []
 
 
+def test_an_import_with_no_file_asks_for_one(coordinator, event):
+    add_racers(event, "Lions", 2, 101)
+
+    response = coordinator.post("/setup/snapshot/", {}, HTTP_HX_REQUEST="true")
+
+    assert response.status_code == 422
+    assert "Pick a snapshot file." in html(response)
+    assert backups.snapshots(event) == []
+    assert Racer.objects.filter(event=event).count() == 2
+
+
 def test_the_settings_lock_refuses_an_import_with_no_file(coordinator, event, settings):
     """D163: the lock is the import's first refusal, before a missing file."""
     settings.LOCK_SETTINGS = True
