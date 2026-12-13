@@ -39,6 +39,7 @@ def test_it_lists_each_claim_with_the_code_lines_of_its_literal(tmp_path):
         ("module", "390x844"): (1, []),
         ("module", '"Lions, Round\n1, Heat 14"'.replace("\n", " ")): (3, []),
         ("module", "15vw"): (6, [7]),
+        ("test_labels", "at most"): (11, []),
         ("test_labels", "two lines"): (11, []),
         ("test_labels", '"Heat 100"'): (11, [14]),
         ("test_labels", "58.3 px"): (12, [15]),
@@ -52,7 +53,7 @@ def test_check_refuses_a_body_that_leaves_a_claim_out(tmp_path, capsys):
         "| test_sample.py:1 `module` | 390x844 |",
         '| test_sample.py:3 `module` | "Lions, Round 1, Heat 14" |',
         "| test_sample.py:6 `module` | 15vw |",
-        "| test_sample.py:11 `test_labels` | 2 lines |",
+        "| test_sample.py:11 `test_labels` | at most 2 lines |",
         '| test_sample.py:11 `test_labels` | "Heat 100" |',
         "| test_sample.py:12 `test_labels` | 58.3 px |",
     ]
@@ -87,6 +88,7 @@ def test_a_row_that_cites_a_moved_claim_is_named(tmp_path, capsys):
         '| test_sample.py:13 `test_labels` | "Heat 100" |',
         "| `test_labels` at L12 | 58.3 px |",
         "| other.py:3 `module` | 390x844 |",
+        "| `test_labels` | at most |",
     ]
     body = tmp_path / "body.md"
     body.write_text("<details>\n" + "\n".join(rows) + "\n</details>\n")
@@ -1145,6 +1147,7 @@ def test_fix_moves_each_row_whose_claim_is_on_one_line(tmp_path, capsys):
         '| test_sample.py:11 `test_labels` | "Heat 100" | L14 |',
         "| test_sample.py:14 `test_labels` | 58.3 px |",
         "| conftest.py:3 `module` | 390x844 |",
+        "| `test_labels` | at most |",
     ]
     body = tmp_path / "body.md"
     body.write_text("<details>\n" + "\n".join(rows) + "\n</details>\n")
@@ -1194,7 +1197,7 @@ def test_fix_numbers_lines_as_the_check_does(tmp_path, capsys, brk):
         "| test_sample.py:1 `module` | 390x844 |",
         '| test_sample.py:3 `module` | "Lions, Round 1, Heat 14" |',
         "| test_sample.py:6 `module` | 15vw |",
-        "| test_sample.py:11 `test_labels` | 2 lines |",
+        "| test_sample.py:11 `test_labels` | at most 2 lines |",
         '| test_sample.py:11 `test_labels` | "Heat 100" |',
         "| test_sample.py:12 `test_labels` | 58.3 px |",
     ]
@@ -1239,6 +1242,81 @@ def test_a_claim_about_a_loaded_machine_is_a_claim(tmp_path, capsys):
         "| `test_rate` | load | load-livestream.log |\n</details>\n"
     )
     assert dc.main(["--check", str(body), str(path)]) == 0
+
+
+def test_a_comparison_is_a_claim_beside_the_numbers_of_its_sentence(tmp_path, capsys):
+    """#750's docstring said the ring records "about the picker's rate at
+    most"; its numbers had rows, and nothing asserted the bound (#750
+    retro)."""
+    path = tmp_path / "test_rates.py"
+    path.write_text(
+        "def test_rate():\n"
+        '    """The ring records 15 fps At\n    most, no sooner than the camera."""\n'
+    )
+    found = [(c.scope, c.text, c.line) for c, _ in dc.claims(path)]
+    assert found == [
+        ("test_rate", "15", 2),
+        ("test_rate", "at most", 2),
+        ("test_rate", "no sooner than", 3),
+    ]
+    body = tmp_path / "body.md"
+    body.write_text("<details>\n| `test_rate` | 15 | x |\n</details>\n")
+    assert dc.main(["--check", str(body), str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "test_rate: at most is in no <details> block line" in out
+    assert "test_rate: no sooner than is in no <details> block line" in out
+    body.write_text(
+        "<details>\n| `test_rate` | 15 at most | x |\n"
+        "| `test_rate` | no sooner than | y |\n</details>\n"
+    )
+    assert dc.main(["--check", str(body), str(path)]) == 0
+
+
+@pytest.mark.parametrize(
+    "prose, compared",
+    [
+        ("at most two", ["at most"]),
+        ("At least once", ["at least"]),
+        ("no more than 3 s", ["no more than"]),
+        ("no fewer than", ["no fewer than"]),
+        ("no less than", ["no less than"]),
+        ("no later than the poll", ["no later than"]),
+        ("no wider than the list", ["wider than"]),
+        ("more than one", ["more than"]),
+        ("fewer than", ["fewer than"]),
+        ("less than half", ["less than"]),
+        ("faster than that", ["faster than"]),
+        ("slower than its interval", ["slower than"]),
+        ("longer than the watch", ["longer than"]),
+        ("shorter than the post-roll", ["shorter than"]),
+        ("later than RACE_STARTS", ["later than"]),
+        ("earlier than", ["earlier than"]),
+        ("sooner than", ["sooner than"]),
+        ("bigger than asked", ["bigger than"]),
+        ("smaller than", ["smaller than"]),
+        ("larger than 8 MB", ["larger than"]),
+        ("narrower than", ["narrower than"]),
+        ("taller than the screen", ["taller than"]),
+        ("higher than", ["higher than"]),
+        ("lower than", ["lower than"]),
+        ("at most once and at least twice", ["at most", "at least"]),
+        ("`at most`", []),
+        ('"at most"', []),
+        ("most of the time", []),
+        ("at last", []),
+        ("rather than", []),
+        ("other than", []),
+        ("moreover than", []),
+        ("at mostly", []),
+        ("more thanks", []),
+    ],
+)
+def test_comparisons_counted(tmp_path, prose, compared):
+    path = tmp_path / "t.py"
+    path.write_text(f'def test_x():\n    """{prose}."""\n')
+    assert [
+        c.text for c, _ in dc.claims(path) if dc.COMPARISON.fullmatch(c.text)
+    ] == compared
 
 
 @pytest.mark.parametrize(
