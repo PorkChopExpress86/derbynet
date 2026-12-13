@@ -54,8 +54,9 @@ BURST = 2
 # (`step()`): each waits `wait_ms`, holds the page up `stall_ms`, then
 # writes a frame for each timestamp of `stamps` (microseconds), each once
 # the ring has read the one before. A `held` step writes them all in one
-# go, so they wait in the ring's track processor before any read can run,
-# then holds the page up `stall_ms`, and waits at most HELD_READ_MS from
+# go, waiting only until the generator has taken them, then holds the page
+# up `stall_ms`, so they wait in the ring's track processor before any
+# read can run, and waits at most HELD_READ_MS from
 # the hold's end for the ring to read `reads` of them (all by default);
 # with a `marker` it then writes a frame of that timestamp and waits for
 # the ring to read it, so every frame the processor still held is read
@@ -115,7 +116,7 @@ DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
     await wait(step.wait_ms);
     if (step.held) {
       const expected = read_at.length + (step.reads ?? step.stamps.length);
-      step.stamps.forEach((stamp) => writer.write(frame(stamp)));
+      await Promise.all(step.stamps.map((stamp) => writer.write(frame(stamp))));
       const until = performance.now() + step.stall_ms;
       while (performance.now() < until) {}
       held_end = performance.now();
@@ -354,8 +355,7 @@ def test_a_ring_holds_no_more_than_one_second_of_frames(login, event):
     found = drive(page, steps, fps=15, track_fps=15)
     assert found["track_rate"] == 15, found
     assert_held_reads(found, held)
-    after = stamps(21, 1, 15)
-    assert found["read"] == first + held[-15:] + after, found
+    assert found["read"] == first + held[-15:] + stamps(21, 1, 15), found
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
