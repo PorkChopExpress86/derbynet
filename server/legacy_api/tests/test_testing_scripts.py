@@ -407,12 +407,13 @@ def test_the_scan_follows_what_a_ci_script_runs(tmp_path):
 def unnamed_in(readme: str, scripts: list[Path]) -> list[str]:
     """The scripts, the suite's own `test-*.sh` aside, whose name the
     README text never gives whole: `roster.sh` is not named by
-    `import-roster.sh`."""
+    `import-roster.sh`, nor `setup.sh` by `setup.sh.bak` or `setup.sh2`, and
+    a sentence may end on a name."""
     return [
         path.name
         for path in scripts
         if not path.name.startswith("test-")
-        and not re.search(rf"(?<![\w.-]){re.escape(path.name)}(?![\w.-])", readme)
+        and not re.search(rf"(?<![\w.-]){re.escape(path.name)}(?![\w-]|\.\w)", readme)
     ]
 
 
@@ -427,10 +428,20 @@ def test_the_readme_names_each_helper_script_ci_runs():
 def test_a_helper_script_the_readme_never_names_is_found():
     scripts = [
         Path(name)
-        for name in ["roster.sh", "import-roster.sh", "test-x.sh", "common.sh"]
+        for name in [
+            "roster.sh",
+            "import-roster.sh",
+            "test-x.sh",
+            "common.sh",
+            "setup.sh",
+            "send.sh",
+        ]
     ]
-    readme = "`import-roster.sh <url>` and bash testing/common.sh\n"
-    assert unnamed_in(readme, scripts) == ["roster.sh"]
+    readme = (
+        "`import-roster.sh <url>` and bash testing/common.sh\n"
+        "Keep setup.sh.bak and setup.sh2. CI runs send.sh.\n"
+    )
+    assert unnamed_in(readme, scripts) == ["roster.sh", "setup.sh"]
 
 
 def bare_mkdirs(text: str) -> list[tuple[int, str]]:
@@ -461,6 +472,7 @@ def test_a_mkdir_a_rerun_fails_on_is_found():
         "mkdir --parents c\n"
         "# cd x && mkdir commented\n"
         'echo "mkdir quoted"\n'
+        'echo "a; mkdir b"\n'
         "X=$(mkdir -pv d)\n"
     )
     assert bare_mkdirs(text) == [
