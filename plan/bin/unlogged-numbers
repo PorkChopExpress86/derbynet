@@ -1,0 +1,116 @@
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
+"""Names each measured-looking number in an agent's report to the lead that
+no log under the drafts folder prints, so the lead checks it before relaying
+it to the owner.
+
+#756's implementer sent the lead probe2's load averages as `109.34 / 53.17 /
+28.68` at the start and `99.39 / 83.11 / 51.18` at the end. No output held
+them; probe2.log reads `4.91 9.36 22.28 at the start, 116.03 82.69 51.01 at
+the end`. The lead relayed them to the owner before the implementer
+corrected itself (#756 retro). `plan/bin/pr-evidence --check --logs` reads a
+PR body's pytest summaries; this reads a message.
+
+A number is checked when it has a fractional part (`109.34`, `0.6`, the
+`399.48` of `399.48s`). Integers are not: in this session's reports most of
+them were ticket and PR numbers, sizes, rates and counts the message works
+out, and a log holds nearly every small one. Left out too are a number in a
+URL, in a hex sha, in a dotted version such as `3.14.2`, and one right after
+`=` or `≈`, whose working the report shows (`988 × 60 / 1000 = 59.3`).
+
+A number is backed when a log prints it, its thousands commas aside, or
+prints a number with more decimals that rounds to it, half up or half even:
+the jsonl's 1-minute load `57.4521484375` backs `57.5`. A log is each `.log`,
+`.out`, `.txt`, `.err` and `.jsonl` file under each DIR and its subfolders,
+those named `retro-*` and REPORT itself aside, since a retro quotes the
+report it checks; a draft (`.md`) backs nothing, as in pr-evidence.
+
+Usage: plan/bin/unlogged-numbers REPORT --logs DIR [--logs DIR ...]
+
+REPORT is a file holding the report's text, such as the implementer's
+SendMessage saved by the lead. Prints `line N: <number>: in no log under
+<dirs>` for each, and exits 1 when it prints one, 0 when every number is
+backed, and 2 when a DIR holds no log.
+"""
+import argparse
+import re
+import sys
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
+
+LOG_SUFFIXES = ('.log', '.out', '.txt', '.err', '.jsonl')
+# Decimals a report's number may round a log's number to.
+MAX_PLACES = 4
+URL = re.compile(r'https?://\S+')
+# A hex sha (a word of 7 to 40 hex digits with a digit and a letter in it).
+SHA = re.compile(r'\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b', re.I)
+# A number in a report: not inside a word, a path or a dotted version, its
+# thousands commas allowed. Group `frac` is its fractional part.
+NUMBER = re.compile(r'(?<![\w.,/-])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
+WORKED = re.compile(r'[=≈]\s*$')
+LOG_NUMBER = re.compile(r'\d+(?:\.\d+)?')
+
+
+def report_numbers(text: str) -> list[tuple[int, str]]:
+    """Each number of `text` with a fractional part, with its line, its
+    commas taken out, leaving out URLs, shas and a number after `=` or `≈`."""
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        line = SHA.sub(' ', URL.sub(' ', line))
+        for m in NUMBER.finditer(line):
+            if not WORKED.search(line[:m.start()]):
+                found.append((n, m['int'].replace(',', '') + m['frac']))
+    return found
+
+
+def backing(log: str) -> set[str]:
+    """Each number `log` prints, and each rounding of one to 1 to MAX_PLACES
+    decimals, half up and half even."""
+    found = set()
+    for token in LOG_NUMBER.findall(log.replace(',', '')):
+        found.add(token)
+        try:
+            value = Decimal(token)
+        except InvalidOperation:
+            continue
+        for places in range(1, MAX_PLACES + 1):
+            step = Decimal(1).scaleb(-places)
+            for rounding in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+                found.add(str(value.quantize(step, rounding=rounding)))
+    return found
+
+
+def log_files(folder: str, report: Path) -> list[Path]:
+    """Each log under `folder` and its subfolders (LOG_SUFFIXES), `retro-*`
+    and `report` aside."""
+    return [p for p in sorted(Path(folder).rglob('*'))
+            if p.suffix in LOG_SUFFIXES and p.is_file() and not p.name.startswith('retro-')
+            and p.resolve() != report.resolve()]
+
+
+def unlogged(report: str, logs: list[str]) -> list[tuple[int, str]]:
+    """Each number `report_numbers` finds in `report` that no log of `logs` backs."""
+    backed = set().union(*map(backing, logs))
+    return [(n, number) for n, number in report_numbers(report) if number not in backed]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog='unlogged-numbers', description=__doc__.split('\n\n')[0])
+    parser.add_argument('report')
+    parser.add_argument('--logs', metavar='DIR', action='append', required=True)
+    args = parser.parse_args(argv)
+    report, logs = Path(args.report), []
+    for folder in args.logs:
+        files = log_files(folder, report)
+        if not files:
+            print(f'unlogged-numbers: no log ({", ".join(LOG_SUFFIXES)}) under {folder}', file=sys.stderr)
+            return 2
+        logs += [p.read_text(encoding='utf-8', errors='replace') for p in files]
+    missing = unlogged(report.read_text(encoding='utf-8'), logs)
+    where = ' '.join(args.logs)
+    for n, number in missing:
+        print(f'line {n}: {number}: in no log under {where}')
+    return 1 if missing else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
