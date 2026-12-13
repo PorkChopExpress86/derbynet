@@ -1,14 +1,16 @@
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..6796dafb
+index 00000000..886b1cf1
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,234 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
 +test_replay_livestream.py::test_the_camera_test_takes_the_livestreams_size_not_the_pickers's
-+two camera tests of a 1280 x 720, 15 fps livestream, one clicked before the
++two camera tests of a livestream at each size PROBE_SIZES lists, an arm
++each (1280x720 by default), at 15 fps or the rate an arm gives after `@`,
++with the Frame rate picker at 15, one clicked before the
 +stream's first frame and one while it plays, and writes a JSON line for each
 +to PROBE_LOG (var/probe-750/results.jsonl by default): the row's Delivered
 +and Recorded figures, the load average, and what the ring did with the
@@ -30,7 +32,9 @@ index 00000000..6796dafb
 +`frames_captured()`. It fails a case whose row fails, so pytest's summary
 +counts them.
 +
-+Run it from server/ under load, as #750's third probe run did:
++Run it from server/ under load, as #750's third probe run did (its fifth
++added `-e PROBE_SIZES=1280x720,320x240` and took `--count 64`; its sixth
++`-e PROBE_SIZES=1280x720,320x240,320x240@30`, 64 loops and `--count 48`):
 +
 +    tools/dev.sh --lock -e PROBE_LOG=var/probe-750/probe3.jsonl \\
 +        tools/pytest-under-load.sh --flake-ticket --loops 32 -m browser \\
@@ -43,8 +47,8 @@ index 00000000..6796dafb
 +"""
 +
 +import json
-+import re
 +import os
++import re
 +import sys
 +from pathlib import Path
 +
@@ -55,7 +59,6 @@ index 00000000..6796dafb
 +if __name__ != "__main__":
 +    from ui.tests.browser.test_replay import open_replay
 +    from ui.tests.browser.test_replay_livestream import (
-+        WEBKIT_WEBRTC_SIZE,
 +        camera,  # noqa: F401
 +        choose_livestream,
 +        keyed,  # noqa: F401
@@ -63,6 +66,9 @@ index 00000000..6796dafb
 +    )
 +
 +LOG = Path(os.environ.get("PROBE_LOG", "var/probe-750/results.jsonl"))
++# The livestream's sizes, WIDTHxHEIGHT, and its rate if not the Frame rate
++# picker's 15, as WIDTHxHEIGHT@RATE, an arm each.
++SIZES = os.environ.get("PROBE_SIZES", "1280x720").split(",")
 +
 +COUNTERS = """(() => {
 +  const p = window.__ring_probe = {reads: [], captures: [], encodes: [], outputs: [], kept: [],
@@ -156,11 +162,12 @@ index 00000000..6796dafb
 +}"""
 +
 +
-+def record(page, row, click: str):
++def record(page, row, click: str, size: str):
 +    # Time for the encoder to give back the window's last frames.
 +    page.wait_for_timeout(1000)
 +    line = {
 +        "click": click,
++        "size": size,
 +        "result": row.get_attribute("data-result"),
 +        "delivered": row.locator("[data-field=delivered]").inner_text(),
 +        "recorded": row.locator("[data-field=ring_rate]").inner_text(),
@@ -177,8 +184,11 @@ index 00000000..6796dafb
 +
 +@pytest.mark.chromium_only(reason="the livestream has no size in WebKit")
 +@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-+def test_the_livestream_camera_test(page, camera, login, keyed):  # noqa: F811
-+    (width, height), rate = (1280, 720), 15
++@pytest.mark.parametrize("stream_size", SIZES)
++def test_the_livestream_camera_test(page, camera, login, keyed, stream_size):  # noqa: F811
++    size, _, sent = stream_size.partition("@")
++    (width, height), rate = map(int, size.split("x")), 15
++    sent = int(sent or rate)
 +    page.add_init_script(COUNTERS)
 +    login("RaceCoordinator")
 +    open_replay(page)
@@ -189,14 +199,14 @@ index 00000000..6796dafb
 +    row = page.locator("#camera-test-results tbody tr")
 +
 +    page.locator("#camera-test-one").click()
-+    camera.start(size=(width, height), rate=rate)
++    camera.start(size=(width, height), rate=sent)
 +    expect(row).to_have_attribute("data-result", re.compile("pass|fail"), timeout=30000)
-+    first = record(page, row, "before")
++    first = record(page, row, "before", stream_size)
 +
 +    page.locator("#camera-test-one").click()
 +    expect(status).to_have_text(f"Testing {width} × {height}, {rate} fps...")
 +    expect(status).not_to_have_text(re.compile("^Testing"), timeout=30000)
-+    second = record(page, row, "playing")
++    second = record(page, row, "playing", stream_size)
 +    assert (first["result"], second["result"]) == ("pass", "pass"), (first, second)
 +
 +
@@ -207,10 +217,12 @@ index 00000000..6796dafb
 +    it (encodes less kept), and given back after the window ended (kept less
 +    outputs)."""
 +    lines = [json.loads(line) for line in path.read_text().splitlines()]
-+    for click in ("before", "playing"):
-+        cases = [x for x in lines if x["click"] == click]
++    for size, click in sorted({(x.get("size", "1280x720"), x["click"]) for x in lines}):
++        cases = [
++            x for x in lines if (x.get("size", "1280x720"), x["click"]) == (size, click)
++        ]
 +        failed = [x for x in cases if x["result"] != "pass"]
-+        print(f"{click}: {len(failed)} of {len(cases)} failed")
++        print(f"{size} {click}: {len(failed)} of {len(cases)} failed")
 +        for x in sorted(cases, key=lambda x: x["outputs"]):
 +            print(
 +                f"  {x['result']} {x['delivered']} recorded {x['recorded']}:"
