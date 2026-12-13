@@ -1,3 +1,113 @@
+diff --git a/server/ui/tests/browser/probe_756_capture_pool.py b/server/ui/tests/browser/probe_756_capture_pool.py
+new file mode 100644
+index 00000000..26f78219
+--- /dev/null
++++ b/server/ui/tests/browser/probe_756_capture_pool.py
+@@ -0,0 +1,59 @@
++"""#756's capture-pool probe, not for master: `git apply
++plan/notes/livestream-ring-probe.patch` adds it. It opens Chromium's fake
++camera at each size of SIZES at 60 fps, reads one frame of its track
++through a MediaStreamTrackProcessor with a buffer of 2 frames and of 60,
++holds the page up 1000 ms, then reads every frame the processor held, and
++raises the count, each one's timestamp after the last frame read before
++the stall, in ms, and the track's settings:
++
++    tools/dev.sh uv run pytest -m browser -p no:cacheprovider --tb=line \\
++        ui/tests/browser/probe_756_capture_pool.py
++"""
++
++import pytest
++
++from ui.tests.browser.test_replay import open_replay
++
++HOLD = """async ({width, height, buffer}) => {
++  const stream = await navigator.mediaDevices.getUserMedia(
++    {video: {width: {ideal: width}, height: {ideal: height}, frameRate: {ideal: 60}}});
++  const track = stream.getVideoTracks()[0];
++  const reader = new MediaStreamTrackProcessor({track, maxBufferSize: buffer}).readable.getReader();
++  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
++  // Warm up: read 30 frames, as the camera reaches its rate.
++  let last = 0;
++  for (let i = 0; i < 30; i++) {
++    const f = (await reader.read()).value;
++    last = f.timestamp / 1000;
++    f.close();
++  }
++  const until = performance.now() + 1000;
++  while (performance.now() < until) {}
++  const held = [];
++  const t0 = performance.now();
++  // The frames the processor held come at once; a frame captured after
++  // the stall comes a frame later. Bounded by Promise.race.
++  for (;;) {
++    const got = await Promise.race([reader.read(), wait(8).then(() => null)]);
++    if (!got) break;
++    held.push([performance.now() - t0, got.value.timestamp / 1000 - last, got.value.format]);
++    got.value.close();
++    if (held.length > 200) break;
++  }
++  const settings = track.getSettings();
++  track.stop();
++  return {settings: [settings.width, settings.height, settings.frameRate],
++          held: held.length, after_last_ms: held.map((h) => Math.round(h[1])),
++          format: held.length ? held[0][2] : null};
++}"""
++
++
++@pytest.mark.chromium_only(reason="MediaStreamTrackProcessor is Chromium's")
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++@pytest.mark.parametrize("buffer", [2, 60])
++@pytest.mark.parametrize("dims", [(320, 240), (3840, 2160)])
++def test_capture_pool(login, event, dims, buffer):
++    page = login("RaceCoordinator")
++    open_replay(page)
++    found = page.evaluate(HOLD, {"width": dims[0], "height": dims[1], "buffer": buffer})
++    raise RuntimeError(f"{dims} buffer {buffer}: {found}")
+diff --git a/server/ui/tests/browser/probe_756_nostall.py b/server/ui/tests/browser/probe_756_nostall.py
+new file mode 100644
+index 00000000..8cee9bf6
+--- /dev/null
++++ b/server/ui/tests/browser/probe_756_nostall.py
+@@ -0,0 +1,39 @@
++"""#756's copy of test_replay_ring_rate.py::
++test_a_ring_reads_every_frame_a_stall_leaves_waiting without its cause,
++not for master: `git apply plan/notes/livestream-ring-probe.patch` adds
++it. The same frames and stall, each frame written once the ring read the
++one before, so none waits in the track processor. With the fix taken out
++it still passes, where the test fails, from server/:
++
++    tools/dev.sh --git-write uv run python tools/mutate.py --expect pass \\
++        --file ui/static/ui/circular-frame-buffer.js \\
++        --old 'maxBufferSize: Math.ceil(frame_rate * TRACK_BUFFER_MS / 1000)' \\
++        --new 'maxBufferSize: BURST' -- -m browser \\
++        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-15-15]' \\
++        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-60-60]'
++"""
++
++import math
++
++import pytest
++
++from ui.tests.browser.test_replay_ring_rate import (
++    LONGEST_GAP_MS,
++    TOP_FPS,
++    drive,
++    stamps,
++    step,
++)
++
++
++@pytest.mark.chromium_only(reason="as test_replay_ring_rate.py")
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++@pytest.mark.parametrize(("fps", "frames"), [(15, 15), (TOP_FPS, 60)])
++def test_copy_without_the_stall(login, event, fps, frames):
++    page = login("RaceCoordinator")
++    first = stamps(0, 1, fps)
++    held = stamps(1, frames, fps)
++    found = drive(page, [step(first), step(held, wait_ms=100, stall_ms=LONGEST_GAP_MS)], fps=fps)
++    read_at = found["read_at"]
++    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
++    assert found["kept"] == first + held, found
 diff --git a/server/ui/tests/browser/probe_frame_callback_metadata.py b/server/ui/tests/browser/probe_frame_callback_metadata.py
 new file mode 100644
 index 00000000..61f45734
