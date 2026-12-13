@@ -17,7 +17,8 @@ SHA=${1:?usage: rejected-workflows <sha>}
 GH=${GH:-gh}
 REPO=${REPO:-PorkChopExpress86/derbynet}
 
-# Retried, so one dropped request does not read as a failure.
+# Tried 3 times, $PR_WAIT_RETRY_SLEEP seconds apart (default 10), so a dropped
+# request or two does not read as a failure.
 api() {
   local n
   for n in 1 2 3; do

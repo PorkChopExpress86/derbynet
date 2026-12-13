@@ -177,5 +177,31 @@ class RejectedWorkflows(unittest.TestCase):
         self.assertNotIn('pass server', done.stdout)
 
 
+
+@unittest.skipUnless(shutil.which('jq'), "jq runs the fake gh's --jq filters")
+class DroppedReads(unittest.TestCase):
+    """The api() retry the header states: 3 tries, so a dropped request or
+    two does not read as a failure (#753 retro)."""
+
+    def test_a_runs_read_that_answers_on_its_third_try_counts(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        runs = [{**r, 'html_url': f'{RUNS_URL}{r["id"]}'} for r in FF00_RUNS]
+        gh = tmp / 'gh'
+        gh.write_text(FAKE_GH.format(python=sys.executable, runs=runs, jobs=JOBS,
+                                     head=FF00, checks=[])
+                      .replace("if args[0] == 'api':",
+                               "calls = __import__('pathlib').Path(sys.argv[0] + '.calls')\n"
+                               "n = int(calls.read_text()) if calls.exists() else 0\n"
+                               "calls.write_text(str(n + 1))\n"
+                               "if args[0] == 'api' and n < 2:\n    sys.exit(1)\n"
+                               "if args[0] == 'api':"))
+        gh.chmod(0o755)
+        done = subprocess.run(['bash', str(REJECTED), FF00],
+                              env={**os.environ, 'GH': str(gh), 'PR_WAIT_RETRY_SLEEP': '0'},
+                              capture_output=True, text=True, timeout=60, cwd=tmp)
+        self.assertEqual((done.returncode, done.stdout), (0, REJECTED_LINE + '\n'), done.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

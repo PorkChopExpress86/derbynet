@@ -1,6 +1,7 @@
 #!/bin/bash
-# Merges PR <number> only if every check on its current head passed and GitHub
-# rejected no workflow file there (plan/bin/rejected-workflows), pinning the
+# Merges PR <number> only if every check on its current head passed, GitHub
+# rejected no workflow file there (plan/bin/rejected-workflows), and every
+# workflow run there has finished (plan/bin/unfinished-runs), pinning the
 # merge to that head SHA so a push after the check can't slip in. Then prints
 # each issue the PR closes with its state, and exits 1 if one is still open.
 #
@@ -214,6 +215,17 @@ refuse_unfinished_checks() {
   if [ -n "$rejected" ]; then
     echo "not merging #$PR; GitHub rejected a workflow file on $head, so no check of it shows on the PR:" >&2
     echo "$rejected" >&2
+    exit 1
+  fi
+  # A run being rerun shows no check on the PR until its new jobs are made
+  # (#753 retro).
+  if ! unfinished=$(GH="$GH" REPO="$REPO" "$(dirname "$0")/unfinished-runs" "$head"); then
+    echo "not merging #$PR; could not read the workflow runs on $head" >&2
+    exit 1
+  fi
+  if [ -n "$unfinished" ]; then
+    echo "not merging #$PR; a workflow run on $head has not finished, and its checks may not all show on the PR yet:" >&2
+    echo "$unfinished" >&2
     exit 1
   fi
 }
