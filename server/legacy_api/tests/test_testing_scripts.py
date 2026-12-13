@@ -404,6 +404,71 @@ def test_the_scan_follows_what_a_ci_script_runs(tmp_path):
     }
 
 
+def unnamed_in(readme: str, scripts: list[Path]) -> list[str]:
+    """The scripts, the suite's own `test-*.sh` aside, whose name the
+    README text never gives whole: `roster.sh` is not named by
+    `import-roster.sh`."""
+    return [
+        path.name
+        for path in scripts
+        if not path.name.startswith("test-")
+        and not re.search(rf"(?<![\w.-]){re.escape(path.name)}(?![\w.-])", readme)
+    ]
+
+
+def test_the_readme_names_each_helper_script_ci_runs():
+    """#765 added build-timer-without-website.sh to the server workflow
+    and left testing/README.md's derby-timer.jar section building the jar
+    without it, until review."""
+    readme = (TESTING / "README.md").read_text(encoding="utf-8")
+    assert unnamed_in(readme, ci_scripts()) == []
+
+
+def test_a_helper_script_the_readme_never_names_is_found():
+    scripts = [
+        Path(name)
+        for name in ["roster.sh", "import-roster.sh", "test-x.sh", "common.sh"]
+    ]
+    readme = "`import-roster.sh <url>` and bash testing/common.sh\n"
+    assert unnamed_in(readme, scripts) == ["roster.sh"]
+
+
+def bare_mkdirs(text: str) -> list[tuple[int, str]]:
+    """Each line, as its number and code, that runs mkdir without -p:
+    #765's build-timer-without-website.sh made its icon folder with a bare
+    mkdir under set -e, and a second run on the same tree failed."""
+    mkdir = re.compile(rf"{AT_COMMAND}mkdir\b(?P<args>[^;&|)]*)")
+    return [
+        (n, line.strip())
+        for n, line in enumerate(text.splitlines(), 1)
+        if not line.lstrip().startswith("#")
+        for found in mkdir.finditer(blank_quotes(line))
+        if not re.search(r"(?:^|\s)(?:-\w*p\w*|--parents)\b", found["args"])
+    ]
+
+
+@pytest.mark.parametrize("script", ci_scripts(), ids=lambda path: path.name)
+def test_every_folder_a_script_ci_runs_makes_takes_a_rerun(script):
+    assert bare_mkdirs(script.read_text(encoding="utf-8")) == []
+
+
+def test_a_mkdir_a_rerun_fails_on_is_found():
+    text = (
+        'mkdir "$TREE/jar-icons"\n'
+        'cd "$TREE" && mkdir -m 0755 out\n'
+        'mkdir -p "$TREE/a"\n'
+        "mkdir -vp b\n"
+        "mkdir --parents c\n"
+        "# mkdir commented\n"
+        'echo "mkdir quoted"\n'
+        "X=$(mkdir -pv d)\n"
+    )
+    assert bare_mkdirs(text) == [
+        (1, 'mkdir "$TREE/jar-icons"'),
+        (2, 'cd "$TREE" && mkdir -m 0755 out'),
+    ]
+
+
 @pytest.mark.parametrize("script", ci_scripts(), ids=lambda path: path.name)
 def test_every_wait_in_a_script_ci_runs_names_its_source(script):
     """A bound's comment says where its number comes from (AGENT-BRIEF's
