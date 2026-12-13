@@ -102,12 +102,23 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
 
     def test_a_draft_a_retro_file_and_the_report_back_nothing(self):
-        """A `.md` draft, a `retro-*` file and the report itself, here with a
-        log's suffix, hold the numbers and back none."""
+        """A `.md` draft, a `retro-*` file, a log in a `retro-*` folder and
+        the report itself, here with a log's suffix, hold the numbers and back
+        none."""
         result, _ = self.run_tool({'report.txt': SENT, 'probe2.log': PROBE2_LOG,
-                                   'pr-body.md': SENT, 'retro-list.log': SENT}, 'report.txt')
+                                   'pr-body.md': SENT, 'retro-list.log': SENT,
+                                   'retro-handoff/tool-run.log': SENT}, 'report.txt')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(len(result.stdout.splitlines()), 6)
+
+    def test_a_saved_run_of_the_tool_backs_nothing(self):
+        """Its output saved beside the logs, a second run lists the same
+        numbers: in #756's retro the first run's log passed the second."""
+        first, tmp1 = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG})
+        result, tmp2 = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG,
+                                      'unlogged.log': first.stdout})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.replace(tmp2, 'D'), first.stdout.replace(tmp1, 'D'))
 
     def test_a_jsonl_backs_a_number(self):
         result, _ = self.run_tool({'report.md': 'loads 57.5 to 126.0\n',

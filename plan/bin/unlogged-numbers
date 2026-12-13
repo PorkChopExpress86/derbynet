@@ -22,8 +22,10 @@ A number is backed when a log prints it, its thousands commas aside, or
 prints a number with more decimals that rounds to it, half up or half even:
 the jsonl's 1-minute load `57.4521484375` backs `57.5`. A log is each `.log`,
 `.out`, `.txt`, `.err` and `.jsonl` file under each DIR and its subfolders,
-those named `retro-*` and REPORT itself aside, since a retro quotes the
-report it checks; a draft (`.md`) backs nothing, as in pr-evidence.
+those under a `retro-*` file or folder name and REPORT itself aside, since a
+retro quotes the report it checks; a draft (`.md`) backs nothing, as in
+pr-evidence. Neither does a line this tool printed, saved in a log: a run
+that saved its output beside the logs then passed the same report.
 
 Usage: plan/bin/unlogged-numbers REPORT --logs DIR [--logs DIR ...]
 
@@ -49,6 +51,8 @@ SHA = re.compile(r'\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b', re.I
 NUMBER = re.compile(r'(?<![\w.,/:-])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
 WORKED = re.compile(r'[=≈]\s*$')
 LOG_NUMBER = re.compile(r'\d+(?:\.\d+)?')
+# A line `main` prints, as a log that saved it holds it.
+OWN_LINE = re.compile(r'^line \d+: [\d.]+: in no log under .*$', re.M)
 
 
 def report_numbers(text: str) -> list[tuple[int, str]]:
@@ -65,9 +69,9 @@ def report_numbers(text: str) -> list[tuple[int, str]]:
 
 def backing(log: str) -> set[str]:
     """Each number `log` prints, and each rounding of one to 1 to MAX_PLACES
-    decimals, half up and half even."""
+    decimals, half up and half even, outside the lines this tool prints."""
     found = set()
-    for token in LOG_NUMBER.findall(log.replace(',', '')):
+    for token in LOG_NUMBER.findall(OWN_LINE.sub('', log).replace(',', '')):
         found.add(token)
         try:
             value = Decimal(token)
@@ -81,10 +85,11 @@ def backing(log: str) -> set[str]:
 
 
 def log_files(folder: str, report: Path) -> list[Path]:
-    """Each log under `folder` and its subfolders (LOG_SUFFIXES), `retro-*`
-    and `report` aside."""
+    """Each log under `folder` and its subfolders (LOG_SUFFIXES), those
+    under a `retro-*` name and `report` aside."""
     return [p for p in sorted(Path(folder).rglob('*'))
-            if p.suffix in LOG_SUFFIXES and p.is_file() and not p.name.startswith('retro-')
+            if p.suffix in LOG_SUFFIXES and p.is_file()
+            and not any(part.startswith('retro-') for part in p.relative_to(folder).parts)
             and p.resolve() != report.resolve()]
 
 
