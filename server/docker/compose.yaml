@@ -33,7 +33,8 @@ services:
       # The host user's uid and gid, which the files on the data volume
       # belong to (D106).  On Linux, docs/install-docker.md writes both into
       # .env beside this file.  Left empty, the server takes the data
-      # folder's owner, or its own default.
+      # folder's owner, or its own default, and stops when a uid or gid it
+      # would adopt is past 2147483647 (D162, D164).
       DERBYNET_UID: ${DERBYNET_UID:-}
       DERBYNET_GID: ${DERBYNET_GID:-}
       # Only the containers of this file reach the server, so every client
