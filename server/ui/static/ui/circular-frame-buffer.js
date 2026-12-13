@@ -169,8 +169,10 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // Keeps each frame of the track. A frame's time is performance.now() when
   // it is read, the clock a clip's start and end are on: a VideoFrame's own
   // timestamp is on another clock, for a remote camera the sender's, which
-  // need not keep step with this one. Each frame is closed as soon as it is
-  // drawn or skipped, since an open one holds its camera buffer.
+  // need not keep step with this one. The rate limit goes by that
+  // timestamp all the same, since it needs only the gaps between frames
+  // (allowed()). Each frame is closed as soon as it is drawn or skipped,
+  // since an open one holds its camera buffer.
   //
   // Chromium drops a frame unclosed when a track stops while a read waits
   // and that read's frame is on its way, and warns when it collects one. So
@@ -191,7 +193,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
             var now = performance.now();
             if (read_at) gaps = [gaps[1], now - read_at];
             read_at = now;
-            if (recording && allowed(now)) capture(now, result.value);
+            if (recording && allowed(result.value.timestamp / 1000)) capture(now, result.value);
           } finally {
             result.value.close();
           }
@@ -233,11 +235,23 @@ function CircularFrameBuffer(stream, length_ms, fps) {
       })();
     });
   }
+  // Lets a frame at `ts` ms through at most once each interval_ms, and
+  // BURST at once. A frame of the track goes by its capture timestamp
+  // (#753): the frames a camera delivers while the page stalls are read one
+  // after another once it runs, and by read time the ring refused all but
+  // BURST of them, though they were captured a frame apart (#750's probe,
+  // plan/notes/livestream-ring-probe.patch). A timestamp that goes back,
+  // as a sender's restart can, gives back the whole allowance
+  // (test_replay_ring_rate.py). A frame the video presents
+  // (watch_camera_frames) goes by when the page sees it, as before: a video
+  // presents one of a pair of frames that come within a rendering step
+  // (#664, the comment at the top of this file), so frames that come
+  // bunched do not all reach that path.
   var BURST = 2;
   var allowance = BURST;
   var allowed_at = 0;
   function allowed(ts) {
-    allowance = Math.min(BURST, allowance + (ts - allowed_at) / interval_ms);
+    allowance = ts < allowed_at ? BURST : Math.min(BURST, allowance + (ts - allowed_at) / interval_ms);
     allowed_at = ts;
     if (allowance < 1) return false;
     allowance -= 1;
