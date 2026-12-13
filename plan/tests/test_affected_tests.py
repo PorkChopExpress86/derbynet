@@ -4057,7 +4057,8 @@ def ci_load_tool():
 class CiLoadRunsWhatThisPrints(unittest.TestCase):
     """plan/bin/ci-load plan turns the load lines this tool prints into CI
     load shards, and .github/workflows/ci-load.yml installs only the browsers
-    its `playwright install` names: every shard of every load line shape
+    the `playwright install` of .github/browser-deps.sh, its installer since
+    the #750 retro, names: every shard of every load line shape
     load_repeats() can print asks for a browser CI has. #573's --browser
     webkit twin would have failed every CI load run of a WebKit-only head,
     and only its reviewers saw it (#573 retro)."""
@@ -4065,7 +4066,7 @@ class CiLoadRunsWhatThisPrints(unittest.TestCase):
     CI = ci_load_tool()
 
     def installed(self):
-        text = (REPO / '.github' / 'workflows' / 'ci-load.yml').read_text()
+        text = (REPO / '.github' / 'browser-deps.sh').read_text()
         [names] = re.findall(r'playwright install (?:--with-deps )?(.+)', text)
         return set(names.split())
 

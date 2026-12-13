@@ -96,8 +96,12 @@ loaded machine", "a slow CI host", "the machine is busy", listed as `load`)
 is a claim too: the row names the run that showed it, or the ticket line
 that allows for it. #742's docstrings said 15 fps was a rate "which a
 loaded machine keeps to" with no run behind it, and review found it (#742
-retro). Such phrases already in the tests owe their rows only when a PR
-changes their scope, as any claim does under `--base`. Ticket and decision
+retro). So is a comparison (`at most`, `at least`, `more than`, `less
+than`, `no sooner than`, `faster than`, `wider than`: COMPARISON), listed
+in lower case, even in a sentence whose numbers have rows: #750's "the
+picker's rate at most" had none, and no assert read it (#750 retro). Such
+phrases already in the tests owe their rows only when a PR changes their
+scope, as any claim does under `--base`. Ticket and decision
 ids (`#273`, `D10`, `ADR-10`, `C25`), file:line cites (`ondeck.css:49-51`)
 and numbers inside backticks are left out: their own checks cover them
 (tests/test_php_cite_lines.py).
@@ -182,6 +186,17 @@ LOAD = re.compile(
     rf"|\b{MACHINE}\s+is\s+(?:heavily\s+)?(?:loaded|busy)\b",
     re.IGNORECASE,
 )
+# A comparison ("at most", "no sooner than", "faster than"): a claim even
+# where its sentence holds a number with a row of its own. #750's docstring
+# said the ring records "about the picker's rate at most", its 15, 30 and 90
+# had rows, and nothing asserted the bound (#750 retro).
+COMPARISON = re.compile(
+    r"\b(?:at\s+(?:most|least)"
+    r"|no\s+(?:more|fewer|less|later|sooner)\s+than"
+    r"|(?:more|fewer|less|faster|slower|longer|shorter|later|earlier|sooner"
+    r"|bigger|smaller|larger|wider|narrower|taller|higher|lower)\s+than)\b",
+    re.IGNORECASE,
+)
 BACKTICKS = re.compile(r"`[^`\n]*`")
 # A ruling credited to the lead, as a past verb or a noun near "the lead"
 # (`lead_cites()`). A present or future verb ("the lead decides", "the lead
@@ -256,6 +271,8 @@ def claims_in(text: str) -> list[tuple[int, str]]:
         found.append((m.end() - len("probe"), "probe"))
     for m in LOAD.finditer(blank(blank(text, QUOTED), BACKTICKS)):
         found.append((m.start(), "load"))
+    for m in COMPARISON.finditer(blank(blank(text, QUOTED), BACKTICKS)):
+        found.append((m.start(), m.group(0).lower()))
     return sorted(found)
 
 
