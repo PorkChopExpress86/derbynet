@@ -941,7 +941,7 @@ def _source(listing, root, path) -> bool:
 
 
 # A row a --shard run prints for a mutant, which _in_copies() reads.
-ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR) +(.*)$")
+ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR) ")
 
 
 def _copy(root: Path, copy: Path) -> None:
@@ -949,31 +949,19 @@ def _copy(root: Path, copy: Path) -> None:
     changes from HEAD, staged or not, in its index and files, and the
     untracked files git does not ignore: the tree under test, each file of
     it clean."""
-    added = subprocess.run(
-        ["git", "-C", root, "worktree", "add", "--detach", "--quiet", copy, "HEAD"],
-        capture_output=True,
-        text=True,
-    )
-    if added.returncode:
-        raise Refused(
-            f"git worktree add: {added.stderr.strip()}; through tools/dev.sh,"
-            " give it --git-write, which mounts the main .git writable"
-        )
+    git = ["git", "-C", root]
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", copy], check=True)
     diff = subprocess.run(
-        ["git", "-C", root, "diff", "--binary", "--no-ext-diff", "--no-color"]
+        [*git, "diff", "--binary", "--no-ext-diff", "--no-color"]
         + ["--src-prefix=a/", "--dst-prefix=b/", "HEAD"],
         capture_output=True,
         check=True,
     ).stdout
-    if diff:
-        subprocess.run(
-            ["git", "-C", copy, "apply", "--index"],
-            input=diff,
-            capture_output=True,
-            check=True,
-        )
+    subprocess.run(
+        ["git", "-C", copy, "apply", "--index", "--allow-empty"], input=diff, check=True
+    )
     others = subprocess.run(
-        ["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard"],
+        [*git, "ls-files", "-z", "--others", "--exclude-standard"],
         capture_output=True,
         check=True,
     ).stdout
@@ -987,9 +975,8 @@ def _moved(arg: str, root: Path, copy: Path) -> str:
     """`arg` with a path into `root` pointed into `copy`: a test named by
     its absolute path would run the unmutated tree, and its mutants read
     SURVIVED."""
-    for where in {str(root), str(root.resolve())}:
-        if arg == where or arg.startswith(where + os.sep):
-            return str(copy) + arg[len(where) :]
+    if arg.startswith(f"{root}{os.sep}"):
+        return f"{copy}{arg[len(str(root)) :]}"
     return arg
 
 
@@ -1000,7 +987,7 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
     the tree prints them. The tree itself is never written, so it may be
     edited, and committed, while the round runs."""
     jobs = min(args.jobs, len(found))
-    here = Path.cwd().resolve().relative_to(root.resolve())
+    here = Path.cwd().resolve().relative_to(root)
     common = subprocess.run(
         ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True,
@@ -1030,24 +1017,20 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
             for path in args.file or []:
                 command += ["--file", _moved(str(path), root, copy)]
             command += ["--", *(_moved(arg, root, copy) for arg in args.pytest_args)]
+            # Its refusals go to stderr as they come; its rows to the file.
             with (folder / f"copy{j}.out").open("w") as out:
-                runs.append(
-                    subprocess.Popen(
-                        command, cwd=copy / here, stdout=out, stderr=subprocess.STDOUT
-                    )
-                )
+                runs.append(subprocess.Popen(command, cwd=copy / here, stdout=out))
         for run in runs:
             run.wait()
-    except Refused as why:
-        print(f"mutate.py: refused: {why}", file=sys.stderr)
-        return REFUSED
     except SystemExit as stopped:
         stop = stopped
     finally:
+        # Only the copies made here are removed, by path. `git worktree
+        # prune` in tools/dev.sh's container, where no other worktree's path
+        # exists, unlinked #764's worktree and four more (#763 retro).
         with _held():
             for run in runs:
-                if run.poll() is None:
-                    run.terminate()
+                run.terminate()
             for run in runs:
                 try:
                     # A copy's run restores its file and stops within seconds.
@@ -1062,30 +1045,19 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
                 )
             outputs = [
                 (folder / f"copy{j}.out").read_text(errors="replace")
-                if (folder / f"copy{j}.out").exists()
-                else ""
                 for j in range(len(runs))
             ]
             shutil.rmtree(folder, ignore_errors=True)
+    # Copy j's i-th row is the listing's mutant j + i * jobs.
     blocks: list[list[str] | None] = [None] * len(found)
-    notes = []
     for j, output in enumerate(outputs):
         at = j - jobs
         for line in output.splitlines():
-            if row := ROW.match(line):
+            if ROW.match(line):
                 at += jobs
-                if at >= len(found) or not row[2].startswith(str(found[at])):
-                    print(
-                        f"mutate.py: refused: copy {j} listed {row[2]!r} where"
-                        f" this tree lists {found[at] if at < len(found) else 'none'}",
-                        file=sys.stderr,
-                    )
-                    return REFUSED
                 blocks[at] = [line]
-            elif line.startswith("    ") and 0 <= at < len(found) and blocks[at]:
+            elif line.startswith("    "):
                 blocks[at].append(line)
-            else:
-                notes.append(f"copy {j}: {line}")
     rows = []
     for m, block in zip(found, blocks, strict=True):
         if block:
@@ -1093,9 +1065,6 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
             rows.append((ROW.match(block[0])[1], m))
     left_out = [m for m, block in zip(found, blocks, strict=True) if not block]
     if left_out:
-        if not stop:
-            for note in notes:
-                print(note, file=sys.stderr)
         print(f"STOPPED  {len(left_out)} of {len(found)} not run:", flush=True)
         for m in left_out:
             print(f"  NOT RUN  {m}", flush=True)

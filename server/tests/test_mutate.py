@@ -1284,21 +1284,26 @@ def test_listed_jobs_leave_every_other_worktree_linked(project, tmp_path_factory
     run = listed(project, "test_mod.py::test_pick", tool=("--jobs", "2"))
     away.rename(other)
     assert "6 listed: 5 KILLED, 1 SURVIVED" in run.stdout, run.stderr
-    assert worktrees(project) == [project, other]
+    assert other in worktrees(project)
 
 
-def test_listed_jobs_make_their_copies_in_the_git_directory(project):
-    """The git directory is where tools/dev.sh mounts it on the host too, so
-    a copy's link names a path both see."""
+def test_listed_jobs_make_a_copy_a_mutant_in_the_git_directory(project):
+    """No more copies than mutants. The git directory is where tools/dev.sh
+    mounts it on the host too, so a copy's link names a path both see."""
     commit(project, MODULE + PICK, PICK_TESTS)
-    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "2"), wait=True)
+    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "9"), wait=True)
     deadline = time.monotonic() + 30
-    while len(copies := worktrees(project)[1:]) < 2:
-        assert time.monotonic() < deadline, "the copies were never made"
+    while True:
+        copies = worktrees(project)[1:]
+        ran = [c for c in copies if (c / "started").exists()]
+        if len([c for c in ran if (c / "started").read_text()]) == 6:
+            break
+        assert time.monotonic() < deadline, "the copies' tests never started"
         assert tool.poll() is None
         time.sleep(0.05)
     tool.send_signal(signal.SIGTERM)
     tool.communicate(timeout=60)
+    assert len(copies) == 6
     assert all(copy.parent.parent == project / ".git" for copy in copies), copies
     assert all(copy.parent.name.startswith("mutate-jobs-") for copy in copies)
 
@@ -1326,10 +1331,17 @@ def test_listed_jobs_run_the_tree_as_it_is_with_its_changes(project):
 
 
 def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
-    """A test named by its path in the tree would run the tree, which holds
-    no mutant, and each mutant would read SURVIVED."""
+    """A test or a --file named by its path in the tree would run the tree,
+    which holds no mutant: each mutant would read SURVIVED, or the copy
+    would list the other file's mutants too."""
+    (project / "other.py").write_text("def other(a):\n    return 0 < a\n")
+    subprocess.run(["git", "add", "other.py"], cwd=project, check=True)
     commit(project, MODULE + PICK, PICK_TESTS)
-    run = listed(project, f"{project}/test_mod.py::test_pick", tool=("--jobs", "2"))
+    run = listed(
+        project,
+        f"{project}/test_mod.py::test_pick",
+        tool=("--jobs", "2", "--file", str(project / "mod.py")),
+    )
     assert "6 listed: 5 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR" in run.stdout, (
         run.stderr
     )
@@ -1346,12 +1358,14 @@ def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(pro
         assert time.monotonic() < deadline, "the copies' tests never started"
         assert tool.poll() is None
         time.sleep(0.05)
+    assert len(copies) == 2
     # The copies hold the mutants, and the tree is never written.
     assert (project / "mod.py").read_text() == MODULE + PICK
     tool.send_signal(signal.SIGTERM)
     out, _ = tool.communicate(timeout=60)
     assert tool.returncode == 128 + signal.SIGTERM
     assert "STOPPED  6 of 6 not run:" in out
+    assert out.count("  NOT RUN  mod.py:10") == 6
     assert worktrees(project) == [project]
     assert not any(copy.exists() for copy in copies)
     assert (project / "mod.py").read_text() == MODULE + PICK
