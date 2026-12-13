@@ -203,6 +203,7 @@ env -u DATABASE_URL uv run --locked pytest -q -p no:cacheprovider -n auto "${qui
   ui/tests/test_settings_bounds.py \
   ui/tests/test_htmx.py::test_no_reply_replaces_an_element_a_trigger_listens_to \
   ui/tests/test_htmx.py::test_no_control_queues_behind_a_poll \
+  tests/test_operand_mutants.py::test_every_awk_of_the_repos_scripts_is_read_or_named \
   media/tests/test_repository_paths.py \
   racing/engine/tests/test_no_django.py \
   racing/engine/tests/test_heat_state.py \
