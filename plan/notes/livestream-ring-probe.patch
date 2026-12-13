@@ -63,6 +63,76 @@ index 00000000..26f78219
 +    open_replay(page)
 +    found = page.evaluate(HOLD, {"width": dims[0], "height": dims[1], "buffer": buffer})
 +    raise RuntimeError(f"{dims} buffer {buffer}: {found}")
+diff --git a/server/ui/tests/browser/probe_756_livestream_15fps.py b/server/ui/tests/browser/probe_756_livestream_15fps.py
+new file mode 100644
+index 00000000..cab8987b
+--- /dev/null
++++ b/server/ui/tests/browser/probe_756_livestream_15fps.py
+@@ -0,0 +1,64 @@
++"""#756's run of test_replay_livestream.py::
++test_the_camera_test_takes_the_livestreams_size_not_the_pickers at 15
++fps, not for master: `git apply plan/notes/livestream-ring-probe.patch`
++adds it. It is that test with the camera sending 320 x 240 at the Frame
++rate picker's 15 fps, as it did before #750, and without its Delivered
++check of 20 fps or more, which holds only for a camera sending 30. Run it
++from server/ under the probe's load:
++
++    tools/dev.sh --lock tools/pytest-under-load.sh --flake-ticket \\
++        --loops 64 -m browser -n 16 --count 96 -p no:cacheprovider \\
++        ui/tests/browser/probe_756_livestream_15fps.py
++"""
++
++from playwright.sync_api import expect
++
++from ui.tests.browser.test_replay import open_replay
++from ui.tests.browser.test_replay_livestream import (
++    HEIGHT,
++    WEBKIT_WEBRTC_SIZE,
++    WIDTH,
++    camera,  # noqa: F401
++    choose_livestream,
++    keyed,  # noqa: F401
++    media,  # noqa: F401
++    picker,
++    waiting,
++)
++
++import pytest
++
++
++@pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_the_camera_test_at_15_fps(camera, login, keyed):  # noqa: F811
++    (width, height), rate, sent = (320, 240), 15, 15
++    page = login("RaceCoordinator")
++    open_replay(page)
++    choose_livestream(page)
++    page.get_by_label("Frame rate").select_option(str(rate))
++    resolution = page.get_by_label("Resolution")
++    expect(waiting(page)).to_be_visible()
++    expect(resolution).to_be_disabled()
++    expect(resolution).to_have_value(f"{WIDTH}x{HEIGHT}")
++
++    test_one = page.locator("#camera-test-one")
++    status = page.locator("#camera-test-status")
++    row = page.locator("#camera-test-results tbody tr")
++    setting = f"{width} × {height}, {rate} fps"
++    test_one.click()
++    camera.start(size=(width, height), rate=sent)
++    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
++    expect(row.locator("[data-field=setting]")).to_have_text(setting)
++    expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
++    expect(resolution).to_have_value(f"{width}x{height}")
++    expect(resolution).to_be_disabled()
++
++    test_one.click()
++    expect(status).to_have_text(f"Testing {setting}...")
++    expect(status).to_have_text("This setting passed every check.", timeout=30000)
++    expect(row).to_have_attribute("data-result", "pass")
++    expect(row.locator("[data-field=setting]")).to_have_text(setting)
++
++    picker(page).select_option("remote")
++    expect(resolution).to_be_enabled()
 diff --git a/server/ui/tests/browser/probe_756_nostall.py b/server/ui/tests/browser/probe_756_nostall.py
 new file mode 100644
 index 00000000..8cee9bf6
