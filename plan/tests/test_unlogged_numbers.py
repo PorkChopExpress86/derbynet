@@ -67,9 +67,10 @@ class Report(unittest.TestCase):
 
     def test_integers_shas_urls_and_versions_are_left_out(self):
         """Only the last is read: an integer, a sha, a URL's, a dotted version,
-        a word's, a path's and a word's after `-` are left out."""
+        a word's, one after `-`, a path's and one after a colon are left out."""
         text = ('27 of 192 windows at 9669a3dd, https://example.com/runs/1.5 '
-                'Caddy 2.11.9, v1.5, ubuntu-26.04, var/1.5/x, and 4.5 s\n')
+                'Caddy 2.11.9, v1.5, ubuntu-26.04, ubuntu:26.04, var/1.5/x, '
+                'at 05:02:24.640Z, and 4.5 s\n')
         self.assertEqual(TOOL.report_numbers(text), [(1, '4.5')])
 
     def test_a_worked_number_after_an_equals_sign_is_left_out(self):

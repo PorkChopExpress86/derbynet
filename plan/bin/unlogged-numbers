@@ -14,7 +14,8 @@ A number is checked when it has a fractional part (`109.34`, `0.6`, the
 `399.48` of `399.48s`). Integers are not: in this session's reports most of
 them were ticket and PR numbers, sizes, rates and counts the message works
 out, and a log holds nearly every small one. Left out too are a number in a
-URL, in a hex sha, in a dotted version such as `3.14.2`, and one right after
+URL, in a hex sha, in a dotted version such as `3.14.2`, after a colon (the
+seconds of `05:02:24.640Z`, the tag of `ubuntu:26.04`), and one right after
 `=` or `≈`, whose working the report shows (`988 × 60 / 1000 = 59.3`).
 
 A number is backed when a log prints it, its thousands commas aside, or
@@ -43,9 +44,9 @@ MAX_PLACES = 4
 URL = re.compile(r'https?://\S+')
 # A hex sha (a word of 7 to 40 hex digits with a digit and a letter in it).
 SHA = re.compile(r'\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b', re.I)
-# A number in a report: not inside a word, a path or a dotted version, its
-# thousands commas allowed. Group `frac` is its fractional part.
-NUMBER = re.compile(r'(?<![\w.,/-])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
+# A number in a report: not inside a word, a path, a time, a tag or a dotted
+# version, its thousands commas allowed. Group `frac` is its fractional part.
+NUMBER = re.compile(r'(?<![\w.,/:-])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
 WORKED = re.compile(r'[=≈]\s*$')
 LOG_NUMBER = re.compile(r'\d+(?:\.\d+)?')
 
