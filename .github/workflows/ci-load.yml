@@ -216,13 +216,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      # fonts-noto-core makes fontconfig's sans-serif Noto Sans, as on the
-      # laptop, so a command that names no font draws what it draws there.
-      - name: Install Chromium and Noto Sans
-        run: |
-          sudo sh "$GITHUB_WORKSPACE/tools/.github/ubuntu-mirror.sh"
-          sudo apt-get install -y fonts-noto-core
-          uv run playwright install --with-deps chromium
+      # What server.yml's ui job installs, from the same script (#750
+      # retro), and fonts-noto-core, which makes fontconfig's sans-serif
+      # Noto Sans, as on the laptop, so a command that names no font draws
+      # what it draws there.
+      - name: Install the browser tests' dependencies and Noto Sans
+        run: bash "$GITHUB_WORKSPACE/tools/.github/browser-deps.sh" fonts-noto-core
 
       - name: Check the font
         env:

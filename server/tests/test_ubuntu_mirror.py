@@ -495,13 +495,14 @@ def apt_without_the_script(text: str) -> tuple[int, list[int]]:
 
 def test_every_workflow_step_runs_the_script_before_apt():
     """The shim it writes bounds each apt-get, playwright's --with-deps
-    included; a step that runs apt before it waits as long as apt likes."""
-    found = {
-        path.name: apt_without_the_script(path.read_text())
-        for path in sorted(WORKFLOWS.glob("*.y*ml"))
-    }
+    included; a step that runs apt before it waits as long as apt likes.
+    .github/browser-deps.sh, which two workflows' steps run, is read as one
+    step (#750 retro)."""
+    read = [*sorted(WORKFLOWS.glob("*.y*ml")), SCRIPT.with_name("browser-deps.sh")]
+    found = {path.name: apt_without_the_script(path.read_text()) for path in read}
     assert {name: bare for name, (_, bare) in found.items() if bare} == {}
-    assert sum(steps for steps, _ in found.values()) >= 10
+    assert found["browser-deps.sh"][0] == 1
+    assert sum(steps for steps, _ in found.values()) >= 9
 
 
 def test_the_step_scan_finds_apt_before_the_script():

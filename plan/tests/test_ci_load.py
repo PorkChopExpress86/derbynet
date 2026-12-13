@@ -354,6 +354,64 @@ class Workflow(unittest.TestCase):
                     self.assertIn(f'flake ticket {str(flake_ticket).lower()};', title)
 
 
+# A line that installs a browser test's dependency on a runner.
+INSTALLS = re.compile(r'playwright install|\bapt-get\b|\bapt install\b|docker (?:cp|create)')
+
+
+def job_lines(text, job):
+    """The lines of `job` under `jobs:` in a workflow's text, its comments
+    left out: from its `  <job>:` line to the next line at that indent."""
+    lines = text.splitlines()
+    start = lines.index(f'  {job}:')
+    end = next((i for i in range(start + 1, len(lines))
+                if re.match(r'  \S', lines[i])), len(lines))
+    return [line for line in lines[start:end] if not line.lstrip().startswith('#')]
+
+
+def installs_outside_the_script(text, job):
+    """Whether `job` runs .github/browser-deps.sh, and each line of it that
+    installs a browser test's dependency itself (INSTALLS)."""
+    lines = job_lines(text, job)
+    return (any('.github/browser-deps.sh' in line for line in lines),
+            [line.strip() for line in lines if INSTALLS.search(line)])
+
+
+class BrowserDependencies(unittest.TestCase):
+    """ci-load's shards run what server.yml's ui job runs, so each installs
+    the browser tests' dependencies through .github/browser-deps.sh and
+    nothing else. The shards had installed Chromium alone, and every test of
+    #750's flake-ticket load run (run 49049904897) errored on "mediamtx is
+    not on PATH" (#750 retro)."""
+
+    def test_the_ui_job_and_the_shards_install_through_the_script_alone(self):
+        server = WORKFLOW.with_name('server.yml')
+        for path, job in ((server, 'ui'), (WORKFLOW, 'shard')):
+            with self.subTest(workflow=path.name, job=job):
+                self.assertEqual(installs_outside_the_script(path.read_text(), job), (True, []))
+
+    def test_an_install_beside_the_script_or_no_script_is_found(self):
+        text = textwrap.dedent('''\
+            jobs:
+              ui:
+                steps:
+                  # uv run playwright install chromium, in a comment
+                  - run: bash .github/browser-deps.sh
+                  - run: sudo apt-get install -y ffmpeg
+              shard:
+                steps:
+                  - run: uv run playwright install --with-deps chromium
+                  - run: sudo docker cp "$id:/mediamtx" /usr/local/bin/mediamtx
+              summary:
+                steps:
+                  - run: bash .github/browser-deps.sh
+            ''')
+        self.assertEqual(installs_outside_the_script(text, 'ui'),
+                         (True, ['- run: sudo apt-get install -y ffmpeg']))
+        self.assertEqual(installs_outside_the_script(text, 'shard'), (False, [
+            '- run: uv run playwright install --with-deps chromium',
+            '- run: sudo docker cp "$id:/mediamtx" /usr/local/bin/mediamtx']))
+        self.assertEqual(installs_outside_the_script(text, 'summary'), (True, []))
+
 class Summary(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
