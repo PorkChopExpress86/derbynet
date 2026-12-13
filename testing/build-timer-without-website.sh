@@ -22,7 +22,7 @@ test ! -e "$TREE/website"
 ant -noinput -buildfile "$TREE/timer/build.xml" timer-jar prepare-electron
 
 # The jar's status icons: TimerGui.java loads ok, trouble and unknown.
-mkdir "$TREE/jar-icons"
+mkdir -p "$TREE/jar-icons"
 cd "$TREE/jar-icons"
 jar xf "$TREE/timer/dist/lib/derby-timer.jar" status
 ls -l status/ok.png status/trouble.png status/unknown.png status/not_connected.png

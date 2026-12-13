@@ -264,12 +264,25 @@ there, and that each parses.
 
 `race-with-derby-timer.sh` races one round with the real `derby-timer.jar` and
 its simulated timer, as the `server` workflow does, and fails unless every heat
-gets a result.  It needs `java`, and the jar built first.  Start the Django
-server as `server/README.md` ("Run the shell suites against Django") does, then
-from the repository's top folder:
+gets a result.  It needs `java`, and the jar built first.  The workflow builds
+the jar and the Electron app from a tree with no `website/` (#765):
+`build-timer-without-website.sh` runs Ant there and fails, naming the file,
+unless the jar holds its four status icons and the app's `src/` each file the
+timer loads.  Start the Django server as `server/README.md` ("Run the shell
+suites against Django") does, then from the repository's top folder:
 
-    ant -noinput -buildfile timer/build.xml
-    bash testing/race-with-derby-timer.sh http://127.0.0.1:8000
+    tree="$(mktemp -d)"
+    git archive HEAD timer lib templates server/ui/static/timer | tar -x -C "$tree"
+    bash testing/build-timer-without-website.sh "$tree"
+    bash testing/race-with-derby-timer.sh http://127.0.0.1:8000 "$tree/timer/dist/lib/derby-timer.jar"
+
+The build script needs `ant` and a JDK.  On a host with neither, run it in the
+harness image that `DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh harness`
+builds as `P-harness`:
+
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -v "$PWD:/derbynet:ro" -v "$tree:/tree" P-harness \
+        bash testing/build-timer-without-website.sh /tree
 
 `race-with-derby-timer-cases.sh` runs it once for each case in its table, with
 the stand-ins in `timer-stand-in/` first on the PATH, and prints `ok` or
