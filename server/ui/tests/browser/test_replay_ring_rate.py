@@ -271,12 +271,13 @@ def stall_of(camera_fps: int) -> tuple[list[int], list[int], list[dict]]:
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it(login, event):
-    """Acceptance (#756, the lead's answer): a 15 fps ring reads every
-    frame a 30 fps camera, whose track says 30 fps, delivered while the
-    page stalled for the longest gap between the ring's reads #756's probe
-    saw: the 30 frames of the stall, written in one go so they wait in
-    the processor before any read can run, and the frame before them. One
-    second of frames is one second of the faster rate, the camera's."""
+    """Acceptance (#756, the owner's choice recorded on the ticket): a 15
+    fps ring reads every frame a 30 fps camera, whose track says 30 fps,
+    delivered while the page stalled for the longest gap between the
+    ring's reads #756's probe saw: the 30 frames of the stall, written in
+    one go so they wait in the processor before any read can run, and the
+    frame before them. One second of frames is one second of the faster
+    rate, the camera's."""
     page = login("RaceCoordinator")
     first, held, steps = stall_of(30)
     assert len(held) == 30
@@ -294,14 +295,14 @@ def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it(login, e
 def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_that_gives_no_rate(
     login, event
 ):
-    """Acceptance (#756, the lead's answer): a 15 fps ring reads every
-    frame a 30 fps camera whose track gives no rate, as a
-    MediaStreamTrackGenerator's does not, delivered while the page stalled
-    for the longest gap between the ring's reads #756's probe saw: the 30
-    frames of the stall, written in one go so they wait in the processor
-    before any read can run, and the frame before them. A track with no rate
-    takes one second at the Frame rate picker's highest, 60 fps, the
-    ring's REPLAY_MAX_FPS."""
+    """Acceptance (#756, the owner's choice recorded on the ticket): a 15
+    fps ring reads every frame a 30 fps camera whose track gives no rate,
+    as a MediaStreamTrackGenerator's does not, delivered while the page
+    stalled for the longest gap between the ring's reads #756's probe saw:
+    the 30 frames of the stall, written in one go so they wait in the
+    processor before any read can run, and the frame before them. A track
+    with no rate takes one second at the Frame rate picker's highest, 60
+    fps, the ring's REPLAY_MAX_FPS."""
     page = login("RaceCoordinator")
     first, held, steps = stall_of(30)
     assert len(held) == 30
