@@ -82,8 +82,13 @@ def test_a_head_without_the_pins_skips_each_binary_with_a_notice(tmp_path, docke
     code, out, calls = run(tmp_path, dockerfile, "fonts-noto-core")
     assert code == 0, out
     assert not [c for c in calls if c.startswith("docker")]
-    for binary in ("mediamtx", "ffmpeg"):
-        assert f"browser-deps.sh: docker/dev/Dockerfile pins no {binary}" in out
+    # Its notices alone: no grep error for a Dockerfile that is not there.
+    assert out.splitlines() == [
+        "browser-deps.sh: docker/dev/Dockerfile pins no mediamtx",
+        "browser-deps.sh: mediamtx is left out at this head",
+        "browser-deps.sh: docker/dev/Dockerfile pins no ffmpeg",
+        "browser-deps.sh: ffmpeg is left out at this head",
+    ]
     assert (
         "apt-get install -y --no-install-recommends xvfb openbox fonts-noto-core"
         in calls
