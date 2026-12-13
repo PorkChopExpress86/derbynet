@@ -543,9 +543,10 @@ check_bind_mount() {
     docker run --rm -v "$RUNNER_TEMP_DIR:/t" --entrypoint sh "$IMAGE" -c \
         'rm -rf /t/bind && mkdir -p /t/bind && chown 3000000000:3000000000 /t/bind && chmod 755 /t/bind'
     status=0
-    out="$(timeout 120 docker run --rm -v "$dir:/var/lib/derbynet" "$IMAGE" 2>&1)" || status=$?
+    out="$(timeout 120 docker run --name "$PREFIX-b5" -v "$dir:/var/lib/derbynet" "$IMAGE" 2>&1)" || status=$?
     echo "$out"
     echo "exit status $status"
+    docker rm -f "$PREFIX-b5" >/dev/null
     [ "$status" != 0 ] || fail "the container started on a folder owned by uid 3000000000"
     [ "$out" = "derbynet: the data folder belongs to uid 3000000000 and gid 3000000000, past the 1 to 2147483647 range of ids 'docker exec -u' takes on Docker 29. Give it to a uid and gid in that range on the host ('sudo chown -R <uid>:<gid> <folder>'), or set DERBYNET_UID and DERBYNET_GID to such ids." ] \
         || fail "the start did not stop with the one line naming the range"
