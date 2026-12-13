@@ -470,11 +470,11 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     picker is disabled: until the first frame it shows the size it showed,
     and then the size the stream delivers alone. The Frame rate picker
     says 15 fps, its lowest, as #742's Risks allows for a loaded machine,
-    and the camera sends 320 × 240 at 30 fps, faster than that: the ring
-    records about the picker's rate at most, so frames to spare keep it
-    over 90 percent of it on a loaded runner, where a 1280 × 720 stream
-    sent at 15 fps fell under (#750)."""
-    (width, height), rate, sent = (320, 240), 15, 30
+    and the camera sends 320 × 240 at 30 fps, faster than that, so frames
+    to spare keep the ring over 90 percent of the picker's rate on a
+    loaded runner, where a 1280 × 720 stream sent at 15 fps fell under
+    (#750)."""
+    (width, height), rate, sent = (320, 240), 15, FPS
     page = login("RaceCoordinator")
     open_replay(page)
     choose_livestream(page)
@@ -492,9 +492,11 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     camera.start(size=(width, height), rate=sent)
     expect(row).to_have_attribute("data-result", "pass", timeout=30000)
     expect(row.locator("[data-field=setting]")).to_have_text(setting)
-    delivered = row.locator("[data-field=delivered]").inner_text()
-    found = re.fullmatch(rf"{width} × {height}, (\d+) fps", delivered)
-    assert found and int(found[1]) > rate, delivered
+    # 20 fps or more, from `sent`: #750's probe saw 28 to 31 fps delivered
+    # of 30 on a loaded runner, and 14 to 17 of 15.
+    expect(row.locator("[data-field=delivered]")).to_have_text(
+        re.compile(rf"^{width} × {height}, ([2-9]\d|\d{{3,}}) fps$")
+    )
     expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
     expect(resolution).to_have_value(f"{width}x{height}")
     expect(resolution).to_be_disabled()

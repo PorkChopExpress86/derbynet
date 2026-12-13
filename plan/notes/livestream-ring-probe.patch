@@ -1,9 +1,9 @@
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..886b1cf1
+index 00000000..9fe5f449
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,266 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -32,9 +32,17 @@ index 00000000..886b1cf1
 +`frames_captured()`. It fails a case whose row fails, so pytest's summary
 +counts them.
 +
-+Run it from server/ under load, as #750's third probe run did (its fifth
-+added `-e PROBE_SIZES=1280x720,320x240` and took `--count 64`; its sixth
-+`-e PROBE_SIZES=1280x720,320x240,320x240@30`, 64 loops and `--count 48`):
++Run it from server/ under load, as #750's third probe run did. Its runs
++differed only in PROBE_LOG (var/probe-750/probeN.jsonl for run N) and:
++
++  run 1  `--loops 16 -n 8 --count 75`
++  run 2  `--loops 48 -n 8 --count 75`
++  run 3  as below
++  run 5  `-e PROBE_SIZES=1280x720,320x240` and `--count 64`
++  run 6  `-e PROBE_SIZES=1280x720,320x240,320x240@30`, `--loops 64` and
++         `--count 48`
++
++(run 4 was one arm of 320x240, which run 5 repeated beside 1280x720):
 +
 +    tools/dev.sh --lock -e PROBE_LOG=var/probe-750/probe3.jsonl \\
 +        tools/pytest-under-load.sh --flake-ticket --loops 32 -m browser \\
@@ -210,29 +218,53 @@ index 00000000..886b1cf1
 +    assert (first["result"], second["result"]) == ("pass", "pass"), (first, second)
 +
 +
++def arm(x) -> str:
++    return x.get("size", "1280x720")
++
++
 +def summary(path: Path):
-+    """Prints, for each click, how many cases failed, and for every case
-+    where the window's frames went: refused by the rate limit (reads less
-+    captures), dropped before the encoder (captures less encodes), lost in
-+    it (encodes less kept), and given back after the window ended (kept less
-+    outputs)."""
++    """Prints, for each arm and click, how many windows failed, and for
++    every window where its frames went: refused by the rate limit (reads
++    less captures), dropped before the encoder (captures less encodes), lost
++    in it (encodes less kept), and given back after the window ended (kept
++    less outputs; a log from before `kept` shows ?). Then, for each arm,
++    its windows' Delivered rates, its lowest recorded rate (outputs over
++    the window), and the mean refusals a window by the window's longest
++    gap between frames read, in 100 ms steps."""
 +    lines = [json.loads(line) for line in path.read_text().splitlines()]
-+    for size, click in sorted({(x.get("size", "1280x720"), x["click"]) for x in lines}):
-+        cases = [
-+            x for x in lines if (x.get("size", "1280x720"), x["click"]) == (size, click)
-+        ]
++    for size, click in sorted({(arm(x), x["click"]) for x in lines}):
++        cases = [x for x in lines if (arm(x), x["click"]) == (size, click)]
 +        failed = [x for x in cases if x["result"] != "pass"]
 +        print(f"{size} {click}: {len(failed)} of {len(cases)} failed")
 +        for x in sorted(cases, key=lambda x: x["outputs"]):
++            lost = after = "?"
++            if "kept" in x:
++                lost, after = x["encodes"] - x["kept"], x["kept"] - x["outputs"]
 +            print(
 +                f"  {x['result']} {x['delivered']} recorded {x['recorded']}:"
 +                f" reads {x['reads']} refused {x['reads'] - x['captures']}"
-+                f" dropped {x['captures'] - x['encodes']}"
-+                f" lost {x['encodes'] - x['kept']}"
-+                f" after {x['kept'] - x['outputs']}"
++                f" dropped {x['captures'] - x['encodes']} lost {lost} after {after}"
 +                f" outputs {x['outputs']} in {x['window_ms']:.0f} ms,"
 +                f" queues {x['queues']}, max read gap {x['read_gap_max_ms']:.0f} ms,"
 +                f" load {x['load'][0]:.1f}"
++            )
++    for size in sorted({arm(x) for x in lines}):
++        cases = [x for x in lines if arm(x) == size]
++        rates = sorted({int(x["delivered"].split(", ")[1].split()[0]) for x in cases})
++        lowest = min(x["outputs"] / x["window_ms"] * 1000 for x in cases)
++        print(
++            f"{size}: {len(cases)} windows, delivered {rates[0]} to {rates[-1]} fps,"
++            f" lowest recorded {lowest:.2f} fps"
++        )
++        steps = {}
++        for x in cases:
++            step = min(int(x["read_gap_max_ms"] // 100), 4) * 100
++            steps.setdefault(step, []).append(x["reads"] - x["captures"])
++        for step, refused in sorted(steps.items()):
++            print(
++                f"  longest gap {step} ms{'+' if step == 400 else f' to {step + 99} ms'}:"
++                f" {len(refused)} windows, {sum(refused) / len(refused):.2f} refused"
++                f" a window, at most {max(refused)}"
 +            )
 +
 +
