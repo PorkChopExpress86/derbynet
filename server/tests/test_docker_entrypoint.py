@@ -29,7 +29,7 @@ def shell_function(name: str) -> str:
 
 def run(name: str, args: list[str], env: dict[str, str] | None = None):
     """`name args...` under the entrypoint's shell options, with its log(),
-    die() and in_id_range(), and only the given DERBYNET_UID and
+    die(), id_max and in_id_range(), and only the given DERBYNET_UID and
     DERBYNET_GID."""
     environment = {
         key: value
@@ -40,7 +40,7 @@ def run(name: str, args: list[str], env: dict[str, str] | None = None):
     log_die = "\n".join(
         line
         for line in ENTRYPOINT.read_text().splitlines()
-        if line.startswith(("log() ", "die() ", "in_id_range() "))
+        if line.startswith(("log() ", "die() ", "id_max=", "in_id_range() "))
     )
     return subprocess.run(
         [
@@ -119,26 +119,28 @@ def test_ids_in_the_range_pass_as_numbers(uid, gid, expected):
 )
 def test_with_both_unset_an_owner_at_the_range_end_is_taken(owner, expected):
     """D162: 2147483647 is the largest id an owner may have, as uid and as
-    gid; one the image would not take does not count (the owner's answer on
-    #600)."""
+    gid; one the image would not take does not count (D164)."""
     assert ids(owner) == expected
 
 
 OWNER_LINE = (
-    "derbynet: the data folder belongs to uid {} (gid {}), past the 1 to "
-    "2147483647 range of ids 'docker exec -u' takes on Docker 29. Set "
-    "DERBYNET_UID and DERBYNET_GID to your own user's, as 'id -u' and 'id -g' "
-    "print them, or give the folder to that user.\n"
+    "derbynet: the data folder belongs to {}, past the 1 to 2147483647 range "
+    "of ids 'docker exec -u' takes on Docker 29. Give it to a uid and gid in "
+    "that range on the host ('sudo chown -R <uid>:<gid> <folder>'), or set "
+    "DERBYNET_UID and DERBYNET_GID to such ids.\n"
 )
 
 
 @pytest.mark.parametrize(
     ("owner", "line"),
     [
-        (("2147483648", "4322"), OWNER_LINE.format("2147483648", "4322")),
-        (("4321", "2147483648"), OWNER_LINE.format("4321", "2147483648")),
-        (("2147483648", "0"), OWNER_LINE.format("2147483648", "0")),
-        (("3000000000", "3000000000"), OWNER_LINE.format("3000000000", "3000000000")),
+        (("2147483648", "4322"), OWNER_LINE.format("uid 2147483648")),
+        (("4321", "2147483648"), OWNER_LINE.format("gid 2147483648")),
+        (("2147483648", "0"), OWNER_LINE.format("uid 2147483648")),
+        (
+            ("3000000000", "3000000000"),
+            OWNER_LINE.format("uid 3000000000 and gid 3000000000"),
+        ),
     ],
 )
 def test_with_both_unset_an_owner_past_the_range_stops_with_one_line(owner, line):

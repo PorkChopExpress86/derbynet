@@ -121,7 +121,7 @@ Removing a container keeps its volume. `docker compose down` keeps the volumes t
 
 Run one server per volume. Each start applies the database migrations, and two servers on one volume could apply them at once.
 
-You can use a folder on the host instead of a named volume, such as `-v /srv/derbynet:/var/lib/derbynet` on Linux. The server runs as the user that `DERBYNET_UID` and `DERBYNET_GID` name, and without them as the folder's owner, unless that is root. An owner it would take whose uid or gid is past 2147483647 stops the container with one line naming the range; set the two variables then (D162). Either way the folder's files belong to that user, so you can read and copy them on the host. When the container cannot give a file to that user, as on a network share, it stops with a message naming the folder and the `chown` command to run on the host.
+You can use a folder on the host instead of a named volume, such as `-v /srv/derbynet:/var/lib/derbynet` on Linux. The server runs as the user that `DERBYNET_UID` and `DERBYNET_GID` name, and without them as the folder's owner, unless that is root. When a uid or gid it would take from the owner is past 2147483647, the container stops with one line naming the range (D162, D164); give the folder to a uid and gid in that range with `sudo chown -R`, or set the two variables to such ids. Either way the folder's files belong to that user, so you can read and copy them on the host. When the container cannot give a file to that user, as on a network share, it stops with a message naming the folder and the `chown` command to run on the host.
 
 When the files belong to another user, as after an upgrade from an older image or with a new `DERBYNET_UID`, the next start gives them all to the new user, once. Its log says so in one line. On a large photo folder that start takes longer.
 
@@ -189,7 +189,7 @@ The server reads these variables. With Compose, put each in `.env` when the Comp
 | Variable | Default | Effect |
 |---|---|---|
 | `TZ` | `America/New_York` | The race's time zone. |
-| `DERBYNET_UID`, `DERBYNET_GID` | unset | The user and group ids the server runs as, which own its files. On Linux, set both, to `$(id -u)` and `$(id -g)`, each from 1 to 2147483647 (D152). Unset, the server takes the owner of a folder you mount, or else its own default, and stops at an owner past 2147483647 (D162). Root's id, 0, is refused. |
+| `DERBYNET_UID`, `DERBYNET_GID` | unset | The user and group ids the server runs as, which own its files. On Linux, set both, to `$(id -u)` and `$(id -g)`, each from 1 to 2147483647 (D152). Unset, the server takes the owner of a folder you mount, or else its own default, and stops when a uid or gid it would take is past 2147483647 (D162, D164). Root's id, 0, is refused. |
 | `DERBYNET_TIME_ZONE` | unset | A time zone that wins over `TZ`. |
 | `MAX_UPLOAD_SIZE` | `100M` | The largest request the server takes, such as a replay clip. A size such as `16M`, `512k` or `1G`. |
 | `DERBYNET_REQUEST_TIMEOUT` | `30` | Seconds a request may take. Raise it for a very long schedule, such as `600`. |

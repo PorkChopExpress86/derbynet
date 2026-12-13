@@ -24,7 +24,8 @@
 #              owner (D106); with the host user's DERBYNET_UID and
 #              DERBYNET_GID, a photo the server writes is the host user's
 #              (ls -ln); one it can't be given to stops the container with a
-#              message
+#              message, and one owned by uid 3000000000 stops it with one line
+#              naming the 1 to 2147483647 range (D162)
 #   uid-env    DERBYNET_UID and DERBYNET_GID on a named volume: the server,
 #              an exec -u derbynet and the volume's files take them, www-data
 #              still serves a photo, and ids other accounts and groups hold
@@ -537,6 +538,17 @@ check_bind_mount() {
     [ "$out" = "exec -u derbynet: 4321 ${default#* }"$'\n'"gunicorn: 4321 ${default#* }" ] \
         || fail "derbynet did not take uid 4321 with the image's gid"
     stop b2
+
+    say "a bind mount owned by uid 3000000000, past the range docker exec -u takes, with no DERBYNET_UID, stops with one line (D162)"
+    docker run --rm -v "$RUNNER_TEMP_DIR:/t" --entrypoint sh "$IMAGE" -c \
+        'rm -rf /t/bind && mkdir -p /t/bind && chown 3000000000:3000000000 /t/bind && chmod 755 /t/bind'
+    status=0
+    out="$(timeout 120 docker run --rm -v "$dir:/var/lib/derbynet" "$IMAGE" 2>&1)" || status=$?
+    echo "$out"
+    echo "exit status $status"
+    [ "$status" != 0 ] || fail "the container started on a folder owned by uid 3000000000"
+    [ "$out" = "derbynet: the data folder belongs to uid 3000000000 and gid 3000000000, past the 1 to 2147483647 range of ids 'docker exec -u' takes on Docker 29. Give it to a uid and gid in that range on the host ('sudo chown -R <uid>:<gid> <folder>'), or set DERBYNET_UID and DERBYNET_GID to such ids." ] \
+        || fail "the start did not stop with the one line naming the range"
 
     say "the host user's folder, with DERBYNET_UID=\$(id -u) and DERBYNET_GID=\$(id -g): a photo the server writes is the host user's"
     docker run --rm -v "$RUNNER_TEMP_DIR:/t" --entrypoint rm "$IMAGE" -rf /t/bind
