@@ -1446,17 +1446,26 @@ def test_a_bound_below_0_is_no_decrement(tmp_path):
 def test_every_awk_of_the_repos_scripts_is_read_or_named():
     """Each `awk` word of the repo's scripts starts a program
     awk_programs() reads, or is named here with why it is not
-    (plan/AGENT-BRIEF.md: a reader of the repo's own source)."""
+    (plan/AGENT-BRIEF.md: a reader of the repo's own source). Each is
+    named by a piece of its line, not its number: #600's new header line
+    moved checks.sh's awk from line 481 to 482 and failed a hand-off
+    (#600 retro)."""
     unread = {
-        ("server/docker/ci/checks.sh", 482): "a program in double quotes",
-        ("server/docker/ci/host-ports.sh", 4): "a comment",
-        ("server/docker/ci/host-ports.sh", 14): "a comment",
+        (
+            "server/docker/ci/checks.sh",
+            '$(awk "/^[UG]id:/',
+        ): "a program in double quotes",
+        ("server/docker/ci/host-ports.sh", "# awk reaches past D146"): "a comment",
+        ("server/docker/ci/host-ports.sh", "no tcp6, and awk"): "a comment",
     }
-    found = set()
+    found = []
     for path in repo_scripts():
         text = (ROOT / path).read_text()
         read = om.awk_programs(text)
+        lines = text.split("\n")
         for m in re.finditer(r"\bawk\b", text):
             if m.start() not in read:
-                found.add((path, text.count("\n", 0, m.start()) + 1))
-    assert found == set(unread)
+                line = lines[text.count("\n", 0, m.start())]
+                named = [n for p, n in unread if p == path and n in line]
+                found.append((path, named[0] if named else line))
+    assert sorted(found) == sorted(unread)

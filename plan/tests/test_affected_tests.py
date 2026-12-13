@@ -1244,6 +1244,16 @@ class UiPage(unittest.TestCase):
         self.assertIn('the commands leave them out: ui/tests/test_photo_urls.py', out)
         self.assertNotIn('test_photo_urls.py', commands(out))
 
+    def test_a_module_source_checks_runs_one_test_of_stays_in_the_commands(self):
+        """source-checks.sh runs one test of test_operand_mutants.py by its
+        node id; the module's other tests run only from the commands
+        (#600 retro)."""
+        tree = {**TREE, 'server/tools/source-checks.sh':
+                'exec pytest \\\n  ui/tests/test_photo_urls.py::test_one \\\n'}
+        out = run('server/ui/templates/ui/dashboard/page.html', tree=tree)
+        self.assertNotIn('the commands leave them out', out)
+        self.assertIn('ui/tests/test_photo_urls.py', commands(out))
+
 
 class ServerTools(unittest.TestCase):
     def test_a_tool_runs_the_test_that_names_it(self):
