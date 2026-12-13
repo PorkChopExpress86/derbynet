@@ -28,8 +28,11 @@ the code: #494 cited `now-racing.js:11`, the comment over the linger call on
 line 12, and review found it. A comment is a line comment (`//` in
 JavaScript, PHP and kiosk files, `#` in PHP, Python and kiosk files) or
 inside a block comment (`/* */`, and `<!-- -->` in HTML and kiosk files),
-middle lines included. A string that holds `/*` or `//` reads as a comment
-too, and a Python docstring reads as code. A comment is cited on purpose
+middle lines included. A one-line string is skipped, so its `/*` opens no
+block: setup.js:6's `'text/*,.conf,.pref'` read lines 6 to 51 as one comment
+and made #48 drop setup.js:41 from two true cites (#48 retro). A string that
+spans lines can still read as a comment, and a Python docstring reads as
+code. A comment is cited on purpose
 with "comment", "commented" or "TODO" within a few words of the cite
 (`action.photo.rotate.inc:5`, its header comment).
 """
@@ -70,6 +73,8 @@ NO_CODE = re.compile(r"[^\w'\"$]*")
 # Comments by the cited file's suffix (#494 retro): block comments, and
 # what starts a line comment.
 SLASH_STAR = r"/\*.*?\*/"
+# A one-line string, matched first so that a `/*` in it opens no comment.
+STRING = r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\""
 ANGLE = r"<!--.*?-->"
 BLOCK = {
     ".php": SLASH_STAR,
@@ -96,7 +101,10 @@ def comment_lines(text: str, suffix: str) -> set[int]:
     block = BLOCK.get(suffix)
     if block:
         text = re.sub(
-            block, lambda m: re.sub(r"[^\n]", " ", m[0]), text, flags=re.DOTALL
+            f"{STRING}|{block}",
+            lambda m: m[0] if m[0][0] in "'\"" else re.sub(r"[^\n]", " ", m[0]),
+            text,
+            flags=re.DOTALL,
         )
     starts = LINE_COMMENT.get(suffix, ())
     return {
@@ -203,6 +211,7 @@ def test_a_cite_to_a_blank_line_a_brace_or_no_file_is_found():
     comment = "a comment, not code (cite the code, or say comment)"
     assert check("website/js/now-racing.js:11") == comment
     assert check("website/js/now-racing.js:11-12") is None
+    assert check("website/js/setup.js:41") is None
     assert check("website/js/now-racing.js:6-7") == comment
     assert check("its TODO, now-racing.js:6-7") is None
     assert check("the header comment, `action.photo.rotate.inc:5`") is None
@@ -221,6 +230,9 @@ def test_comment_lines_are_read_by_suffix():
     """Line and block comments, a block's middle lines too (#512 review)."""
     js = "a();\n/* one\n   two */\nb(); // c\n// d\nx = 2 *\n  * 2;\n/* e */ f();\n"
     assert comment_lines(js, ".js") == {2, 3, 5}
+    # A string's `/*` opens no comment (#48 retro).
+    js = "a('text/*');\nb(\"*/\");\n/* c */\nd('\\'/*');\n'e'\n"
+    assert comment_lines(js, ".js") == {3}
     html = "<p>\n<!-- a\nb -->\n<p>\n"
     assert comment_lines(html, ".html") == {2, 3}
     php = "<?php\n# a\n/*\n b\n*/\n$c = 1;\n"

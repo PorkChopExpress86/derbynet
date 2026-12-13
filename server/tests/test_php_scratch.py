@@ -109,5 +109,5 @@ def test_a_missing_image_names_the_build_in_the_regular_clone(tmp_path, where):
     assert err == (
         "No image pollres-harness.  Build the images from the regular clone with:\n"
         f"  cd {clone} && DERBYNET_TEST_PREFIX=pollres testing/docker/run-suite.sh"
-        " harness assets server\n"
+        " harness assets server clean\n"
     )

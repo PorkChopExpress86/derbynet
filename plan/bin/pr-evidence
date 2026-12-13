@@ -90,6 +90,15 @@ mistake), 583 and 491 (left their ticket open, the reason in prose), and
 seven before PR 172. A "Closes #N" over a Still open that lists follow-ups
 passes, and a retro's body, checked with no <issue>, is not read for this.
 
+Given <issue>, `--check` also refuses a body that closes <issue> while the
+issue's own body has a `## Still open` section with a line in it, since
+pr-merge refuses that merge. The closing keyword may sit anywhere in a
+sentence: PR 766's body said "The lead ticks it and closes #48 after this
+merges", which GitHub linked as a close, and pr-merge refused it after
+pr-evidence had passed (#48 retro). Write "Part of #N" there, and put a
+quoted keyword in backticks. The limit left: it reads the issue's body
+whatever its state, where pr-merge holds only an open issue.
+
 A list item `- CI load: <run URL>` cites a run of
 .github/workflows/ci-load.yml as load evidence (#415). `--check` reads the
 run from GitHub and accepts it only when it ran master's workflow
@@ -326,7 +335,8 @@ head, on a `--head` that is not PR N's head or its first 7 or more digits,
 on a line that rests a choice on the lead's message, on a result no log
 under `--logs` at the head printed, on a placeholder, on a
 closing keyword for another issue, on a body that names <issue> in no
-closing keyword and no "Part of", on a failed claims check, or when the
+closing keyword and no "Part of", on one that closes an <issue> with a
+`## Still open` section, on a failed claims check, or when the
 issue, the PR or a run cannot be read.
 """
 
@@ -763,6 +773,20 @@ def closes_ticket(body: str, issue: str) -> bool:
     """Whether a line GitHub surely reads as prose closes `issue` in this repo."""
     return any(number == issue and in_fork
                for _n, _words, number, in_fork in closing_refs(body, strict=True))
+
+
+def closes_held_ticket(body: str, issue: str, issue_text: str) -> list[str]:
+    """Each closing keyword outside code for `issue`, as `line N: <the
+    words>`, when `issue_text`, the issue's body, has a `## Still open`
+    section with a line in it, as pr-merge reads it."""
+    section, held = None, False
+    for line in issue_text.splitlines():
+        if line.startswith("## "):
+            section = line
+        elif section == "## Still open" and line.strip():
+            held = True
+    return [f"line {n}: {words}" for n, words, number, in_fork in closing_refs(body)
+            if held and number == issue and in_fork]
 
 
 def still_open_lists_nothing(body: str) -> bool:
@@ -1327,7 +1351,8 @@ def main(argv: list[str]) -> int:
 
         def chain(_head):
             return since_last_code(commits)
-    asked = keys(issue_body(args.issue)) if args.issue else []
+    issue_text = issue_body(args.issue) if args.issue else ""
+    asked = keys(issue_text)
     if not args.check:
         for key in asked:
             print(f"- {key.rstrip('.!?')}: ")
@@ -1373,6 +1398,11 @@ def main(argv: list[str]) -> int:
         print(f"no \"Closes #{args.issue}\" or \"Part of #{args.issue}\" outside code: the "
               f"merge leaves #{args.issue} open with no link to the PR (an HTML comment, "
               "<pre>, <code>, a ~~~ fence and an indented line count as code)")
+    held = closes_held_ticket(body, args.issue, issue_text)
+    for found in held:
+        print(f"closes #{args.issue}, whose body has a \"## Still open\" section, {found}: "
+              f"pr-merge refuses the merge; write \"Part of #{args.issue}\", and put a quoted "
+              "keyword in backticks (#48 retro)")
     empty_part_of = (bool(args.issue) and part_of(body, args.issue)
                      and not closes_ticket(body, args.issue) and still_open_lists_nothing(body))
     if empty_part_of:
@@ -1427,9 +1457,10 @@ def main(argv: list[str]) -> int:
     if args.issue == RANKING_ISSUE:
         ranking_failed, ranking_said = ranking_check(args.check, head)
     print(ranking_said, end="")
-    return 1 if (missing or too_long or unfilled or closes or unlinked or empty_part_of
-                 or running or credited or local or kept or stale or stale_heads or unlogged
-                 or refused or claims_failed or ranking_failed) else 0
+    return 1 if (missing or too_long or unfilled or closes or unlinked or held
+                 or empty_part_of or running or credited or local or kept or stale
+                 or stale_heads or unlogged or refused or claims_failed
+                 or ranking_failed) else 0
 
 
 if __name__ == "__main__":
