@@ -1,0 +1,30 @@
+#!/bin/bash
+# Prints one "unfinished <workflow file> <status> <run url>" line for each
+# workflow run on commit <sha> that has not finished, leaving out the
+# parity-check/<name> push runs, as pr-wait and pr-merge leave out their
+# checks.  A run being rerun has no check on the PR until GitHub makes its
+# new attempt's jobs, so `gh pr checks` lists nothing of it to wait for: after
+# `gh run rerun 49057436682 --failed` on #755's head, pr-wait printed 18
+# passed checks and exited 0 while the image run's 12 were not yet made
+# (#753 retro).  Its run already reads `queued`.
+#
+# plan/bin/pr-wait waits while it prints a line, and plan/bin/pr-merge
+# refuses.  It exits 1 when gh cannot read the runs, so a caller never takes
+# a failed read for "every run finished".
+#
+# Usage: plan/bin/unfinished-runs <sha>
+set -euo pipefail
+SHA=${1:?usage: unfinished-runs <sha>}
+GH=${GH:-gh}
+REPO=${REPO:-PorkChopExpress86/derbynet}
+
+for n in 1 2 3; do
+  "$GH" api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+    --jq '.workflow_runs[]
+          | select(.status != "completed")
+          | select(.path != ".github/workflows/parity.yml" or .event != "push")
+          | "unfinished \(.path) \(.status) \(.html_url)"' 2>/dev/null && exit 0
+  sleep "${PR_WAIT_RETRY_SLEEP:-10}"
+done
+echo "unfinished-runs: gh could not read the runs on $SHA after 3 tries" >&2
+exit 1

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Waits until every check on PR <number>'s current head has finished, then prints
-# one "<bucket> <name> <link>" line per check.  Exits 0 only if all passed or
+# Waits until every check on PR <number>'s current head has finished, and every
+# workflow run on it (plan/bin/unfinished-runs), then prints one
+# "<bucket> <name> <link>" line per check.  Exits 0 only if all passed or
 # were skipped, and GitHub rejected no workflow file on the head
 # (plan/bin/rejected-workflows).  On a failure it also prints `plan/bin/ci-failures`: each
 # failing test, and whether it failed on master lately, and for a job that
@@ -133,7 +134,18 @@ while :; do
                     + "\(.bucket) \(.name) \(.link)"' 2>/dev/null || true)
   checks=$(grep -v '^parity-push ' <<<"$all" || true)
   parity=$(sed -n 's/^parity-push //p' <<<"$all")
+  # Read after the checks: a run rerun since shows no check until its new
+  # jobs are made, but its run reads unfinished at once (#753 retro).
+  unfinished=
+  finished=
   if [ -n "$checks" ] && ! grep -q '^pending ' <<<"$checks"; then
+    if ! unfinished=$(GH="$GH" REPO="$REPO" "$(dirname "$0")/unfinished-runs" "$head"); then
+      echo "could not read the workflow runs on $head" >&2
+      exit 1
+    fi
+    [ -n "$unfinished" ] || finished=1
+  fi
+  if [ -n "$finished" ]; then
     echo "$checks"
     if [ -n "$parity" ]; then
       echo "parity-check push (not counted):"
@@ -148,6 +160,7 @@ while :; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "timed out after $TIMEOUT_MIN min; still pending:" >&2
     echo "${checks:-no checks yet}" >&2
+    [ -z "$unfinished" ] || echo "$unfinished" >&2
     exit 3
   fi
   sleep 30

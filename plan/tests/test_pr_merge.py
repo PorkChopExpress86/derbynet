@@ -99,6 +99,10 @@ elif args[:2] == ['issue', 'view'] and 'state,body' in args:
     print('## Still open\\n\\n- the screenshots')
 elif args[:2] == ['pr', 'view'] and 'state,mergeCommit' in args:
     print('MERGED abc')
+elif args[:1] == ['api'] and os.environ.get('FAKE_UNFINISHED') and \
+        'unfinished' in args[args.index('--jq') + 1]:
+    # unfinished-runs' read, after its --jq: #755's image run, being rerun.
+    print('unfinished .github/workflows/image.yml queued https://example/49057436682')
 elif args[:1] == ['api'] and os.environ.get('FAKE_REJECTED'):
     # rejected-workflows' reads, after their --jq: run 44236545824 on #59's
     # ff00bbc6 failed with no job.  arm-images.yml stands in for #59's Pi
@@ -478,6 +482,33 @@ class PrMerge(unittest.TestCase):
                       done.stderr)
         self.assertEqual(self.merged(), '')
         self.assertEqual(self.ran(), '')
+
+    def test_a_run_being_rerun_refuses(self):
+        """A rerun's run shows no check on the PR until its new jobs are
+        made; #755's pr-wait exited 0 in that gap (#753 retro)."""
+        head = self.pr('plan/AGENT-BRIEF.md')
+        self.env['FAKE_UNFINISHED'] = '1'
+        done = self.merge(head)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(f'not merging #7; a workflow run on {head} has not finished', done.stderr)
+        self.assertIn('unfinished .github/workflows/image.yml queued https://example/49057436682',
+                      done.stderr)
+        self.assertEqual(self.merged(), '')
+        self.assertEqual(self.ran(), '')
+
+    def test_runs_unfinished_runs_cannot_read_refuse(self):
+        head = self.pr('plan/AGENT-BRIEF.md')
+        self.env.update(FAKE_UNFINISHED='1', PR_WAIT_RETRY_SLEEP='0')
+        gh = self.tmp / 'gh'
+        gh.write_text(FAKE_GH.format(python=sys.executable, head=head, log=str(self.log))
+                      .replace("    # unfinished-runs' read,", "    sys.exit(1)\n    #"))
+        gh.chmod(0o755)
+        done = subprocess.run(['bash', str(PR_MERGE), '7'], cwd=self.work,
+                              env={**self.env, 'GH': str(gh)}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(f'not merging #7; could not read the workflow runs on {head}', done.stderr)
+        self.assertIn('unfinished-runs: gh could not read the runs', done.stderr)
+        self.assertEqual(self.merged(), '')
 
     def test_a_run_list_gh_cannot_read_refuses(self):
         head = self.pr('plan/AGENT-BRIEF.md')
