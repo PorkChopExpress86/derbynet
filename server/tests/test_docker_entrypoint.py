@@ -119,7 +119,8 @@ def test_ids_in_the_range_pass_as_numbers(uid, gid, expected):
 )
 def test_with_both_unset_an_owner_at_the_range_end_is_taken(owner, expected):
     """D162: 2147483647 is the largest id an owner may have, as uid and as
-    gid; one the image would not take does not count."""
+    gid; one the image would not take does not count (the owner's answer on
+    #600)."""
     assert ids(owner) == expected
 
 
