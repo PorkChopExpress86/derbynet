@@ -135,10 +135,10 @@ index 00000000..cab8987b
 +    expect(resolution).to_be_enabled()
 diff --git a/server/ui/tests/browser/probe_756_nostall.py b/server/ui/tests/browser/probe_756_nostall.py
 new file mode 100644
-index 00000000..81162a09
+index 00000000..d751a3b2
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_756_nostall.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,86 @@
 +"""#756's copies of test_replay_ring_rate.py's stall tests without their
 +cause, not for master: `git apply plan/notes/livestream-ring-probe.patch`
 +adds them. Each passes with a mutant its test fails on.
@@ -153,12 +153,19 @@ index 00000000..81162a09
 +  with the camera at the ring's 15 fps; they pass with
 +  `Math.max(frame_rate, track_rate)` and `REPLAY_MAX_FPS` made
 +  `frame_rate`.
++- test_copy_with_no_more_than_one_second_waiting is
++  test_a_ring_holds_no_more_than_one_second_of_frames with 15 frames
++  waiting, not 20; it passes with `var track_rate = 0;`.
++- test_copy_with_the_track_as_fast_as_the_ring is
++  test_a_ring_reads_one_second_of_a_slower_camera_at_its_own_rate with
++  the track saying the ring's 30 fps; it passes with
++  `Math.max(frame_rate, track_rate)` made `track_rate`.
 +
-+From server/, as #756's PR ran them:
++From server/, as #756's PR ran them, for the first:
 +
 +    tools/dev.sh --git-write uv run python tools/mutate.py --expect pass \\
 +        --file ui/static/ui/circular-frame-buffer.js \\
-+        --old 'maxBufferSize: Math.ceil(rate * TRACK_BUFFER_MS / 1000)' \\
++        --old 'maxBufferSize: Math.ceil(buffer_fps * TRACK_BUFFER_MS / 1000)' \\
 +        --new 'maxBufferSize: BURST' -- -m browser \\
 +        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-15-15]' \\
 +        'ui/tests/browser/probe_756_nostall.py::test_copy_without_the_stall[desktop-chromium-60-60]'
@@ -169,35 +176,54 @@ index 00000000..81162a09
 +from ui.tests.browser.test_replay_ring_rate import (
 +    LONGEST_GAP_MS,
 +    TOP_FPS,
++    assert_held_reads,
 +    drive,
 +    stall_of,
 +    stamps,
 +    step,
 +)
 +
++pytestmark = pytest.mark.chromium_only(reason="as test_replay_ring_rate.py")
 +
-+@pytest.mark.chromium_only(reason="as test_replay_ring_rate.py")
++
 +@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 +@pytest.mark.parametrize(("fps", "frames"), [(15, 15), (TOP_FPS, 60)])
 +def test_copy_without_the_stall(login, event, fps, frames):
 +    page = login("RaceCoordinator")
 +    first = stamps(0, 1, fps)
 +    held = stamps(1, frames, fps)
-+    found = drive(page, [step(first), step(held, wait_ms=100, stall_ms=LONGEST_GAP_MS)], fps=fps)
++    steps = [step(first), step(held, wait_ms=100, stall_ms=LONGEST_GAP_MS)]
++    found = drive(page, steps, fps=fps, track_fps=fps)
 +    read_at = found["read_at"]
 +    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
 +    assert found["kept"] == first + held, found
 +
 +
-+@pytest.mark.chromium_only(reason="as test_replay_ring_rate.py")
 +@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 +@pytest.mark.parametrize("track_fps", [15, 0])
 +def test_copy_at_the_rings_rate(login, event, track_fps):
 +    page = login("RaceCoordinator")
-+    first, held, steps = stall_of(15)
++    first, held, steps = stall_of(15, 15)
 +    found = drive(page, steps, track_fps=track_fps)
-+    read_at = found["read_at"]
-+    assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
++    assert_held_reads(found, held)
++    assert found["read"] == first + held, found
++
++
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_copy_with_no_more_than_one_second_waiting(login, event):
++    page = login("RaceCoordinator")
++    first, held, steps = stall_of(15, 15, reads=15, marker=True)
++    found = drive(page, steps, fps=15, track_fps=15)
++    assert_held_reads(found, held)
++    assert found["read"] == first + held + stamps(16, 1, 15), found
++
++
++@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
++def test_copy_with_the_track_as_fast_as_the_ring(login, event):
++    page = login("RaceCoordinator")
++    first, held, steps = stall_of(30, 30)
++    found = drive(page, steps, fps=30, track_fps=30)
++    assert_held_reads(found, held)
 +    assert found["read"] == first + held, found
 diff --git a/server/ui/tests/browser/probe_756_settings.py b/server/ui/tests/browser/probe_756_settings.py
 new file mode 100644

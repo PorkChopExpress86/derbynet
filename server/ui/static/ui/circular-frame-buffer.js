@@ -204,9 +204,9 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   function read_track_frames() {
     var track = stream.getVideoTracks()[0];
     var track_rate = track.getSettings().frameRate;
-    var rate = track_rate ? Math.max(frame_rate, track_rate) : REPLAY_MAX_FPS;
+    var buffer_fps = track_rate ? Math.max(frame_rate, track_rate) : REPLAY_MAX_FPS;
     var reader = new MediaStreamTrackProcessor(
-      {track: track, maxBufferSize: Math.ceil(rate * TRACK_BUFFER_MS / 1000)}).readable.getReader();
+      {track: track, maxBufferSize: Math.ceil(buffer_fps * TRACK_BUFFER_MS / 1000)}).readable.getReader();
     reads = true;
     read_ended = new Promise(function (ended) {
       (function read_next() {
