@@ -1089,6 +1089,52 @@ class PartOfOverNothing(IssueStandIn, unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, NO_ISSUE + '\n', ''))
 
 
+class HeldTicket(IssueStandIn, unittest.TestCase):
+    """A body that closes #61 while #61's own body has a `## Still open`
+    section is refused, as pr-merge refuses its merge (#48 retro)."""
+
+    def held(self, still_open):
+        (self.tmp / 'issue.md').write_text(ISSUE + f'\n## Still open\n\n{still_open}\n')
+
+    def test_766s_sentence_is_refused_and_passes_with_part_of(self):
+        self.held('- The owner\'s hosted run.')
+        sentence = 'The lead ticks it and closes #61 after this merges.\n'
+        done = self.check(evidence(KEYS) + sentence, link=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:],
+                         ['closes #61, whose body has a "## Still open" section, line 9: '
+                          'closes #61: pr-merge refuses the merge; write "Part of #61", and '
+                          'put a quoted keyword in backticks (#48 retro)'])
+        for passing in ('Part of #61. The lead ticks it after this merges.\n',
+                        'Part of #61. The lead ticks it and `closes #61` after this merges.\n'):
+            with self.subTest(passing=passing):
+                done = self.check(evidence(KEYS) + passing + '\n## Still open\n\n- x\n',
+                                  link=False)
+                self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                                 done.stdout + done.stderr)
+
+    def test_a_close_of_another_issue_or_repo_is_not_read_as_61s(self):
+        """--closes lets #62 close, and o/r#61 is another repo's #61, which
+        the foreign-close check alone refuses."""
+        self.held('- The owner\'s hosted run.')
+        part_of = 'Part of #61.\n\n## Still open\n\n- x\n'
+        done = self.check(evidence(KEYS) + 'Closes #62.\n' + part_of, '--closes', '62',
+                          link=False)
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+        done = self.check(evidence(KEYS) + 'Closes o/r#61.\n' + part_of, link=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual([line[:28] for line in done.stdout.splitlines()[1:]],
+                         ['closes another issue, line 9'])
+
+    def test_an_issue_still_open_with_no_line_holds_nothing(self):
+        """pr-merge holds an issue only when its Still open has a line."""
+        self.held('')
+        done = self.check(evidence(KEYS))
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
+
 class MissingBody(IssueStandIn, unittest.TestCase):
     def test_a_body_the_container_cannot_see_names_the_drafts_folder(self):
         """#670's implementer gave a body in the session scratchpad, which

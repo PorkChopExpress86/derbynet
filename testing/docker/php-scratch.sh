@@ -25,8 +25,10 @@
 # run-suite.sh builds, named after DERBYNET_PHP_IMAGES, or else
 # DERBYNET_TEST_PREFIX (default "derbynet-test").  Build them once from a
 # regular clone with
-#   testing/docker/run-suite.sh harness assets server
+#   testing/docker/run-suite.sh harness assets server clean
 # which the script prints, with the clone's path, when an image is missing.
+# Its clean step removes the server container and volume the server step
+# starts, and keeps the images: #48's build left t48php-server running.
 # This script reads them only; it removes its own container and volume, both
 # named after DERBYNET_TEST_PREFIX.  DERBYNET_PHP_IMAGES lets a run with a
 # prefix of its own use images built under another: #356 and #360 each
@@ -61,7 +63,7 @@ for image in "$HARNESS_IMAGE" "$SERVER_IMAGE"; do
   docker image inspect "$image" >/dev/null 2>&1 || {
     CLONE="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
     echo "No image $image.  Build the images from the regular clone with:" >&2
-    printf '  cd %q && DERBYNET_TEST_PREFIX=%q testing/docker/run-suite.sh harness assets server\n' \
+    printf '  cd %q && DERBYNET_TEST_PREFIX=%q testing/docker/run-suite.sh harness assets server clean\n' \
            "${CLONE:-$ROOT}" "$IMAGES" >&2
     exit 1
   }
