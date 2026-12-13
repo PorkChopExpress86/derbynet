@@ -7,11 +7,16 @@ round's recent row. The wrapper's copy runs with a stand-in `docker`, which
 keeps a file for each container and volume it has, and a stand-in
 `tools/dev.sh`, as test_standings_differential_wrapper.py does."""
 
+import json
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
+import threading
 import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -327,6 +332,157 @@ def test_two_racers_with_one_car_number_and_name_are_a_difference():
     assert_no_names(report.lines)
 
 
+# ----- both servers over HTTP -----
+
+
+class Fake:
+    """A server that answers action.php from recorded answers, PHP's with a
+    space before the JSON (R8), and records each action posted to it."""
+
+    def __init__(self, side, refuse=None, not_ready=0):
+        self.got = recorded(side)
+        self.space = " " if side == "PHP" else ""
+        self.posts = []
+        # The action that answers failure, and how many index.php reads fail.
+        self.refuse, self.not_ready = refuse, not_ready
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body):
+                data = (fake.space + json.dumps(body)).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                url = urllib.parse.urlsplit(self.path)
+                args = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
+                if url.path == "/index.php":
+                    fake.not_ready -= 1
+                    self.answer(500 if fake.not_ready >= 0 else 200, {})
+                elif args["query"] == "poll.results":
+                    self.answer(200, fake.got["results"][args["roundid"]])
+                elif args["query"] == "poll":
+                    self.answer(200, fake.got[args["values"]])
+                else:
+                    self.answer(200, fake.got[args["query"]])
+
+            def do_POST(self):
+                length = int(self.headers["Content-Length"])
+                args = dict(
+                    urllib.parse.parse_qsl(
+                        self.rfile.read(length).decode(), keep_blank_values=True
+                    )
+                )
+                fake.posts.append(args)
+                summary = "failure" if args["action"] == fake.refuse else "success"
+                outcome = {"summary": summary, "code": "no", "description": "refused"}
+                self.answer(200, {"outcome": outcome})
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+@pytest.fixture
+def fakes():
+    made = []
+
+    def make(side, **kwargs):
+        made.append(Fake(side, **kwargs))
+        return made[-1]
+
+    yield make
+    for fake in made:
+        fake.close()
+
+
+def compare_main(php, django):
+    return event_parity.main(
+        [
+            "compare",
+            "--php",
+            php.url,
+            "--django",
+            django.url,
+            "--php-database",
+            "/var/lib/derbynet/parity/derbynet.sqlite3",
+            "--event",
+            "parity",
+        ]
+    )
+
+
+LOGIN = {"action": "role.login", "name": "RaceCoordinator", "password": "doyourbest"}
+
+
+def test_compare_opens_each_side_as_the_ticket_says_and_exits_0(fakes, capsys):
+    php, django = fakes("PHP", not_ready=1), fakes("Django")
+
+    assert compare_main(php, django) == 0
+    setup, login, schema = php.posts
+    assert setup == {
+        "action": "setup.nodata",
+        "connection_string": "sqlite:/var/lib/derbynet/parity/derbynet.sqlite3",
+        "dbuser": "",
+        "dbpass": "",
+    }
+    assert login == LOGIN
+    assert schema == {"action": "database.execute", "script": "update-schema"}
+    login, setup = django.posts
+    assert login == LOGIN
+    assert setup == {"action": "setup.nodata", "ez-old": "parity"}
+    out = capsys.readouterr().out.splitlines()
+    assert "award Best in Show (overall): PHP car 102, Django car 102" in out
+    assert out[-1] == "event-parity: no differences"
+
+
+def test_a_refused_step_exits_1_and_says_which(fakes, capsys):
+    php, django = fakes("PHP"), fakes("Django", refuse="setup.nodata")
+
+    assert compare_main(php, django) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ("event-parity: Django: setup.nodata failed: no: refused\n")
+    assert captured.out == ""
+
+
+def test_a_server_that_never_answers_fails_without_waiting_on(monkeypatch):
+    """With no time left, the first refused read fails the wait."""
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) > 3:
+            raise AssertionError("the wait never gave up")
+
+    monkeypatch.setattr(event_parity, "READY_SECONDS", 0)
+    monkeypatch.setattr(event_parity.time, "sleep", sleep)
+    with pytest.raises(event_parity.Failed, match="PHP: no answer at"):
+        event_parity.Server("PHP", f"http://127.0.0.1:{port}").wait()
+    assert sleeps == []
+
+
+def test_the_password_is_the_role_s_line_with_a_colon(monkeypatch, tmp_path):
+    passwords = tmp_path / "passwords"
+    passwords.write_text("RaceCoordinator\nTimer:x\nRaceCoordinator:pw\n")
+    monkeypatch.setattr(event_parity, "PASSWORDS", passwords)
+
+    assert event_parity.password("RaceCoordinator") == "pw"
+    with pytest.raises(event_parity.Failed, match="no password for Photo"):
+        event_parity.password("Photo")
+
+
 # ----- --control -----
 
 
@@ -410,10 +566,12 @@ case "$1" in
     for c in "${@:2}"; do [[ "$c" == -* ]] || rm -f "$state/container-$c"; done ;;
   exec)
     case " $* " in
+      *" curl "*) [ -z "${STUB_NOT_READY:-}" ] ;;
       *" import_derbynet "*)
         printf '%s\\n' "$STUB_IMPORT_OUT"
         exit "${STUB_IMPORT_STATUS:-0}" ;;
-    esac ;;
+    esac
+    exit ;;
   port) echo 127.0.0.1:40001 ;;
 esac
 exit 0
@@ -467,9 +625,11 @@ def wrapper(tmp_path):
             self.state, self.log = state, log
             self.mark = tmp_path / "rm-started"
 
+        path = f"{bin_}:{os.environ['PATH']}"
+
         def env(self, **extra):
             return {
-                "PATH": f"{bin_}:{os.environ['PATH']}",
+                "PATH": self.path,
                 "DERBYNET_TEST_PREFIX": "tp",
                 "STUB_LOG": str(log),
                 "STUB_STATE": str(state),
@@ -542,6 +702,29 @@ def test_a_run_starts_both_servers_on_picked_ports_and_removes_them(wrapper):
         "dev.sh --network host uv run python tools/event_parity.py compare "
     )
     assert "--php http://127.0.0.1:40001 --django http://127.0.0.1:40001" in compare[0]
+    # The source has a racers/ folder and no cars/ folder.
+    photos = [c for c in wrapper.calls("docker cp") if "derbynet.sqlite3" not in c]
+    racers = wrapper.database.parent / "racers"
+    php, django = photos
+    assert php == f"docker cp -q {racers} {PHP_COPY}/racers"
+    assert django == f"docker cp -q {racers} tp-parity-django:/tmp/parity/racers"
+
+
+def test_a_django_server_that_never_answers_exits_1_and_removes_everything(
+    wrapper, tmp_path
+):
+    """Its wait sleeps through a stand-in `sleep` that returns at once."""
+    fast = tmp_path / "fast"
+    fast.mkdir()
+    (fast / "sleep").write_text("#! /bin/bash\n")
+    (fast / "sleep").chmod(0o755)
+    result = wrapper(STUB_NOT_READY="1", PATH=f"{fast}:{wrapper.path}")
+
+    assert result.returncode == 1
+    assert "event-parity.sh: the Django server never answered" in result.stderr
+    assert not any("import_derbynet" in c for c in wrapper.calls("docker exec"))
+    assert started(wrapper)[0] == STARTED
+    assert wrapper.left() == []
 
 
 def test_the_import_prints_its_counts_and_no_finding_s_detail(wrapper):
@@ -621,7 +804,8 @@ def test_exit_2_before_any_container(wrapper, case, args, extra, message):
     result = wrapper(*(args or ()), **extra)
 
     assert result.returncode == 2
-    assert message in result.stderr
+    (line,) = result.stderr.splitlines()
+    assert message in line
     assert wrapper.calls("docker run") == [] and wrapper.calls("docker volume") == []
     assert wrapper.calls("dev.sh") == []
 
