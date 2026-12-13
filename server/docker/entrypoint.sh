@@ -13,6 +13,10 @@ set -euo pipefail
 
 log() { echo "derbynet: $*" >&2; }
 die() { log "$*"; exit 1; }
+# 2147483647 is the largest id `docker exec -u` takes on Docker 29 (runc
+# 1.5.3), by name or by number, and the guides run manage.py with `docker
+# exec -u derbynet` (D152, #581).
+in_id_range() { [[ "$1" =~ ^[0-9]{1,10}$ ]] && (( 10#$1 <= 2147483647 )); }
 
 [ "$(id -u)" = 0 ] || die "the entrypoint must start as root; it runs the server as the derbynet user"
 
@@ -65,9 +69,10 @@ prefix="${prefix%"${prefix##*[!/]}"}"
 # belong to that user on a bind mount and a named volume alike.
 # DERBYNET_UID and DERBYNET_GID set them.  When both are unset and the data
 # folder belongs to a user other than root, as a bind mount the user made
-# does, derbynet takes that owner.  Otherwise it keeps the image's own ids,
-# which the Dockerfile writes to /opt/derbynet/derbynet-ids.  An empty value,
-# as compose.yaml passes for a line .env lacks, counts as unset.
+# does, derbynet takes that owner, and the start stops when the uid or gid it
+# would take is past 2147483647 (D162).  Otherwise it keeps the image's own
+# ids, which the Dockerfile writes to /opt/derbynet/derbynet-ids.  An empty
+# value, as compose.yaml passes for a line .env lacks, counts as unset.
 
 # derbynet_ids <owner uid> <owner gid> <image uid> <image gid>: prints the uid
 # and gid derbynet runs as, from DERBYNET_UID and DERBYNET_GID or the data
@@ -91,15 +96,17 @@ derbynet_ids() {
             # The refusal of gid 0 is for DERBYNET_GID alone.
             [ "$2" = 0 ] || gid="$2"
         fi
+        # An owner past the range stops, as the variables do, rather than
+        # run as a user `docker exec -u` cannot reach (D162, #600).  Root's
+        # folder keeps the image's ids, whatever its gid.
+        in_id_range "$uid" && in_id_range "$gid" \
+            || die "the data folder belongs to uid $1 (gid $2), past the 1 to 2147483647 range of ids 'docker exec -u' takes on Docker 29. Set DERBYNET_UID and DERBYNET_GID to your own user's, as 'id -u' and 'id -g' print them, or give the folder to that user."
         echo "$uid $gid"
         return 0
     fi
     for name in DERBYNET_UID DERBYNET_GID; do
         value="${!name}"
-        # 2147483647 is the largest id `docker exec -u` takes on Docker 29
-        # (runc 1.5.3), by name or by number, and the guides run manage.py
-        # with `docker exec -u derbynet` (D152, #581).
-        [[ "$value" =~ ^[0-9]{1,10}$ ]] && (( 10#$value <= 2147483647 )) \
+        in_id_range "$value" \
             || die "$name must be a whole number from 1 to 2147483647, as 'id -u' and 'id -g' print them, not '$value'"
         (( 10#$value != 0 )) \
             || die "$name=$value is root's id, and the image refuses to run the server as root. Set it to your own user's, as 'id -u' and 'id -g' print them."

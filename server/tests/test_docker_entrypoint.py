@@ -28,8 +28,9 @@ def shell_function(name: str) -> str:
 
 
 def run(name: str, args: list[str], env: dict[str, str] | None = None):
-    """`name args...` under the entrypoint's shell options, with its log()
-    and die(), and only the given DERBYNET_UID and DERBYNET_GID."""
+    """`name args...` under the entrypoint's shell options, with its log(),
+    die() and in_id_range(), and only the given DERBYNET_UID and
+    DERBYNET_GID."""
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -39,7 +40,7 @@ def run(name: str, args: list[str], env: dict[str, str] | None = None):
     log_die = "\n".join(
         line
         for line in ENTRYPOINT.read_text().splitlines()
-        if line.startswith(("log() ", "die() "))
+        if line.startswith(("log() ", "die() ", "in_id_range() "))
     )
     return subprocess.run(
         [
@@ -104,6 +105,48 @@ def test_an_owner_in_roots_group_keeps_the_image_gid():
 def test_ids_in_the_range_pass_as_numbers(uid, gid, expected):
     """The range's ends, and a leading zero, which usermod gets without."""
     assert ids(("0", "0"), {"DERBYNET_UID": uid, "DERBYNET_GID": gid}) == expected
+
+
+@pytest.mark.parametrize(
+    ("owner", "expected"),
+    [
+        (("2147483647", "4322"), "2147483647 4322"),
+        (("4321", "2147483647"), "4321 2147483647"),
+        # Root's folder keeps the image's ids, which `docker exec -u` takes,
+        # whatever its gid.
+        (("0", "2147483648"), "999 998"),
+    ],
+)
+def test_with_both_unset_an_owner_at_the_range_end_is_taken(owner, expected):
+    """D162: 2147483647 is the largest id an owner may have, as uid and as
+    gid; one the image would not take does not count."""
+    assert ids(owner) == expected
+
+
+OWNER_LINE = (
+    "derbynet: the data folder belongs to uid {} (gid {}), past the 1 to "
+    "2147483647 range of ids 'docker exec -u' takes on Docker 29. Set "
+    "DERBYNET_UID and DERBYNET_GID to your own user's, as 'id -u' and 'id -g' "
+    "print them, or give the folder to that user.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("owner", "line"),
+    [
+        (("2147483648", "4322"), OWNER_LINE.format("2147483648", "4322")),
+        (("4321", "2147483648"), OWNER_LINE.format("4321", "2147483648")),
+        (("2147483648", "0"), OWNER_LINE.format("2147483648", "0")),
+        (("3000000000", "3000000000"), OWNER_LINE.format("3000000000", "3000000000")),
+    ],
+)
+def test_with_both_unset_an_owner_past_the_range_stops_with_one_line(owner, line):
+    """D162: an owner past 2147483647, as uid or as gid, stops the start
+    rather than run as a user `docker exec -u` cannot reach (#600)."""
+    done = run("derbynet_ids", [*owner, *IMAGE_IDS])
+    assert done.returncode == 1
+    assert done.stdout == ""
+    assert done.stderr == line
 
 
 ROOT_LINE = (
