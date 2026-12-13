@@ -104,9 +104,11 @@ class UnfinishedRuns(unittest.TestCase):
 
     def test_a_parity_check_push_run_is_left_out_as_pr_wait_leaves_its_checks_out(self):
         done = self.unfinished([run(1, 'parity', 'in_progress', 'push'),
-                                run(2, 'parity', 'in_progress', 'workflow_dispatch')])
+                                run(2, 'parity', 'in_progress', 'workflow_dispatch'),
+                                run(3, 'server', 'in_progress', 'push')])
         self.assertEqual(done.stdout,
-                         f'unfinished .github/workflows/parity.yml in_progress {RUNS_URL}2\n')
+                         f'unfinished .github/workflows/parity.yml in_progress {RUNS_URL}2\n'
+                         f'unfinished .github/workflows/server.yml in_progress {RUNS_URL}3\n')
 
     def test_runs_gh_cannot_read_fail_naming_the_commit(self):
         done = self.unfinished(None)
