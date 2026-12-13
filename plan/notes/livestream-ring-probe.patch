@@ -58,10 +58,10 @@ index 00000000..61f45734
 +        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..840ba0c4
+index 00000000..5eca7099
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,562 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -122,6 +122,22 @@ index 00000000..840ba0c4
 +prints, for the windows' frames, the gaps between their timestamps beside
 +the gaps between their reads, and how many a limiter by read time and one
 +by timestamp refuse, replayed over the ring's reads (`timestamps()`).
++
++#756 added an observer: a second MediaStreamTrackProcessor on a clone of
++the ring's track, with a buffer of 1000 frames, which logs the
++VideoFrame.timestamp of every frame the track delivered (`observed`),
++and the ring's processor's maxBufferSize (`buffer`). Its runs were
++`-e PROBE_SIZES=1280x720,320x240`, `--loops 64` and `--count 96`, with
++`-e PROBE_LOG=var/probe-756/probe1.jsonl` at the base and
++`var/probe-756/probe2.jsonl` at the fix, and
++
++    tools/dev.sh uv run python ui/tests/browser/probe_livestream_ring.py \\
++        LOG --delivered
++
++prints, for each arm, the frames the camera delivered in the windows
++beside the frames the ring read, where the ones it missed were, and
++whether the frames missing in a stall are the older ones of the stall,
++as a processor buffer of 2 frames would drop them (`delivered()`).
 +"""
 +
 +import json
@@ -151,12 +167,27 @@ index 00000000..840ba0c4
 +COUNTERS = """(() => {
 +  const p = window.__ring_probe = {reads: [], captures: [], encodes: [], outputs: [], kept: [],
 +                                   windows: [], configured: [], stamped: [], taken: [],
-+                                   processors: 0};
++                                   observed: [], buffers: [], processors: 0};
 +  const MSTP = window.MediaStreamTrackProcessor;
 +  if (MSTP) {
 +    window.MediaStreamTrackProcessor = function (init) {
 +      const inner = new MSTP(init);
 +      const index = ++p.processors;
++      p.buffers.push(init.maxBufferSize);
++      // #756: an observer of the camera's frames, on a clone of the ring's
++      // track, with a buffer of 1000 frames, which no stall fills, so it reads
++      // every frame the track delivered, by its VideoFrame.timestamp,
++      // whatever the ring's processor drops.
++      const clone = init.track.clone();
++      const seen = new MSTP({track: clone, maxBufferSize: 1000}).readable.getReader();
++      (function look() {
++        seen.read().then((res) => {
++          if (res.done) return;
++          p.observed.push([performance.now(), res.value.timestamp, index]);
++          res.value.close();
++          look();
++        }, () => {});
++      })();
 +      return {readable: {getReader() {
 +        const r = inner.readable.getReader();
 +        return {
@@ -169,7 +200,11 @@ index 00000000..840ba0c4
 +              return res;
 +            });
 +          },
-+          cancel() { return r.cancel(); },
++          cancel() {
++            seen.cancel().catch(() => {});
++            clone.stop();
++            return r.cancel();
++          },
 +        };
 +      }}};
 +    };
@@ -253,6 +288,18 @@ index 00000000..840ba0c4
 +      const last = before.length ? before[before.length - 1][2] : 0;
 +      return p.stamped.filter((r) => r[2] == last)
 +        .map((r) => [r[0], r[1] / 1000, taken.has(r[1])]);
++    })(),
++    // #756: every frame the observer read of that processor's track, as
++    // [read time, VideoFrame.timestamp in ms], and that processor's
++    // maxBufferSize.
++    observed: (() => {
++      const before = p.stamped.filter((r) => r[0] <= w[1]);
++      const last = before.length ? before[before.length - 1][2] : 0;
++      return p.observed.filter((r) => r[2] == last).map((r) => [r[0], r[1] / 1000]);
++    })(),
++    buffer: (() => {
++      const before = p.stamped.filter((r) => r[0] <= w[1]);
++      return before.length ? p.buffers[before[before.length - 1][2] - 1] : null;
 +    })(),
 +  };
 +}"""
@@ -434,10 +481,146 @@ index 00000000..840ba0c4
 +    print(f"refused, read gap ms:         {steps(ref_read, edges)}")
 +
 +
++# A gap between two of the ring's reads this long or longer is a stall:
++# more than 2 frames of a 15 fps camera come in it.
++STALL_MS = 150
++# Reads closer than this after a stall are its burst: the frames the
++# processor held, read one after another.
++BURST_MS = 20
++
++
++def camera_rate(x) -> int:
++    return int(arm(x).partition("@")[2] or 15)
++
++
++def window_frames(x):
++    """The ring's reads of window `x`, as indices into its `stamped`, and
++    the timestamps the observer saw from the window's first read's to its
++    last's."""
++    lo, hi = x["window"]
++    rows = x["stamped"]
++    inside = [i for i, r in enumerate(rows) if lo <= r[0] <= hi]
++    if len(inside) < 2:
++        return inside, []
++    first, last = rows[inside[0]][1], rows[inside[-1]][1]
++    seen = sorted({d[1] for d in x["observed"] if first <= d[1] <= last})
++    return inside, seen
++
++
++def stalls_of(x, inside):
++    """Each stall in window `x`: the frames the observer saw from the read
++    before it to the burst's last read, the burst's reads, and the frames
++    the ring missed of those."""
++    rows = x["stamped"]
++    found = []
++    for i in inside:
++        if i == 0 or rows[i][0] - rows[i - 1][0] < STALL_MS:
++            continue
++        j = i
++        while j + 1 < len(rows) and rows[j + 1][0] - rows[j][0] < BURST_MS:
++            j += 1
++        burst = [r[1] for r in rows[i : j + 1]]
++        held = sorted({d[1] for d in x["observed"] if rows[i - 1][1] < d[1] <= rows[j][1]})
++        found.append(
++            {
++                "gap": rows[i][0] - rows[i - 1][0],
++                "frames": held,
++                "burst": burst,
++                "missed": sorted(set(held) - set(burst)),
++            }
++        )
++    return found
++
++
++def delivered(path: Path):
++    """#756: for each arm, the frames the observer saw the track deliver in
++    the windows, beside the ones the ring read, and where each frame the
++    ring missed was: in a stall, among the older frames of it (every one
++    before the stall's first read) or not, or elsewhere; and the frames
++    missing from what the observer saw, lost before the track by the
++    camera's rate. Then each window that failed, and the longest gap
++    between the ring's reads."""
++    lines = [json.loads(line) for line in path.read_text().splitlines()]
++    lines = [x for x in lines if "observed" in x]
++    for size in sorted({arm(x) for x in lines}):
++        cases = [x for x in lines if arm(x) == size]
++        interval = 1000 / camera_rate(cases[0])
++        totals = dict.fromkeys(
++            ["seen", "read", "missed", "older", "not_older", "elsewhere", "before_track"], 0
++        )
++        stall_count = stalls_missing = stalls_older = 0
++        bursts, longest, rows_out = {}, 0, []
++        for x in cases:
++            inside, seen = window_frames(x)
++            read = {x["stamped"][i][1] for i in inside}
++            missed = set(seen) - read
++            stalls = stalls_of(x, inside)
++            at_stall = set()
++            older = not_older = 0
++            for st in stalls:
++                stall_count += 1
++                bursts[len(st["burst"])] = bursts.get(len(st["burst"]), 0) + 1
++                if st["missed"]:
++                    stalls_missing += 1
++                    if max(st["missed"]) < min(st["burst"]):
++                        stalls_older += 1
++                        older += len(st["missed"])
++                    else:
++                        not_older += len(st["missed"])
++                at_stall |= set(st["missed"])
++            before_track = sum(
++                max(0, round((b - a) / interval) - 1) for a, b in zip(seen, seen[1:])
++            )
++            gaps = [x["stamped"][i][0] - x["stamped"][i - 1][0] for i in inside if i]
++            gap = max(gaps, default=0)
++            longest = max(longest, gap)
++            window = {
++                "seen": len(seen),
++                "read": len(read & set(seen)),
++                "missed": len(missed),
++                "older": older,
++                "not_older": not_older,
++                "elsewhere": len(missed - at_stall),
++                "before_track": before_track,
++            }
++            for k in totals:
++                totals[k] += window[k]
++            if x["result"] != "pass":
++                rows_out.append((x, window, gap))
++        failed = len(rows_out)
++        print(
++            f"{size}: {len(cases)} windows, {failed} failed, buffer"
++            f" {sorted({x.get('buffer') for x in cases}, key=str)}, longest read gap"
++            f" {longest:.0f} ms"
++        )
++        print(
++            f"  observer saw {totals['seen']} frames, the ring read {totals['read']},"
++            f" missed {totals['missed']}: {totals['older']} older ones of a stall,"
++            f" {totals['not_older']} in a stall not all older, {totals['elsewhere']}"
++            f" elsewhere; {totals['before_track']} lost before the track"
++        )
++        print(
++            f"  {stall_count} stalls of {STALL_MS} ms or more, {stalls_missing} with"
++            f" frames missed, {stalls_older} of those with every missed frame older"
++            f" than the stall's reads; reads a stall's burst: {dict(sorted(bursts.items()))}"
++        )
++        for x, w, gap in sorted(rows_out, key=lambda r: r[1]["read"] - r[1]["seen"]):
++            print(
++                f"  {x['result']} {x['click']} {x['delivered']} recorded {x['recorded']}:"
++                f" seen {w['seen']} read {w['read']} missed {w['missed']}"
++                f" (older {w['older']}, not older {w['not_older']}, elsewhere"
++                f" {w['elsewhere']}), before track {w['before_track']}, refused"
++                f" {x['reads'] - x['captures']}, dropped {x['captures'] - x['encodes']},"
++                f" longest read gap {gap:.0f} ms, load {x['load'][0]:.1f}"
++            )
++
++
 +if __name__ == "__main__":
 +    if len(sys.argv) == 3 and sys.argv[2] == "--timestamps":
 +        timestamps(Path(sys.argv[1]))
++    elif len(sys.argv) == 3 and sys.argv[2] == "--delivered":
++        delivered(Path(sys.argv[1]))
 +    elif len(sys.argv) == 2:
 +        summary(Path(sys.argv[1]))
 +    else:
-+        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps]")
++        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps | --delivered]")
