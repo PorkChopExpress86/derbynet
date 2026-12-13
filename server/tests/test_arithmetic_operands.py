@@ -65,11 +65,14 @@ KNOWN = {
         "server/docker/ci/guide-commands.sh",
         "before",
     ): "events prints Event.objects.count()",
-    ("server/docker/entrypoint.sh", "value"): (
-        "=~ ^[0-9]{1,10}$ above it, and each read is 10#$value, so no octal"
+    ("server/docker/entrypoint.sh", "1"): (
+        "in_id_range checks =~ ^[0-9]{1,10}$ before it reads 10#$1, so no octal"
     ),
-    ("server/docker/entrypoint.sh", "uid"): "checked as `value` by =~ ^[0-9]{1,10}$",
-    ("server/docker/entrypoint.sh", "gid"): "checked as `value` by =~ ^[0-9]{1,10}$",
+    ("server/docker/entrypoint.sh", "value"): (
+        "in_id_range above it, and each read is 10#$value, so no octal"
+    ),
+    ("server/docker/entrypoint.sh", "uid"): "checked as `value` by in_id_range",
+    ("server/docker/entrypoint.sh", "gid"): "checked as `value` by in_id_range",
 }
 NAME = r"[A-Za-z_]\w*"
 # A name, or a positional parameter's digit: `$1` reads the command line.
@@ -97,6 +100,9 @@ REASON_IN_CODE = {
     ("server/tools/load-lock-line.sh", "${last%%.*}"): re.compile(
         r"ENTRY_NAME='\^\[0-9\]\{10\}\\\.\[0-9\]\+\$'\n(?s:.*)"
         r"\[\[ \$\{entry##\*/\} =~ \$ENTRY_NAME \]\] \|\| continue"
+    ),
+    ("server/docker/entrypoint.sh", "1"): re.compile(
+        r'in_id_range\(\) \{ \[\[ "\$1" =~ \^\[0-9\]\{1,10\}\$ \]\] && \(\( 10#\$1 '
     ),
 }
 

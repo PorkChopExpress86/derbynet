@@ -1448,7 +1448,7 @@ def test_every_awk_of_the_repos_scripts_is_read_or_named():
     awk_programs() reads, or is named here with why it is not
     (plan/AGENT-BRIEF.md: a reader of the repo's own source)."""
     unread = {
-        ("server/docker/ci/checks.sh", 481): "a program in double quotes",
+        ("server/docker/ci/checks.sh", 482): "a program in double quotes",
         ("server/docker/ci/host-ports.sh", 4): "a comment",
         ("server/docker/ci/host-ports.sh", 14): "a comment",
     }
