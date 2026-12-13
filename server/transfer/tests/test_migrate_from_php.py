@@ -563,6 +563,8 @@ def test_the_photos_no_racer_shows_come_too(tmp_path):
     folder = install.add_event("2024", "Bears", photos_outside=usb)
     (usb / "unassigned.jpg").write_bytes(b"on the usb drive")
     (folder / "racers" / "left-behind.jpg").write_bytes(b"in the event folder")
+    # A stale copy in the event folder leaves the photo the racer shows.
+    (folder / "racers" / "head-111.jpg").write_bytes(b"stale copy")
     pack = install.data_dir / "2023" / "Pack 1"
     (pack / "racers" / "unassigned.jpg").write_bytes(b"pack headshot")
     (pack / "cars" / "unassigned-car.jpg").write_bytes(b"pack car")
@@ -572,6 +574,7 @@ def test_the_photos_no_racer_shows_come_too(tmp_path):
     bears = event_files(Event.objects.get(name="Bears"), "racers")
     assert bears["unassigned.jpg"] == b"on the usb drive"
     assert bears["left-behind.jpg"] == b"in the event folder"
+    assert bears["head-111.jpg"] == (usb / "head-111.jpg").read_bytes()
     assert set(bears) == {
         "head-101.jpg",
         "head-111.jpg",
