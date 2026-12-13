@@ -110,8 +110,12 @@ def test_each_layout_imports_its_events_roles_and_files(
 ):
     install = php_install(tmp_path, layout)
 
-    migrate(install)
+    out = migrate(install)
 
+    assert (
+        f"Imported 5 roles from {install.config_dir / 'config-roles.inc'}."
+        in out.splitlines()
+    )
     events = {event.name: event for event in Event.objects.all()}
     assert set(events) == {"Pack 1", "Webelos"}
     assert SiteState.objects.get().active_event == events["Pack 1"]

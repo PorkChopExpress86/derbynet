@@ -237,8 +237,8 @@ class Command(BaseCommand):
                 f" {earlier!r} exists from an earlier run"
             )
             return
-        self.stdout.write(f"roles from {roles}:")
         if dry_run:
+            self.stdout.write(f"roles from {roles}:")
             call_command("import_roles", str(roles), "--dry-run", stdout=self.stdout)
 
     def _show_shared(self, own_config):
@@ -280,6 +280,7 @@ class Command(BaseCommand):
     def _import_roles(self, plans):
         roles = self.config_dir / "config-roles.inc"
         if roles.exists() and not any(plan.exists for plan in plans):
+            self.stdout.write(f"roles from {roles}:")
             call_command("import_roles", str(roles), stdout=self.stdout)
 
     def _import_event(self, plan):
