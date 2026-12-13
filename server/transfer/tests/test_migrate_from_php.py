@@ -1,0 +1,548 @@
+"""`manage.py migrate_from_php` (#763): a PHP install's events, roles and
+files, from each installer's layout (`php_layouts`)."""
+
+import io
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+from django.core.management import CommandError, call_command
+
+from accounts.models import Role
+from accounts.permissions import Perm
+from accounts.services import change_password
+from core.models import Event, RaceSettings, RaceState, SiteState
+from core.services import event_dir, new_event
+from roster.models import Racer
+
+from .php_layouts import LAYOUTS, config_database, php_install
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def django_config_dir(settings, tmp_path):
+    """This server's config dir, where the shared images, slides and
+    config-url go."""
+    settings.CONFIG_DIR = tmp_path / "django-config"
+    settings.CONFIG_DIR.mkdir()
+    return settings.CONFIG_DIR
+
+
+def migrate(install, *args, data_dir=True):
+    out = io.StringIO()
+    extra = ["--data-dir", str(install.data_dir)] if data_dir else []
+    call_command("migrate_from_php", str(install.config_dir), *extra, *args, stdout=out)
+    return out.getvalue()
+
+
+def refused(install, *args, data_dir=True):
+    with pytest.raises(CommandError) as raised:
+        migrate(install, *args, data_dir=data_dir)
+    message = str(raised.value)
+    assert "\n" not in message
+    return message
+
+
+def files(root):
+    """Every file under `root`, with its bytes."""
+    root = Path(root)
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def written_state(settings):
+    """What a run could write: the events, the roles, and the files."""
+    return (
+        list(Event.objects.values_list("name", "read_only")),
+        SiteState.objects.filter(pk=1).values_list("active_event", flat=True).first(),
+        list(Role.objects.values_list("name", "password_hash", "permissions")),
+        files(settings.DATA_DIR),
+        files(settings.CONFIG_DIR),
+    )
+
+
+def logs_in(client, name, password):
+    reply = client.post(
+        "/action.php", {"action": "role.login", "name": name, "password": password}
+    )
+    return json.loads(reply.content)["outcome"]["code"] == "success"
+
+
+def event_files(event, folder):
+    return files(Path(RaceSettings.for_event(event).photo_directory).parent / folder)
+
+
+def assert_event_imported(event, name):
+    """The event's photos, video, log, images and slides, from the v10
+    fixture's photos and the files `php_layouts` writes."""
+    assert set(event_files(event, "racers")) == {
+        "head-101.jpg",
+        "head-111.jpg",
+        "0-cropped/head-101.jpg",
+    }
+    assert set(event_files(event, "cars")) == {"car-101.jpg"}
+    headshots = Racer.objects.filter(event=event).exclude(headshot="")
+    assert set(headshots.values_list("headshot", flat=True)) == {
+        "0-cropped/head-101.jpg",
+        "head-111.jpg",
+    }
+    race_settings = RaceSettings.for_event(event)
+    assert files(race_settings.video_directory) == {
+        f"{name} heat 1.mkv": f"video of {name}".encode()
+    }
+    assert files(race_settings.logs_directory) == {
+        "timer.log": f"timer log of {name}".encode()
+    }
+    folder = event_dir(event.slug)
+    assert files(folder / "imagery") == {"emblem.png": f"emblem of {name}".encode()}
+    assert files(folder / "slides") == {"01-welcome.jpg": f"slide of {name}".encode()}
+
+
+@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_each_layout_imports_its_events_roles_and_files(
+    tmp_path, client, django_config_dir, layout
+):
+    install = php_install(tmp_path, layout)
+
+    migrate(install)
+
+    events = {event.name: event for event in Event.objects.all()}
+    assert set(events) == {"Pack 1", "Webelos"}
+    assert SiteState.objects.get().active_event == events["Pack 1"]
+    # PHP's `write_config_roles_file()` masks, in its order.
+    roles = Role.objects.all()
+    assert [role.name for role in roles] == [
+        "",
+        "Timer",
+        "Photo",
+        "RaceCrew",
+        "RaceCoordinator",
+    ]
+    assert {role.name: role.permissions for role in roles} == {
+        "": Perm.VIEW_RACE_RESULTS,
+        "Timer": Perm.TIMER_MESSAGE,
+        "Photo": Perm.PHOTO_UPLOAD,
+        "RaceCrew": Perm.VIEW_RACE_RESULTS
+        | Perm.VIEW_AWARDS
+        | Perm.CHECK_IN_RACERS
+        | Perm.REVERT_CHECK_IN
+        | Perm.ASSIGN_RACER_IMAGE
+        | Perm.JUDGING
+        | Perm.PHOTO_UPLOAD
+        | Perm.EDIT_RACER
+        | Perm.REGISTER_NEW_RACER,
+        "RaceCoordinator": -1,
+    }
+    for name, password in [
+        ("Photo", "flashbulb"),
+        ("RaceCrew", "murphy"),
+        ("RaceCoordinator", "doyourbest"),
+    ]:
+        assert Role.objects.named(name).check_password(password)
+    for name, event in events.items():
+        assert_event_imported(event, name)
+    assert files(django_config_dir) == {
+        "imagery/shared.png": b"shared image",
+        "slides/shared-01.jpg": b"shared slide",
+    }
+
+
+@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_a_dry_run_names_what_it_found_and_writes_nothing(tmp_path, settings, layout):
+    install = php_install(tmp_path, layout)
+    (install.config_dir / "config-url").write_text("https://derby.example.org/\n")
+    (install.config_dir / "settings.lock").write_text("")
+    (install.config_dir / "kiosks").mkdir()
+    (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
+    before = written_state(settings)
+
+    out = migrate(install, "--dry-run")
+
+    assert written_state(settings) == before
+    lines = out.splitlines()
+    sqlite = install.written("2023", "Pack 1", "derbynet.sqlite3")
+    how = (
+        "the path exists as written"
+        if layout == "docker"
+        else "by the tail 2023/Pack 1/derbynet.sqlite3"
+    )
+    pack = install.data_dir / "2023" / "Pack 1"
+    webelos = install.data_dir / "2022" / "Webelos"
+    expected = [
+        f"active event: 2023/Pack 1, the SQLite file {sqlite!r} that"
+        f" config-database.inc names, matched {how}",
+        f"event 'Pack 1', active: {pack / 'derbynet.sqlite3'}: import",
+        f"  photo-directory {install.written('2023', 'Pack 1', 'racers')!r}:"
+        f" {'as written' if layout == 'docker' else 'under the data dir'}:"
+        f" {pack / 'racers'}, 3 files",
+        f"  video-directory {install.written('videos', '2023', 'Pack 1')!r}:"
+        f" {'as written' if layout == 'docker' else 'under the data dir'}:"
+        f" {install.data_dir / 'videos' / '2023' / 'Pack 1'}, 1 files",
+        f"  imagery/: {pack / 'imagery'}, 1 files",
+        f"  slides/: {pack / 'slides'}, 1 files",
+        f"event 'Webelos': {webelos / 'derbynet.sqlite3'}: import",
+        f"roles from {install.config_dir / 'config-roles.inc'}:",
+        f"shared imagery/: {install.config_dir / 'imagery'}, 1 files",
+        f"shared slides/: {install.config_dir / 'slides'}, 1 files",
+        "config-url: 'https://derby.example.org/'",
+        "settings.lock: found. Set DERBYNET_LOCK_SETTINGS=1 in this server's"
+        " environment to lock the settings, as it did.",
+        f"custom kiosk page {install.config_dir / 'kiosks' / 'fireworks.kiosk'}:"
+        " not imported, since kiosk pages are built in only (D10)",
+        "Dry run: nothing was written.",
+    ]
+    for line in expected:
+        assert line in lines, f"{line!r} not in\n{out}"
+    # `import_roles --dry-run`'s line for each role.
+    assert any(
+        line.startswith("'RaceCoordinator' ")
+        and line.endswith(" -1  password, interactive, post-setup")
+        for line in lines
+    )
+    gone = "E:\\logs" if layout == "windows" else "/mnt/old-usb/logs"
+    assert (
+        f"  logs-directory {gone!r}: not found; the event folder's own:"
+        f" {pack / 'logs'}, 1 files"
+    ) in lines
+    assert (
+        f"  car-photo-directory {install.written('2023', 'Pack 1', 'cars')!r}:"
+        f" {'as written' if layout == 'docker' else 'under the data dir'}:"
+        f" {pack / 'cars'}, 1 files"
+    ) in lines
+
+
+def test_without_config_database_every_event_imports_and_none_is_marked(
+    tmp_path, settings
+):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "config-database.inc").unlink()
+    racing_here = new_event("Already here")
+
+    out = migrate(install)
+
+    assert (
+        f"no {install.config_dir / 'config-database.inc'}: importing every event"
+        " folder, and marking none active beyond the first event on an empty server"
+    ) in out.splitlines()
+    assert sorted(Event.objects.values_list("name", flat=True)) == [
+        "Already here",
+        "Pack 1",
+        "Webelos",
+    ]
+    assert SiteState.objects.get().active_event == racing_here
+    assert not Event.objects.filter(read_only=True).exists()
+
+
+def test_without_config_database_on_an_empty_server_the_first_import_is_active(
+    tmp_path,
+):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "config-database.inc").unlink()
+    migrate(install)
+    # `list_standard_configs()` order: the latest year first.
+    assert SiteState.objects.get().active_event.name == "Pack 1"
+
+
+def test_a_config_database_it_cannot_read_stops_and_writes_nothing(tmp_path, settings):
+    install = php_install(tmp_path, "debian")
+    config = install.config_dir / "config-database.inc"
+    config.write_text("<?php $db = new PDO($dsn, '', ''); ?>")
+    before = written_state(settings)
+
+    assert refused(install) == (
+        f"cannot read {config}: it gives the database no connection string"
+    )
+    assert written_state(settings) == before
+
+
+def test_a_database_that_is_not_sqlite_stops_and_writes_nothing(tmp_path, settings):
+    install = php_install(tmp_path, "windows")
+    config = install.config_dir / "config-database.inc"
+    config.write_text(
+        config_database("", False).replace(
+            "'sqlite:'", "'odbc:DSN=GrandPrix;Exclusive=NO'"
+        )
+    )
+    before = written_state(settings)
+
+    assert refused(install) == (
+        f"{config} names the database 'odbc:DSN=GrandPrix;Exclusive=NO', which"
+        " is not sqlite:. MS Access and ODBC databases are not imported (D4)."
+    )
+    assert written_state(settings) == before
+
+
+def test_a_second_run_skips_the_events_and_leaves_the_roles(tmp_path, client):
+    install = php_install(tmp_path, "debian")
+    migrate(install)
+    change_password("RaceCoordinator", "changed-in-django")
+    ids = sorted(Event.objects.values_list("pk", flat=True))
+
+    out = migrate(install)
+
+    lines = out.splitlines()
+    pack = install.data_dir / "2023" / "Pack 1"
+    webelos = install.data_dir / "2022" / "Webelos" / "derbynet.sqlite3"
+    assert (
+        f"event 'Pack 1', active: {pack / 'derbynet.sqlite3'}: an event named"
+        " 'Pack 1' exists; skipped"
+    ) in lines
+    assert (
+        f"event 'Webelos': {webelos}: an event named 'Webelos' exists; skipped"
+    ) in lines
+    assert (
+        f"{install.config_dir / 'config-roles.inc'}: roles left as they are, since"
+        " an event named 'Pack 1' exists from an earlier run"
+    ) in lines
+    assert sorted(Event.objects.values_list("pk", flat=True)) == ids
+    assert logs_in(client, "RaceCoordinator", "changed-in-django")
+    assert not logs_in(client, "RaceCoordinator", "doyourbest")
+
+
+def test_a_photo_folder_outside_the_event_folder_is_read_where_it_is(tmp_path):
+    install = php_install(tmp_path, "docker")
+    usb = tmp_path / "usb" / "photos"
+    install.add_event("2024", "Bears", photos_outside=usb)
+    assert not any((install.data_dir / "2024" / "Bears" / "racers").iterdir())
+
+    out = migrate(install)
+
+    event = Event.objects.get(name="Bears")
+    assert f"  photo-directory {str(usb)!r}: as written: {usb}, 3 files" in out
+    assert set(event_files(event, "racers")) == {
+        "head-101.jpg",
+        "head-111.jpg",
+        "0-cropped/head-101.jpg",
+    }
+    assert files(usb) == files(Path(RaceSettings.for_event(event).photo_directory))
+
+
+def test_a_missing_photo_and_a_missing_folder_are_reported_and_the_run_goes_on(
+    tmp_path,
+):
+    install = php_install(tmp_path, "mac")
+    pack = install.data_dir / "2023" / "Pack 1"
+    (pack / "racers" / "head-111.jpg").unlink()
+    (install.data_dir / "videos" / "2023" / "Pack 1" / "Pack 1 heat 1.mkv").unlink()
+    (install.data_dir / "videos" / "2023" / "Pack 1").rmdir()
+    os.rename(pack / "logs", pack / "old-logs")
+
+    out = migrate(install)
+
+    lines = out.splitlines()
+    missing = [line for line in lines if line.startswith("missing photo: ")]
+    photo = install.written("2023", "Pack 1", "racers", "head-111.jpg")
+    assert len(missing) == 1
+    assert repr(photo) in missing[0]
+    videos = install.written("videos", "2023", "Pack 1")
+    assert f"'Pack 1': no video-directory folder found for {videos!r}" in lines
+    assert "'Pack 1': no logs-directory folder found for '/mnt/old-usb/logs'" in lines
+    assert set(Event.objects.values_list("name", flat=True)) == {"Pack 1", "Webelos"}
+
+
+def test_a_scene_naming_a_custom_kiosk_page_is_listed(tmp_path):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "kiosks").mkdir()
+    (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
+    install.add_event(
+        "2024",
+        "Bears",
+        extra_sql=[
+            "INSERT INTO SceneKiosk VALUES(99, 1, 'Main',"
+            " 'local/kiosks/fireworks.kiosk')",
+            "INSERT INTO SceneKiosk VALUES(98, 2, 'Aux',"
+            " '!local/kiosks/fireworks.kiosk#{}')",
+            "INSERT INTO SceneKiosk VALUES(97, 2, 'Side', 'local/kiosks/other.kiosk')",
+        ],
+    )
+
+    out = migrate(install, "--dry-run")
+
+    lines = out.splitlines()
+    named = [line for line in lines if "names the custom page" in line]
+    assert named == [
+        "  scene 'Opening' kiosk 'Aux' names the custom page"
+        " 'local/kiosks/fireworks.kiosk', which is not imported (D10); the kiosk"
+        " shows the identify page",
+        "  scene 'Welcome' kiosk 'Main' names the custom page"
+        " 'local/kiosks/fireworks.kiosk', which is not imported (D10); the kiosk"
+        " shows the identify page",
+    ]
+
+
+def test_two_years_share_the_active_folder_name_and_the_sqlite_path_picks_one(
+    tmp_path,
+):
+    """Debian before 2022: no `$homedir`, and the path PHP wrote,
+    `/var/lib/derbynet/2023/Pack 1/derbynet.sqlite3`, does not exist here."""
+    install = php_install(tmp_path, "debian", homedir=False)
+    assert "$homedir" not in (install.config_dir / "config-database.inc").read_text()
+    assert not Path("/var/lib/derbynet/2023/Pack 1/derbynet.sqlite3").exists()
+    install.add_event("2022", "Pack 1")
+    install.add_event("Pack 1")
+
+    out = migrate(install)
+
+    assert sorted(Event.objects.values_list("name", flat=True)) == [
+        "2022/Pack 1",
+        "2023/Pack 1",
+        "Pack 1",
+        "Webelos",
+    ]
+    assert SiteState.objects.get().active_event.name == "2023/Pack 1"
+    assert (
+        "active event: 2023/Pack 1, the SQLite file"
+        " '/var/lib/derbynet/2023/Pack 1/derbynet.sqlite3' that config-database.inc"
+        " names, matched by the tail 2023/Pack 1/derbynet.sqlite3"
+    ) in out.splitlines()
+
+
+def test_on_a_server_with_an_active_event_the_php_event_is_made_active(tmp_path):
+    install = php_install(tmp_path, "debian")
+    here = new_event("Already here")
+
+    out = migrate(install)
+
+    pack = Event.objects.get(name="Pack 1")
+    assert SiteState.objects.get().active_event == pack
+    here.refresh_from_db()
+    assert here.read_only
+    assert "'Pack 1' is the active event; 'Already here' is now read-only" in out
+
+
+def test_the_settings_lock_stops_before_writing(tmp_path, settings):
+    install = php_install(tmp_path, "debian")
+    settings.LOCK_SETTINGS = True
+    before = written_state(settings)
+    for args in [(), ("--dry-run",)]:
+        assert refused(install, *args) == (
+            "DERBYNET_LOCK_SETTINGS is set, and the settings lock refuses"
+            " importing events (D163)."
+        )
+    assert written_state(settings) == before
+
+
+def test_racing_on_this_server_stops_before_writing(tmp_path, settings):
+    install = php_install(tmp_path, "debian")
+    here = new_event("Racing here")
+    RaceState.objects.filter(event=here).update(racing=True)
+    before = written_state(settings)
+
+    assert refused(install) == (
+        "Racing here is racing. Stop racing before importing, since the PHP"
+        " install's open event is made the active one."
+    )
+    assert written_state(settings) == before
+
+
+def test_without_config_roles_the_roles_stay(tmp_path):
+    install = php_install(tmp_path, "debian", roles=False)
+    before = list(Role.objects.values_list("name", "password_hash"))
+
+    out = migrate(install)
+
+    assert (
+        f"no {install.config_dir / 'config-roles.inc'}: keeping the roles this"
+        " server has"
+    ) in out.splitlines()
+    assert list(Role.objects.values_list("name", "password_hash")) == before
+
+
+def test_config_url_is_copied_and_a_settings_lock_is_named(tmp_path, django_config_dir):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "config-url").write_text("https://derby.example.org/\n")
+    (install.config_dir / "settings.lock").write_text("")
+
+    out = migrate(install)
+
+    assert (django_config_dir / "config-url").read_text() == (
+        "https://derby.example.org/\n"
+    )
+    lines = out.splitlines()
+    assert f"config-url: copied to {django_config_dir / 'config-url'}" in lines
+    assert (
+        "settings.lock: found. Set DERBYNET_LOCK_SETTINGS=1 in this server's"
+        " environment to lock the settings, as it did."
+    ) in lines
+    assert not (django_config_dir / "settings.lock").exists()
+
+
+def test_a_second_run_keeps_the_shared_files_this_server_has(
+    tmp_path, django_config_dir
+):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "config-url").write_text("https://derby.example.org/\n")
+    migrate(install)
+    (django_config_dir / "config-url").write_text("https://new.example.org/\n")
+    (django_config_dir / "slides" / "shared-01.jpg").write_bytes(b"edited")
+
+    out = migrate(install)
+
+    assert (
+        django_config_dir / "config-url"
+    ).read_text() == "https://new.example.org/\n"
+    assert (django_config_dir / "slides" / "shared-01.jpg").read_bytes() == b"edited"
+    lines = out.splitlines()
+    assert (
+        f"config-url: kept {django_config_dir / 'config-url'}, which this server has"
+        in lines
+    )
+    assert (
+        f"shared slides/: 0 files to {django_config_dir / 'slides'}, 1 kept as this"
+        " server has them"
+    ) in lines
+
+
+def test_the_docker_image_s_own_config_dir_is_not_copied_onto_itself(
+    tmp_path, settings
+):
+    """The Docker image sets both dirs to `/var/lib/derbynet`
+    (`server/docker/Dockerfile`), so the old config dir is this server's."""
+    install = php_install(tmp_path, "docker")
+    (install.config_dir / "config-url").write_text("https://derby.example.org/\n")
+    settings.CONFIG_DIR = install.config_dir
+    settings.DATA_DIR = install.data_dir
+
+    out = migrate(install, data_dir=False)
+
+    lines = out.splitlines()
+    assert (
+        f"{install.config_dir} is this server's config dir: its config-url,"
+        " imagery/ and slides/ stay where they are"
+    ) in lines
+    copies = [
+        line
+        for line in lines
+        if line.startswith(("config-url: copied", "config-url: kept"))
+        or line.startswith(("shared imagery/: ", "shared slides/: "))
+        and " kept as this server has them" in line
+    ]
+    assert copies == []
+    assert set(Event.objects.values_list("name", flat=True)) == {"Pack 1", "Webelos"}
+    assert (
+        install.config_dir / "config-url"
+    ).read_text() == "https://derby.example.org/\n"
+
+
+def test_without_data_dir_the_config_dir_is_searched(tmp_path):
+    install = php_install(tmp_path, "docker")
+    migrate(install, data_dir=False)
+    assert set(Event.objects.values_list("name", flat=True)) == {"Pack 1", "Webelos"}
+
+
+def test_the_windows_config_database_escapes_its_backslashes(tmp_path):
+    install = php_install(tmp_path, "windows")
+    text = (install.config_dir / "config-database.inc").read_text()
+    assert "$homedir = 'C:\\\\DerbyNet\\\\Data\\\\2023\\\\Pack 1';" in text
+    database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
+    with sqlite3.connect(database) as connection:
+        [(path,)] = connection.execute(
+            "SELECT imagefile FROM RegistrationInfo WHERE racerid = 1"
+        ).fetchall()
+    assert path == "C:\\DerbyNet\\Data\\2023\\Pack 1\\racers\\0-cropped\\head-101.jpg"

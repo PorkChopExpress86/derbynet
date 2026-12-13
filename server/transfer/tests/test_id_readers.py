@@ -35,6 +35,12 @@ NOT_IDS = {
     ("transfer/legacy/raceinfo.py", "'tt-(lane|place)(\\\\d+)'"): (
         "a lane or place number in a RaceInfo key"
     ),
+    ("transfer/legacy/install.py", "int(text, 8)"): (
+        "an octal escape in a PHP string literal"
+    ),
+    ("transfer/legacy/install.py", "int(text, 16)"): (
+        "a hex escape or a code point in a PHP string literal"
+    ),
 }
 
 _DIGIT_METHODS = {"isdigit", "isdecimal", "isnumeric"}

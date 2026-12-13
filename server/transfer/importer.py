@@ -109,7 +109,7 @@ def import_derbynet(
         photos.add_snapshot_photos(source.photos)
         if media_from is not None:
             for media in RECORDINGS:
-                _copy_tree(media_from / media, folder.path / media)
+                copy_tree(media_from / media, folder.path / media)
         # durable: the commit at the end of this block is the switch from the
         # old event's folders to the new one.
         with transaction.atomic(durable=True):
@@ -196,7 +196,7 @@ def _copy_event_media(media_from, event_ref):
     `event_ref`, the report's `event` dict (`id`, `slug`), and its whole photo
     folders into the event's photo folders, where a file already there stays."""
     for media in EVENT_MEDIA:
-        _copy_tree(media_from / media, event_dir(event_ref["slug"]) / media)
+        copy_tree(media_from / media, event_dir(event_ref["slug"]) / media)
     # The photos no racer shows, which the import's photo step leaves
     # behind: a zip carries the whole folders (#212 review).
     folders = RaceSettings.objects.get(event_id=event_ref["id"])
@@ -204,7 +204,7 @@ def _copy_event_media(media_from, event_ref):
         ("racers", "photo_directory"),
         ("cars", "car_photo_directory"),
     ):
-        _copy_tree(media_from / media, Path(getattr(folders, field)), keep=True)
+        copy_tree(media_from / media, Path(getattr(folders, field)), keep=True)
 
 
 def _unpack(path: Path, into: Path) -> Path:
@@ -225,11 +225,12 @@ def _unpack(path: Path, into: Path) -> Path:
     return database
 
 
-def _copy_tree(source: Path, target: Path, *, keep: bool = False) -> None:
+def copy_tree(source: Path, target: Path, *, keep: bool = False) -> int:
     """The regular files under `source`, copied under `target`. With `keep`,
-    a file already at the target stays as it is."""
+    a file already at the target stays as it is. Returns the number copied."""
+    copied = 0
     if not source.is_dir():
-        return
+        return copied
     for parent, _dirs, names in os.walk(source):
         for name in names:
             path = Path(parent) / name
@@ -240,6 +241,8 @@ def _copy_tree(source: Path, target: Path, *, keep: bool = False) -> None:
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
+            copied += 1
+    return copied
 
 
 def _recordings_to_discard(name, replace, discard_videos, report):

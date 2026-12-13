@@ -40,6 +40,7 @@ EXEMPT = {
     "transfer/tests/test_crash_safety.py": "django_db; walks the data folder",
     "transfer/tests/test_fixtures.py": "django_db; walks the data folder",
     "transfer/tests/test_import_rules.py": "django_db; walks the data folder",
+    "transfer/tests/test_migrate_from_php.py": "django_db; walks the data folder",
     "ui/tests/test_every_view.py": "django_db; reads view constants to fuzz",
     # Its test_every_fetched_url_is_measured reads only templates, but the
     # module's django_db mark sets up a database: 3.4 s alone, against 0.3 s
