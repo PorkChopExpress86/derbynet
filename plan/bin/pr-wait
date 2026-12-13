@@ -158,9 +158,13 @@ while :; do
     exit 1
   fi
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "timed out after $TIMEOUT_MIN min; still pending:" >&2
-    echo "${checks:-no checks yet}" >&2
-    [ -z "$unfinished" ] || echo "$unfinished" >&2
+    if [ -n "$unfinished" ]; then
+      echo "timed out after $TIMEOUT_MIN min; each check listed has finished, but these runs have not, and their checks may not all show on the PR yet:" >&2
+      echo "$unfinished" >&2
+    else
+      echo "timed out after $TIMEOUT_MIN min; still pending:" >&2
+      echo "${checks:-no checks yet}" >&2
+    fi
     exit 3
   fi
   sleep 30

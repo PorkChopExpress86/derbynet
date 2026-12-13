@@ -46,12 +46,12 @@ def check(name, run_id):
 A20B_CHECKS = [check('plan-checks', 49057436689), check('lint', 49057436700)]
 
 # Answers `api` from RUNS through the caller's --jq, or fails when RUNS is
-# None or the --jq names FAIL; `pr view` and `pr checks` (for pr-wait) from
-# HEAD and CHECKS.
+# None, the --jq names FAIL, or for its first DROPS calls; `pr view` and
+# `pr checks` (for pr-wait) from HEAD and CHECKS.
 FAKE_GH = '''#!{python}
-import json, subprocess, sys
+import json, pathlib, subprocess, sys
 args = sys.argv[1:]
-runs, head, checks, fail = {runs!r}, {head!r}, {checks!r}, {fail!r}
+runs, head, checks, fail, drops = {runs!r}, {head!r}, {checks!r}, {fail!r}, {drops!r}
 
 def jq(data):
     filt = args[args.index('--jq') + 1]
@@ -59,6 +59,11 @@ def jq(data):
                                     check=True, capture_output=True, text=True).stdout)
 
 if args[0] == 'api':
+    calls = pathlib.Path(sys.argv[0] + '.calls')
+    n = int(calls.read_text()) if calls.exists() else 0
+    calls.write_text(str(n + 1))
+    if n < drops:
+        sys.exit(1)
     if runs is None or (fail and fail in args[args.index('--jq') + 1]):
         sys.exit(1)
     assert args[1].endswith('runs?head_sha=' + head + '&per_page=100'), args[1]
@@ -76,10 +81,10 @@ class UnfinishedRuns(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def gh(self, runs, checks=(), fail=''):
+    def gh(self, runs, checks=(), fail='', drops=0):
         gh = self.tmp / 'gh'
         gh.write_text(FAKE_GH.format(python=sys.executable, runs=runs, head=A20B,
-                                     checks=list(checks), fail=fail))
+                                     checks=list(checks), fail=fail, drops=drops))
         gh.chmod(0o755)
         return {**os.environ, 'GH': str(gh), 'PR_WAIT_RETRY_SLEEP': '0'}
 
@@ -110,14 +115,21 @@ class UnfinishedRuns(unittest.TestCase):
                          f'unfinished .github/workflows/parity.yml in_progress {RUNS_URL}2\n'
                          f'unfinished .github/workflows/server.yml in_progress {RUNS_URL}3\n')
 
+    def test_a_read_that_answers_on_its_third_try_counts(self):
+        """Two dropped requests, then the runs: the 3 tries the header states."""
+        done = subprocess.run(['bash', str(UNFINISHED), A20B],
+                              env=self.gh(a20b_runs('queued'), drops=2),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (0, IMAGE_QUEUED + '\n'), done.stderr)
+
     def test_runs_gh_cannot_read_fail_naming_the_commit(self):
         done = self.unfinished(None)
         self.assertEqual((done.returncode, done.stdout), (1, ''))
         self.assertIn(f'gh could not read the runs on {A20B} after 3 tries', done.stderr)
 
-    def pr_wait(self, runs, fail=''):
+    def pr_wait(self, runs, fail='', checks=A20B_CHECKS):
         return subprocess.run(['bash', str(PR_WAIT), '755', '--timeout-min', '0'],
-                              env=self.gh(runs, A20B_CHECKS, fail),
+                              env=self.gh(runs, checks, fail),
                               capture_output=True, text=True, timeout=60)
 
     def test_pr_wait_waits_for_a_run_being_rerun_whose_checks_do_not_show(self):
@@ -126,8 +138,17 @@ class UnfinishedRuns(unittest.TestCase):
         done = self.pr_wait(a20b_runs('queued'))
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertEqual(done.stdout, '')
-        self.assertIn('still pending:\npass plan-checks', done.stderr)
-        self.assertTrue(done.stderr.endswith(IMAGE_QUEUED + '\n'), done.stderr)
+        self.assertTrue(done.stderr.endswith(
+            'each check listed has finished, but these runs have not, and their checks'
+            f' may not all show on the PR yet:\n{IMAGE_QUEUED}\n'), done.stderr)
+        self.assertNotIn('still pending', done.stderr)
+
+    def test_pr_wait_names_a_pending_check_as_pending(self):
+        done = self.pr_wait(a20b_runs('queued'),
+                            checks=[{**A20B_CHECKS[0], 'bucket': 'pending'}])
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertTrue(done.stderr.endswith(
+            f'still pending:\npending plan-checks {RUNS_URL}49057436689/job/1\n'), done.stderr)
 
     def test_pr_wait_passes_once_every_run_finished(self):
         done = self.pr_wait(a20b_runs('completed'))

@@ -9,8 +9,10 @@
 # (#753 retro).  Its run already reads `queued`.
 #
 # plan/bin/pr-wait waits while it prints a line, and plan/bin/pr-merge
-# refuses.  It exits 1 when gh cannot read the runs, so a caller never takes
-# a failed read for "every run finished".
+# refuses.  It tries the read 3 times, $PR_WAIT_RETRY_SLEEP seconds apart
+# (default 10), so a dropped request or two does not read as a failure, and
+# exits 1 when all 3 fail, so a caller never takes a failed read for "every
+# run finished".
 #
 # Usage: plan/bin/unfinished-runs <sha>
 set -euo pipefail
