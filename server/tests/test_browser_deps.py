@@ -59,8 +59,8 @@ def run(tmp_path, dockerfile, *args):
         text=True,
         timeout=30,
     )
-    calls = log.read_text().splitlines() if log.exists() else []
-    return done.returncode, done.stdout + done.stderr, calls
+    # sudo runs first and writes it in every case.
+    return done.returncode, done.stdout + done.stderr, log.read_text().splitlines()
 
 
 @pytest.mark.parametrize("args", [(), ("--require",)], ids=["ci-load", "--require"])
