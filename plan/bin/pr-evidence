@@ -96,8 +96,9 @@ pr-merge refuses that merge. The closing keyword may sit anywhere in a
 sentence: PR 766's body said "The lead ticks it and closes #48 after this
 merges", which GitHub linked as a close, and pr-merge refused it after
 pr-evidence had passed (#48 retro). Write "Part of #N" there, and put a
-quoted keyword in backticks. The limit left: it reads the issue's body
-whatever its state, where pr-merge holds only an open issue.
+quoted keyword in backticks. The limits left: it reads only <issue>'s body,
+where pr-merge reads that of each issue the PR closes, a `--closes N` too,
+and it reads it whatever its state, where pr-merge holds only an open issue.
 
 A list item `- CI load: <run URL>` cites a run of
 .github/workflows/ci-load.yml as load evidence (#415). `--check` reads the
