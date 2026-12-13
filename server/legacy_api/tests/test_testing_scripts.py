@@ -459,7 +459,7 @@ def test_a_mkdir_a_rerun_fails_on_is_found():
         'mkdir -p "$TREE/a"\n'
         "mkdir -vp b\n"
         "mkdir --parents c\n"
-        "# mkdir commented\n"
+        "# cd x && mkdir commented\n"
         'echo "mkdir quoted"\n'
         "X=$(mkdir -pv d)\n"
     )
