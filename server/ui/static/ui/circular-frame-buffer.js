@@ -179,11 +179,34 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // a ring ends its reader with no read waiting: `reads` goes false, the
   // read that waits takes its frame, and no other follows. `read_ended`
   // settles then, or when the track ends.
+  //
+  // While the page stalls no read runs, and the track's processor holds
+  // the frames that come meanwhile, up to its buffer, dropping the oldest.
+  // With a buffer of 2 frames, #756's probe saw the ring miss frames the
+  // track delivered, most of them in gaps of 150 ms or more between its
+  // reads, older than the frames it read after the gap
+  // (plan/notes/livestream-ring-probe.patch, its run with
+  // PROBE_LOG=var/probe-756/probe1.jsonl, read with --delivered). It holds
+  // TRACK_BUFFER_MS of the frames that come, the owner's choice
+  // (https://github.com/PorkChopExpress86/derbynet/issues/756#issuecomment-7666004537):
+  // at the ring's rate or the track's, whichever is faster, where the
+  // track gives its rate when the ring is made, as a camera of this
+  // browser's own does; and at REPLAY_MAX_FPS, the Frame rate picker's
+  // highest (REPLAY_FRAME_RATES), where it gives none, as a
+  // MediaStreamTrackGenerator's does not, nor a livestream's before its
+  // first frame (probe_756_settings.py in the same patch). The longest gap
+  // between the ring's reads that run saw, 988 ms, at 60 fps is
+  // 988 * 60 / 1000 = 59.3 frames, under the 60 one second holds. A frame
+  // it holds keeps its camera buffer open until it is read.
+  var TRACK_BUFFER_MS = 1000;
   var reads = false;
   var read_ended = Promise.resolve();
   function read_track_frames() {
+    var track = stream.getVideoTracks()[0];
+    var track_rate = track.getSettings().frameRate;
+    var buffer_fps = track_rate ? Math.max(frame_rate, track_rate) : REPLAY_MAX_FPS;
     var reader = new MediaStreamTrackProcessor(
-      {track: stream.getVideoTracks()[0], maxBufferSize: BURST}).readable.getReader();
+      {track: track, maxBufferSize: Math.ceil(buffer_fps * TRACK_BUFFER_MS / 1000)}).readable.getReader();
     reads = true;
     read_ended = new Promise(function (ended) {
       (function read_next() {
