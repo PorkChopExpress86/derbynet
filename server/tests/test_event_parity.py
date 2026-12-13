@@ -23,14 +23,14 @@ SCRIPT = SERVER / "tools" / "event-parity.sh"
 
 CARS = {101: ("Ada", "Alpha"), 102: ("Ben", "Beta"), 103: ("Cy", "Gamma")}
 NAMES = [name for pair in CARS.values() for name in pair]
-# Heat 1's lanes, cars, times and places.
+# The raced heat's lanes, cars, times and places.
 HEAT = [(1, 101, 3.1, 1), (2, 102, 3.2, 2), (3, 103, 3.3, 3)]
 
 
 def recorded(side, change=None):
-    """One server's answers for one event: one class with one subgroup, one
-    round with heat 1 raced and heat 2 scheduled, a design award with a
-    winner and a class award with none, and speed awards."""
+    """A server's answers for an event: a class with a subgroup, a round with
+    a heat raced and a heat scheduled, a design award with a winner and a
+    class award with none, and speed awards."""
     php = side == "PHP"
     base = 1 if php else 40
     racer = {car: base + i for i, car in enumerate(CARS)}
@@ -52,7 +52,7 @@ def recorded(side, change=None):
             row |= {str(n): value for n, value in enumerate(row.values())}
         results.append(row)
     if php:
-        # Another round's row completed in the last 5 minutes.
+        # Another round's row, completed lately.
         results.append(dict(results[0], roundid=roundid + 1, heat=9))
     ladder = [[racer[car]] for _, car, _, _ in HEAT]
     got = {
@@ -254,7 +254,8 @@ def test_two_racers_with_one_car_number_and_name_are_a_difference():
 def test_control_swaps_two_cars_of_the_first_completed_heat_whose_times_differ(
     tmp_path, capsys
 ):
-    """Heat 1 is a tie and heat 2 is not completed, so heat 3 is the one."""
+    """The first heat is a tie and the second is not completed, so the swap
+    takes the third."""
     path = tmp_path / "derbynet.sqlite3"
     db = sqlite3.connect(path)
     db.executescript(
