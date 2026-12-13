@@ -128,6 +128,9 @@ class Install:
         videos = self.data_dir.joinpath("videos", *relpath)
         videos.mkdir(parents=True)
         (videos / f"{name} heat 1.mkv").write_bytes(f"video of {name}".encode())
+        # The event folder's own videos/, which the RaceInfo folder wins over.
+        (folder / "videos").mkdir()
+        (folder / "videos" / "older.mkv").write_bytes(b"not the video folder's")
         (folder / "logs").mkdir()
         (folder / "logs" / "timer.log").write_text(f"timer log of {name}")
         (folder / "imagery").mkdir()

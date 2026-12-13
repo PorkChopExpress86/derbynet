@@ -22,7 +22,7 @@ from django.db import transaction
 from core.events import EventRefused, make_active
 from core.models import Event, RaceSettings, RaceState, SiteState
 from core.services import event_dir
-from kiosks.pages import PAGES
+from kiosks.pages import from_legacy
 from transfer.importer import (
     EVENT_MEDIA,
     RECORDINGS,
@@ -345,8 +345,7 @@ class Command(BaseCommand):
         for media in EVENT_MEDIA:
             target = event_dir(event.slug) / media
             copied = copy_tree(plan.found.folder / media, target)
-            if copied:
-                self.stdout.write(f"{plan.name!r}: {copied} files to {target}")
+            self.stdout.write(f"{plan.name!r}: {copied} files to {target}")
 
     def _copy_photo_folders(self, plan, race_settings):
         """The photos no racer points at, which the import leaves behind:
@@ -419,8 +418,8 @@ def _custom_scenes(tables, custom_pages):
     scenes = {row["sceneid"]: row["name"] for row in tables.get("scenes", [])}
     lines = []
     for row in tables.get("scenekiosk", []):
-        page = (row.get("page") or "").removeprefix("!").partition("#")[0]
-        if page not in PAGES and basename(page) in custom_pages:
+        page = from_legacy(row.get("page")).unknown
+        if page and basename(page) in custom_pages:
             lines.append(
                 f"scene {scenes.get(row['sceneid'])!r} kiosk {row['kiosk_name']!r}"
                 f" names the custom page {page!r}, which is not imported (D10);"

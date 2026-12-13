@@ -228,12 +228,13 @@ def _unpack(path: Path, into: Path) -> Path:
 def tree_files(source: Path) -> list[Path]:
     """The regular files under `source`, reached through no link, that
     `copy_tree` copies."""
-    return [
-        path
-        for parent, _dirs, names in os.walk(source)
-        for name in names
-        if not (path := Path(parent) / name).is_symlink() and path.is_file()
-    ]
+    files = []
+    for parent, _dirs, names in os.walk(source):
+        for name in names:
+            path = Path(parent) / name
+            if not path.is_symlink() and path.is_file():
+                files.append(path)
+    return files
 
 
 def copy_tree(source: Path, target: Path, *, keep: bool = False) -> int:

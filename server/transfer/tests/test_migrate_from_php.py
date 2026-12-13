@@ -4,6 +4,7 @@ files, from each installer's layout (`php_layouts`)."""
 import io
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -110,12 +111,18 @@ def test_each_layout_imports_its_events_roles_and_files(
 ):
     install = php_install(tmp_path, layout)
 
+    assert (install.config_dir == install.data_dir) == (layout == "docker")
+
     out = migrate(install)
 
-    assert (
-        f"Imported 5 roles from {install.config_dir / 'config-roles.inc'}."
-        in out.splitlines()
-    )
+    lines = out.splitlines()
+    roles = install.config_dir / "config-roles.inc"
+    assert f"Imported 5 roles from {roles}." in lines
+    assert lines.count(f"roles from {roles}:") == 1
+    assert "Dry run: no role was written." not in lines
+    assert not [line for line in lines if "this server's config dir" in line]
+    assert not [line for line in lines if line.startswith("settings.lock")]
+    assert not [line for line in lines if "/Racers" in line or "/Cars" in line]
     events = {event.name: event for event in Event.objects.all()}
     assert set(events) == {"Pack 1", "Webelos"}
     assert SiteState.objects.get().active_event == events["Pack 1"]
@@ -151,6 +158,8 @@ def test_each_layout_imports_its_events_roles_and_files(
         assert Role.objects.named(name).check_password(password)
     for name, event in events.items():
         assert_event_imported(event, name)
+        for media in ("imagery", "slides"):
+            assert f"{name!r}: 1 files to {event_dir(event.slug) / media}" in lines
     assert files(django_config_dir) == {
         "imagery/shared.png": b"shared image",
         "slides/shared-01.jpg": b"shared slide",
@@ -164,6 +173,9 @@ def test_a_dry_run_names_what_it_found_and_writes_nothing(tmp_path, settings, la
     (install.config_dir / "settings.lock").write_text("")
     (install.config_dir / "kiosks").mkdir()
     (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
+    (install.config_dir / "kiosks" / "README.txt").write_text("")
+    # No regular file: neither counted nor copied.
+    os.mkfifo(install.config_dir / "imagery" / "pipe")
     before = written_state(settings)
 
     out = migrate(install, "--dry-run")
@@ -205,6 +217,8 @@ def test_a_dry_run_names_what_it_found_and_writes_nothing(tmp_path, settings, la
     ]
     for line in expected:
         assert line in lines, f"{line!r} not in\n{out}"
+    assert not [line for line in lines if "README.txt" in line]
+    assert not [line for line in lines if line.startswith(("  Racers/", "  Cars/"))]
     # `import_roles --dry-run`'s line for each role.
     assert any(
         line.startswith("'RaceCoordinator' ")
@@ -337,6 +351,7 @@ def test_a_missing_photo_and_a_missing_folder_are_reported_and_the_run_goes_on(
     (pack / "racers" / "head-111.jpg").unlink()
     (install.data_dir / "videos" / "2023" / "Pack 1" / "Pack 1 heat 1.mkv").unlink()
     (install.data_dir / "videos" / "2023" / "Pack 1").rmdir()
+    shutil.rmtree(pack / "videos")
     os.rename(pack / "logs", pack / "old-logs")
 
     out = migrate(install)
@@ -353,9 +368,13 @@ def test_a_missing_photo_and_a_missing_folder_are_reported_and_the_run_goes_on(
 
 
 def test_a_scene_naming_a_custom_kiosk_page_is_listed(tmp_path):
+    """A built-in page whose name a custom page shares is not listed, nor is
+    a scene kiosk with no page."""
     install = php_install(tmp_path, "debian")
     (install.config_dir / "kiosks").mkdir()
     (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
+    # v10's scene 1 shows the built-in `kiosks/welcome.kiosk`.
+    (install.config_dir / "kiosks" / "welcome.kiosk").write_text("")
     install.add_event(
         "2024",
         "Bears",
@@ -365,6 +384,7 @@ def test_a_scene_naming_a_custom_kiosk_page_is_listed(tmp_path):
             "INSERT INTO SceneKiosk VALUES(98, 2, 'Aux',"
             " '!local/kiosks/fireworks.kiosk#{}')",
             "INSERT INTO SceneKiosk VALUES(97, 2, 'Side', 'local/kiosks/other.kiosk')",
+            "INSERT INTO SceneKiosk VALUES(96, 2, 'Blank', NULL)",
         ],
     )
 
@@ -624,3 +644,81 @@ def test_a_car_photo_folder_left_unset_is_the_photo_folder(tmp_path):
         f"  car-photo-directory {written!r}: under the data dir: {racers}, 3 files"
         in out.splitlines()
     )
+
+
+def test_racing_here_stops_nothing_when_no_php_event_is_made_active(tmp_path):
+    """The racing stop is `make_active()`'s: with no `config-database.inc`,
+    or with PHP's open event imported by an earlier run, nothing is made
+    active, so a race here goes on."""
+    install = php_install(tmp_path, "debian")
+    config = install.config_dir / "config-database.inc"
+    kept = config.read_text()
+    config.unlink()
+    here = new_event("Racing here")
+    RaceState.objects.filter(event=here).update(racing=True)
+
+    migrate(install)
+
+    assert set(Event.objects.values_list("name", flat=True)) == {
+        "Racing here",
+        "Pack 1",
+        "Webelos",
+    }
+    config.write_text(kept)
+    out = migrate(install)
+    assert "an event named 'Pack 1' already exists; skipped" in out
+    assert SiteState.objects.get().active_event == here
+
+
+def test_an_unset_or_relative_folder_is_not_read(tmp_path, monkeypatch):
+    """An unset `RaceInfo` folder is not set, and a relative one is not read
+    from this command's working folder."""
+    install = php_install(tmp_path, "debian")
+    database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "UPDATE RaceInfo SET itemvalue = '' WHERE itemkey = 'video-directory'"
+    )
+    connection.execute(
+        "UPDATE RaceInfo SET itemvalue = 'logs' WHERE itemkey = 'logs-directory'"
+    )
+    connection.commit()
+    connection.close()
+    elsewhere = tmp_path / "cwd"
+    (elsewhere / "logs").mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+
+    out = migrate(install, "--dry-run")
+
+    pack = install.data_dir / "2023" / "Pack 1"
+    lines = out.splitlines()
+    assert (
+        f"  video-directory '': not set; the event folder's own: {pack / 'videos'},"
+        " 1 files"
+    ) in lines
+    assert (
+        f"  logs-directory 'logs': not found; the event folder's own: {pack / 'logs'},"
+        " 1 files"
+    ) in lines
+
+
+def test_without_shared_folders_no_shared_line_is_printed(tmp_path):
+    install = php_install(tmp_path, "debian")
+    shutil.rmtree(install.config_dir / "imagery")
+    shutil.rmtree(install.config_dir / "slides")
+
+    out = migrate(install, "--dry-run") + migrate(install)
+
+    assert not [line for line in out.splitlines() if line.startswith("shared ")]
+
+
+def test_without_data_dir_a_debian_config_dir_holds_no_event(tmp_path, settings):
+    """The config dir is searched, and Debian keeps no event there."""
+    install = php_install(tmp_path, "debian")
+    before = written_state(settings)
+
+    assert refused(install, data_dir=False) == (
+        "the SQLite file '/var/lib/derbynet/2023/Pack 1/derbynet.sqlite3' that"
+        " config-database.inc names is none of the event folders found"
+    )
+    assert written_state(settings) == before
