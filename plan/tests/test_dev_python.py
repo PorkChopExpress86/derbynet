@@ -24,6 +24,7 @@ TOOLS = {
     'pr-evidence': ['--gh'],
     'pr-overlap': ['--gh', '--git-write'],
     'ticket-overlap': ['--gh'],
+    'unlogged-numbers': [],
 }
 # Stands in for dev.sh and the image: notes its arguments and folder, then
 # runs its command where python3 is this test's Python, as the image sets

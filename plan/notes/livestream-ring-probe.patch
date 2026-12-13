@@ -355,10 +355,10 @@ index 00000000..61f45734
 +        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..5c733236
+index 00000000..d91b3592
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,582 @@
+@@ -0,0 +1,592 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -437,7 +437,10 @@ index 00000000..5c733236
 +as a processor buffer of 2 frames would drop them (`delivered()`).
 +`--delivered --min-load L` counts only the windows whose 1-minute load
 +average, read when the window's line was written, was L or more, so two
-+runs compare at one load.
++runs compare at one load. Each arm's line in the summary and in
++`--delivered` gives the range of its windows' 1-minute loads: #756 set a
++base whose windows ran at 104.6 to 125.1 beside a fix at 57.5 to 126.0
++before `--min-load` (#756 retro).
 +"""
 +
 +import json
@@ -657,6 +660,13 @@ index 00000000..5c733236
 +    return x.get("size", "1280x720")
 +
 +
++def loads(cases) -> str:
++    """The range of the windows' 1-minute load averages, for an arm's line:
++    two runs compare only at the loads both reached (#756 retro)."""
++    one = [x["load"][0] for x in cases]
++    return f"window loads {min(one):.1f} to {max(one):.1f}"
++
++
 +def summary(path: Path):
 +    """Prints, for each arm and click, how many windows failed, and for
 +    every window where its frames went: refused by the rate limit (reads
@@ -689,7 +699,7 @@ index 00000000..5c733236
 +        lowest = min(x["outputs"] / x["window_ms"] * 1000 for x in cases)
 +        print(
 +            f"{size}: {len(cases)} windows, delivered {rates[0]} to {rates[-1]} fps,"
-+            f" lowest recorded {lowest:.2f} fps"
++            f" lowest recorded {lowest:.2f} fps, {loads(cases)}"
 +        )
 +        steps = {}
 +        for x in cases:
@@ -902,7 +912,7 @@ index 00000000..5c733236
 +        print(
 +            f"{size}: {len(cases)} windows, {failed} failed, buffer"
 +            f" {sorted({x.get('buffer') for x in cases}, key=str)}, longest read gap"
-+            f" {longest:.0f} ms"
++            f" {longest:.0f} ms, {loads(cases)}"
 +        )
 +        print(
 +            f"  observer saw {totals['seen']} frames, the ring read {totals['read']},"
