@@ -15,10 +15,15 @@
 # counted):".  #295's red `leg (django, *)` jobs there made pr-wait exit 1 on
 # a PR pr-merge then merged (#206 retro).
 #
-# Usage: plan/bin/pr-wait <pr or branch> [--timeout-min N]   (default 90)
+# Usage: plan/bin/pr-wait <pr or branch> [--timeout-min N] [--follow]
+#   (default 90)
 #
 # Exits 0 when every counted check passed; 1 on a failed check, a rejected
-# workflow or a failed read of the runs; 2 when the head moved (rerun it);
+# workflow or a failed read of the runs; 2 when the head moved (rerun it),
+# unless --follow, which waits on the new head instead, within the same
+# bound: a lead's wait started at a ticket's first push ends at the
+# implementer's next push without it, as 22 pr-wait logs in the drafts
+# folders did by #600's (#600 retro);
 # 3 on a timeout; 4 on a bound that is no whole number, or an argument it
 # does not take, which is a typo, not a red check (#417 retro).  The repo is
 # $REPO, not a --repo: #550's lead ran `pr-wait 611 --repo R`, read as a
@@ -39,16 +44,18 @@
 # a PR reset to an older commit fails fast instead of looking hung (#396).  A stale origin/<branch>, older than the PR's
 # head or not in this clone, changes nothing.
 set -euo pipefail
-usage='usage: pr-wait <pr or branch> [--timeout-min N], the repo in $REPO'
+usage='usage: pr-wait <pr or branch> [--timeout-min N] [--follow], the repo in $REPO'
 PR=${1:?$usage}
 shift
 TIMEOUT_MIN=90
+FOLLOW=
 case $PR in
   -*) echo "pr-wait: the PR or branch comes first, not '$PR'; $usage" >&2; exit 4 ;;
 esac
 while [ $# -gt 0 ]; do
   case $1 in
     --timeout-min) TIMEOUT_MIN=${2-}; shift $(( $# < 2 ? 1 : 2 )) ;;
+    --follow) FOLLOW=1; shift ;;
     *) echo "pr-wait: takes no '$1'; $usage" >&2; exit 4 ;;
   esac
 done
@@ -111,7 +118,10 @@ done
 echo "PR #$PR head $head" >&2
 while :; do
   now_head=$(head_of)
-  if [ "$now_head" != "$head" ]; then
+  if [ "$now_head" != "$head" ] && [ -n "$FOLLOW" ]; then
+    echo "head moved to $now_head while waiting; waiting on it (--follow)" >&2
+    head=$now_head
+  elif [ "$now_head" != "$head" ]; then
     echo "head moved to $now_head while waiting; rerun pr-wait" >&2
     exit 2
   fi

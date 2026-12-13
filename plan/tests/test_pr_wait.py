@@ -285,6 +285,24 @@ class PushedHead(unittest.TestCase):
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertIn('timed out after 1 min', done.stderr)
 
+    def test_a_moved_head_ends_the_wait(self):
+        done = self.run_pr_wait(self.gh([self.old, self.new], {self.new: 'pass lint u'}),
+                                timeout_min='1')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(f'head moved to {self.new} while waiting; rerun pr-wait', done.stderr)
+
+    def test_follow_waits_on_the_moved_head(self):
+        """#600's lead's wait from the first push exited 2 when the
+        implementer pushed again during review (#600 retro)."""
+        gh = self.gh([self.old, self.new], {self.new: 'fail lint u'})
+        done = subprocess.run(['bash', str(PR_WAIT), '7', '--follow', '--timeout-min', '1'],
+                              cwd=self.clone, capture_output=True, text=True, timeout=60,
+                              env={**self.env, 'GH': str(gh), 'PR_WAIT_RETRY_SLEEP': '0'})
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'head moved to {self.new} while waiting; waiting on it (--follow)',
+                      done.stderr)
+        self.assertIn('fail lint u', done.stdout)
+
     def test_a_pr_gh_cannot_read_fails_naming_it(self):
         gh = self.tmp / 'gh'
         gh.write_text(f'#!{sys.executable}\nimport sys\nsys.exit(1)\n')

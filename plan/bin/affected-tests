@@ -500,9 +500,11 @@ class Tree:
                              for w, f in found))
 
     def source_checks(self):
-        """The test files tools/source-checks.sh runs."""
+        """The test files tools/source-checks.sh runs whole: a node id
+        (`file.py::test`) runs one test, so its file stays in the commands
+        (#600 retro)."""
         text = self.text('tools/source-checks.sh')
-        return set(re.findall(r'^\s+"?([\w/]+\.py)', text, re.MULTILINE))
+        return set(re.findall(r'^\s+"?([\w/]+\.py)(?!::)', text, re.MULTILINE))
 
     def named(self, tokens, dirs=('ui/tests', BROWSER_DIR)):
         """The test files in `dirs` whose file name carries one of `tokens`."""
