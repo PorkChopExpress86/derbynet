@@ -582,6 +582,9 @@ def test_the_photos_no_racer_shows_come_too(tmp_path):
     usb = tmp_path / "usb" / "photos"
     folder = install.add_event("2024", "Bears", photos_outside=usb)
     (usb / "unassigned.jpg").write_bytes(b"on the usb drive")
+    # A link could point anywhere on this machine (D5): never copied.
+    (tmp_path / "secret.txt").write_bytes(b"not a photo")
+    (usb / "linked.jpg").symlink_to(tmp_path / "secret.txt")
     (folder / "racers" / "left-behind.jpg").write_bytes(b"in the event folder")
     # A stale copy in the event folder leaves the photo the racer shows.
     (folder / "racers" / "head-111.jpg").write_bytes(b"stale copy")
@@ -595,6 +598,7 @@ def test_the_photos_no_racer_shows_come_too(tmp_path):
     assert bears["unassigned.jpg"] == b"on the usb drive"
     assert bears["left-behind.jpg"] == b"in the event folder"
     assert bears["head-111.jpg"] == (usb / "head-111.jpg").read_bytes()
+    assert "linked.jpg" not in bears
     assert set(bears) == {
         "head-101.jpg",
         "head-111.jpg",

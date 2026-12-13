@@ -418,8 +418,9 @@ def _custom_scenes(tables, custom_pages):
     scenes = {row["sceneid"]: row["name"] for row in tables.get("scenes", [])}
     lines = []
     for row in tables.get("scenekiosk", []):
+        # A built-in page leaves `unknown` empty, which names no file.
         page = from_legacy(row.get("page")).unknown
-        if page and basename(page) in custom_pages:
+        if basename(page) in custom_pages:
             lines.append(
                 f"scene {scenes.get(row['sceneid'])!r} kiosk {row['kiosk_name']!r}"
                 f" names the custom page {page!r}, which is not imported (D10);"
