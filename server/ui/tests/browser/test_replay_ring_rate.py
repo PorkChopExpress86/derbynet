@@ -55,7 +55,7 @@ DRIVE_RING = """async ({fps, steps}) => {
   window.VideoFrame = class extends Frame {
     constructor(source, init) {
       super(source, init);
-      if (source instanceof Frame) kept.push(source.timestamp);
+      kept.push(source.timestamp);
     }
   };
   const generator = new MediaStreamTrackGenerator({kind: 'video'});
