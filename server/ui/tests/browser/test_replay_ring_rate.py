@@ -1,19 +1,20 @@
 """The replay ring's frame rate limit (#753), with a camera the test
 drives: a MediaStreamTrackGenerator whose frames carry the
 VideoFrame.timestamp the test gives them, their capture time. The test
-writes each frame as soon as the ring has read the one before, since a
-track processor holds the last two frames and drops older ones, so the
-frames reach the ring bunched, as a loaded page reads them.
+writes a frame only once the ring has read the one before, since the
+ring's track processor holds its last 2 frames and drops older ones; a
+frame the test does not wait for comes as soon as that read.
 
 - A 15 fps ring whose page stalls 400 ms keeps every frame of a 15 fps
-  camera: the frames captured during the stall, which reach the ring one
-  after another once the page runs again, and the frames after them.
+  camera: the 6 captured during the stall, which reach the ring one after
+  another once the page runs again, and those before and after them.
 - A 15 fps ring keeps at least 15 frames a second of a 30 fps camera's
-  timestamps, and at most what its interval, 0.9 of a frame at 15 fps,
-  and its allowance of 2 frames let through.
+  timestamps, and at most its allowance of 2 frames and 15 / 0.9 a second
+  more, its interval being 0.9 of a frame (#664).
 - A 15 fps ring keeps every frame of a camera whose timestamp goes back
   10 s, as a sender's restart can, and every frame after it; of 4 frames
-  with one timestamp, which has not gone back, it keeps its allowance of 2.
+  with one timestamp, which has not gone back, it keeps its allowance of 2,
+  and of 4 more 2 s later, 2 again.
 """
 
 import pytest
@@ -27,16 +28,15 @@ pytestmark = pytest.mark.chromium_only(
 )
 
 RING_FPS = 15
-# The ring's interval is 0.9 of a frame (CircularFrameBuffer's
-# interval_ms), and it lets BURST frames through at once.
-INTERVAL_MS = 0.9 * 1000 / RING_FPS
+# The ring lets BURST frames through at once.
 BURST = 2
 
-# Gives a ring at `fps` a camera the test drives, and runs `steps` on it:
-# each holds the page up `stall_ms`, then writes a frame for each
-# timestamp of `stamps` (microseconds), each once the ring has read the one
-# before. Returns the timestamps of the frames the ring kept, the ones it
-# makes a VideoFrame of for its encoder, and when it read each frame.
+# Gives a ring at `fps` a camera the test drives, and runs `steps` on it
+# (`step()`): each waits `wait_ms`, holds the page up `stall_ms`, then
+# writes a frame for each timestamp of `stamps` (microseconds), each once
+# the ring has read the one before. Returns the timestamps of the frames
+# the ring kept, the ones capture() makes a VideoFrame of for its encoder
+# before its queue checks, and when the ring read each frame.
 DRIVE_RING = """async ({fps, steps}) => {
   const Frame = VideoFrame;
   const Processor = MediaStreamTrackProcessor;
@@ -67,6 +67,7 @@ DRIVE_RING = """async ({fps, steps}) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let written = 0;
   for (const step of steps) {
+    await wait(step.wait_ms);
     const until = performance.now() + step.stall_ms;
     while (performance.now() < until) {}
     for (const stamp of step.stamps) {
@@ -86,25 +87,30 @@ def stamps(first: int, count: int, fps: int) -> list[int]:
     return [round((first + i) * 1_000_000 / fps) for i in range(count)]
 
 
+def step(stamps: list[int], wait_ms: float = 0, stall_ms: float = 0) -> dict:
+    return {"stamps": stamps, "wait_ms": wait_ms, "stall_ms": stall_ms}
+
+
+def drive(page, steps: list[dict]) -> dict:
+    open_replay(page)
+    # one read: the ring has read every frame when the evaluate returns
+    return page.evaluate(DRIVE_RING, {"fps": RING_FPS, "steps": steps})
+
+
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_ring_keeps_the_frames_a_camera_delivered_after_the_page_stalls(login, event):
-    """Acceptance (#753): a 15 fps ring whose page stalls 400 ms keeps
-    every frame of a 15 fps camera, those the camera captured during the
-    stall and delivered once the page ran again included. A ring that
-    judged them by when it read them refused some (#750)."""
+    """Acceptance (#753): a 15 fps ring keeps every frame of a 15 fps
+    camera whose page stalls 400 ms. The camera's frames come at its rate,
+    except the 6 it captured during the stall, which come one after another
+    once the page runs again. A ring that judged frames by when it read
+    them kept the first 2 of those 6 (#750)."""
     page = login("RaceCoordinator")
-    open_replay(page)
     before, during, after = stamps(0, 15, 15), stamps(15, 6, 15), stamps(21, 15, 15)
-    # one read: the ring has read every frame when the evaluate returns
-    found = page.evaluate(
-        DRIVE_RING,
-        {
-            "fps": RING_FPS,
-            "steps": [
-                {"stall_ms": 0, "stamps": before},
-                {"stall_ms": 400, "stamps": during + after},
-            ],
-        },
+    found = drive(
+        page,
+        [step([s], wait_ms=1000 / 15) for s in before]
+        + [step(during, stall_ms=400)]
+        + [step([s], wait_ms=1000 / 15) for s in after],
     )
     read_at = found["read_at"]
     assert read_at[len(before)] - read_at[len(before) - 1] >= 400, found
@@ -114,21 +120,16 @@ def test_a_ring_keeps_the_frames_a_camera_delivered_after_the_page_stalls(login,
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_ring_keeps_no_more_than_its_rate_of_a_faster_camera(login, event):
     """Acceptance (#753): a 15 fps ring keeps at least 15 frames a second
-    of a 30 fps camera's timestamps, and no more than its interval, 0.9 of
-    a frame at 15 fps, lets through after its allowance of 2 frames."""
+    of a 30 fps camera's timestamps, and at most its allowance of 2 frames
+    and 15 / 0.9 frames a second more: its interval is 0.9 of a frame
+    (#664)."""
     page = login("RaceCoordinator")
-    open_replay(page)
     sent = stamps(0, 60, 30)
-    # one read: the ring has read every frame when the evaluate returns
-    found = page.evaluate(
-        DRIVE_RING,
-        {"fps": RING_FPS, "steps": [{"stall_ms": 0, "stamps": sent}]},
-    )
-    span_ms = (sent[-1] - sent[0]) / 1000
+    found = drive(page, [step(sent)])
+    span_s = (sent[-1] - sent[0]) / 1_000_000
     kept = found["kept"]
     assert set(kept) <= set(sent), found
-    least, most = RING_FPS * span_ms / 1000, BURST + span_ms / INTERVAL_MS
-    assert least <= len(kept) <= most, found
+    assert RING_FPS * span_s <= len(kept) <= BURST + RING_FPS / 0.9 * span_s, found
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -137,15 +138,10 @@ def test_a_ring_keeps_recording_when_the_timestamp_goes_back(login, event):
     camera whose timestamp goes back 10 s, as a sender's restart can: the
     frame that goes back and every frame after it."""
     page = login("RaceCoordinator")
-    open_replay(page)
-    restart = 10_000_000
-    first = [restart + stamp for stamp in stamps(0, 15, 15)]
-    then = stamps(0, 15, 15)
-    # one read: the ring has read every frame when the evaluate returns
-    found = page.evaluate(
-        DRIVE_RING,
-        {"fps": RING_FPS, "steps": [{"stall_ms": 0, "stamps": first + then}]},
-    )
+    back = 10_000_000
+    first = [back + s for s in stamps(0, 15, 15)]
+    then = [first[-1] - back + s for s in stamps(0, 15, 15)]
+    found = drive(page, [step(first + then)])
     assert found["kept"] == first + then, found
 
 
@@ -155,10 +151,18 @@ def test_a_frame_with_the_timestamp_before_it_is_no_restart(login, event):
     4 frames with one timestamp, a 15 fps ring keeps its allowance of 2
     frames."""
     page = login("RaceCoordinator")
-    open_replay(page)
     sent = [1_000_000] * 4
-    # one read: the ring has read every frame when the evaluate returns
-    found = page.evaluate(
-        DRIVE_RING, {"fps": RING_FPS, "steps": [{"stall_ms": 0, "stamps": sent}]}
-    )
+    found = drive(page, [step(sent)])
     assert found["kept"] == sent[:BURST], found
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_timestamp_that_jumps_ahead_gives_back_the_allowance(login, event):
+    """A timestamp that jumps 2 s ahead, more than a second, gives a 15 fps
+    ring back its allowance of 2 frames and no more, as a reset to it
+    would: of 4 frames with one timestamp it keeps 2, and of 4 more 2 s
+    later, 2."""
+    page = login("RaceCoordinator")
+    sent = [1_000_000] * 4 + [3_000_000] * 4
+    found = drive(page, [step(sent)])
+    assert found["kept"] == sent[:BURST] + sent[4 : 4 + BURST], found

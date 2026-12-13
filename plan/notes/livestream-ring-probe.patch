@@ -58,10 +58,10 @@ index 00000000..61f45734
 +        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..7f76dc65
+index 00000000..840ba0c4
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,379 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -435,7 +435,9 @@ index 00000000..7f76dc65
 +
 +
 +if __name__ == "__main__":
-+    if sys.argv[2:] == ["--timestamps"]:
++    if len(sys.argv) == 3 and sys.argv[2] == "--timestamps":
 +        timestamps(Path(sys.argv[1]))
-+    else:
++    elif len(sys.argv) == 2:
 +        summary(Path(sys.argv[1]))
++    else:
++        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps]")
