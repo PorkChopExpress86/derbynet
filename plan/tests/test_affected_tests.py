@@ -1842,26 +1842,38 @@ class PhpCites(unittest.TestCase):
         out = self.output(
             {'website/inc/playlist.inc': '<?php\nfunction next_entry($a) {}\n'
                                          'function &first_entry() {}\n'
-                                         'class A {\n  function own_helper() {}\n}\n',
+                                         'class A {\n  function own_helper() {}\n}\n'
+                                         '// `next_entry()` is here\n',
+             'website/page.php': '<?php\nfunction page_entry() {}\n',
+             'website/inc/odd.inc/README': 'a folder named like a PHP file\n',
+             'website/js/list.js': 'function js_entry() {}\n',
              'server/README.md': 'Old: as `kiosks.inc:27-31` shows.\n\n'
                                  'Like `next_entry()`.\n\n'
                                  '`first_entry()` and `next_entry()`\n'
                                  '(`website/inc/playlist.inc:2`).\n\n'
-                                 '`own_helper()` is ours.\n'},
+                                 '`own_helper()` is ours, and so is `js_entry()`.\n\n'
+                                 'And `page_entry()`.\n'},
             {'server/racing/models.py': 'X = 1\n# `first_entry()` returns a ref\n'})
         lines = before_hand_off(out).splitlines()
         start = lines.index('  PHP functions the diff names with no PHP cite beside them: cite '
                             'each where it is named (`website/inc/x.inc:N`, '
                             'plan/AGENT-BRIEF.md), or drop the name (#763 retro):')
-        self.assertEqual(lines[start + 1:start + 3],
+        self.assertEqual(lines[start + 1:start + 4],
                          ['    next_entry()  at server/README.md:3',
+                          '    page_entry()  at server/README.md:10',
                           '    first_entry()  at server/racing/models.py:2'])
-        self.assertFalse(lines[start + 3].startswith('    '), out)
+        self.assertFalse(lines[start + 4].startswith('    '), out)
+
+    def test_a_doc_s_uncited_php_function_alone_opens_the_list(self):
+        out = self.output({'website/inc/playlist.inc': '<?php\nfunction next_entry() {}\n',
+                           'server/README.md': 'Like `next_entry()`.\n'})
+        self.assertIn('    next_entry()  at server/README.md:1\n', before_hand_off(out))
 
     def test_a_diff_with_no_php_cite_prints_no_probe_line(self):
         out = self.output({'server/ui/tests/test_dashboard.py': 'def test_x():\n    pass\n'})
         self.assertIn('docstring_claims.py', before_hand_off(out))
         self.assertNotIn('php-scratch', out)
+        self.assertNotIn('PHP functions the diff names', out)
         self.assertNotIn('php-scratch', run('server/README.md'))
 
 

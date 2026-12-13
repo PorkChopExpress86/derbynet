@@ -1566,8 +1566,7 @@ def uncited_php_functions(plan):
     for rev in (f'{plan.base}...HEAD', 'HEAD'):
         path, run = None, []
         for text in git(plan.root, 'diff', '-U0', rev).splitlines() + ['@@ +0 @@']:
-            ends = text.startswith(('+++ ', '@@')) or (
-                text.startswith('+') and not text[1:].strip())
+            ends = text.startswith(('+++ ', '@@')) or not text[1:].strip()
             if ends:
                 if not any(PHP_CITE.search(added) for _, added in run):
                     found += [(f'{m[1]}()', f'{path}:{at}') for at, added in run
@@ -1578,7 +1577,7 @@ def uncited_php_functions(plan):
             elif text.startswith('@@'):
                 line = int(re.search(r'\+(\d+)', text).group(1))
             elif text.startswith('+'):
-                if not path.startswith(('website/', 'templates/')) and not ends:
+                if not path.startswith(('website/', 'templates/')):
                     run.append((line, text[1:]))
                 line += 1
     return list(dict.fromkeys(found))
