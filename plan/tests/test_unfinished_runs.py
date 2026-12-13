@@ -26,8 +26,7 @@ IMAGE_QUEUED = (f'unfinished .github/workflows/image.yml queued {RUNS_URL}490574
 
 def run(run_id, workflow, status='completed', event='pull_request'):
     return {'id': run_id, 'path': f'.github/workflows/{workflow}.yml', 'event': event,
-            'status': status, 'conclusion': 'success' if status == 'completed' else None,
-            'html_url': f'{RUNS_URL}{run_id}'}
+            'status': status, 'html_url': f'{RUNS_URL}{run_id}'}
 
 
 def a20b_runs(image_status):
@@ -93,11 +92,11 @@ class UnfinishedRuns(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (0, IMAGE_QUEUED + '\n'), done.stderr)
 
     def test_every_status_but_completed_is_unfinished(self):
-        for status in ('queued', 'in_progress', 'waiting', 'requested', 'pending'):
-            with self.subTest(status=status):
-                done = self.unfinished([run(1, 'server', status)])
-                self.assertEqual(done.stdout,
-                                 f'unfinished .github/workflows/server.yml {status} {RUNS_URL}1\n')
+        done = self.unfinished([run(1, 'server', 'queued'), run(2, 'server', 'in_progress'),
+                                run(3, 'server', 'waiting'), run(4, 'server', 'requested'),
+                                run(5, 'server', 'pending'), run(6, 'server', 'completed')])
+        self.assertEqual([line.split()[2] for line in done.stdout.splitlines()],
+                         ['queued', 'in_progress', 'waiting', 'requested', 'pending'])
 
     def test_finished_runs_print_nothing(self):
         done = self.unfinished(a20b_runs('completed'))
@@ -138,7 +137,3 @@ class UnfinishedRuns(unittest.TestCase):
         done = self.pr_wait(a20b_runs('completed'), fail='unfinished')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn(f'could not read the workflow runs on {A20B}', done.stderr)
-
-
-if __name__ == '__main__':
-    unittest.main()
