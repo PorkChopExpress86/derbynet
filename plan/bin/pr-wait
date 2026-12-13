@@ -22,8 +22,8 @@
 # workflow or a failed read of the runs; 2 when the head moved (rerun it),
 # unless --follow, which waits on the new head instead, within the same
 # bound: a lead's wait started at a ticket's first push ends at the
-# implementer's next push without it, as 22 pr-wait logs in the drafts
-# folders did by #600's (#600 retro);
+# implementer's next push without it, as #600's first lead wait did
+# (#600 retro);
 # 3 on a timeout; 4 on a bound that is no whole number, or an argument it
 # does not take, which is a typo, not a red check (#417 retro).  The repo is
 # $REPO, not a --repo: #550's lead ran `pr-wait 611 --repo R`, read as a
