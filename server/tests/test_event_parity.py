@@ -13,6 +13,7 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -28,38 +29,47 @@ SCRIPT = SERVER / "tools" / "event-parity.sh"
 
 CARS = {101: ("Ada", "Alpha"), 102: ("Ben", "Beta"), 103: ("Cy", "Gamma")}
 NAMES = [name for pair in CARS.values() for name in pair]
-# The raced heat's lanes, cars, times and places.
-HEAT = [(1, 101, 3.1, 1), (2, 102, 3.2, 2), (3, 103, 3.3, 3)]
+# Each result row's heat, lane, car, time and place. The second heat holds a
+# place with no time, a time with no place, and a lane with neither.
+ROWS = [
+    (1, 1, 101, 3.1, 1),
+    (1, 2, 102, 3.2, 2),
+    (1, 3, 103, 3.3, 3),
+    (2, 1, 101, None, 2),
+    (2, 2, 102, 3.5, None),
+    (2, 3, 103, None, None),
+]
+# Where each side's ids start, as the import renumbers them.
+BASE = {"PHP": 1, "Django": 40}
 
 
 def recorded(side, change=None):
     """A server's answers for an event: a class with a subgroup, a round with
     a heat raced and a heat scheduled, a design award with a winner and a
     class award with none, and speed awards."""
-    php = side == "PHP"
-    base = 1 if php else 40
+    base = BASE[side]
     racer = {car: base + i for i, car in enumerate(CARS)}
     classid, rankid, roundid = base + 10, base + 20, base + 30
-    rows = [(lane, racer[car], t, p) for lane, car, t, p in HEAT]
-    rows += [(lane, racer[car], None, None) for lane, car, _, _ in HEAT]
-    results = []
-    for i, (lane, racerid, finish, place) in enumerate(rows):
-        row = {
+    results = [
+        {
             "resultid": base + i,
             "roundid": roundid,
-            "heat": 1 if i < len(HEAT) else 2,
+            "heat": heat,
             "lane": lane,
-            "racerid": racerid,
+            "racerid": racer[car],
             "finishtime": finish,
             "finishplace": place,
         }
-        if php:
-            row |= {str(n): value for n, value in enumerate(row.values())}
-        results.append(row)
-    if php:
-        # Another round's row, completed lately.
-        results.append(dict(results[0], roundid=roundid + 1, heat=9))
-    ladder = [[racer[car]] for _, car, _, _ in HEAT]
+        for i, (heat, lane, car, finish, place) in enumerate(ROWS)
+    ]
+    # Another round's row, completed lately.
+    results.append(dict(results[0], roundid=roundid + 1, heat=9))
+    if side == "PHP":
+        results = [
+            row | {str(n): value for n, value in enumerate(row.values())}
+            for row in results
+        ]
+    ladder = [[racer[car]] for car in CARS]
     got = {
         "racer.list": {
             "racers": [
@@ -81,6 +91,7 @@ def recorded(side, change=None):
             "standings": {
                 f"st-r{roundid}": ladder,
                 f"st-rr{roundid}-{rankid}": [list(rung) for rung in ladder],
+                f"st-q{classid}": [list(rung) for rung in ladder],
                 "st-ff": [list(rung) for rung in ladder],
             }
         },
@@ -108,6 +119,13 @@ def recorded(side, change=None):
                     "place": 1,
                     "classid": classid,
                 },
+                {
+                    "racerid": racer[101],
+                    "key": f"speed-1-{classid}-{rankid}",
+                    "place": 1,
+                    "classid": classid,
+                    "rankid": rankid,
+                },
             ],
             "classes": [
                 {
@@ -119,7 +137,7 @@ def recorded(side, change=None):
         },
         "stats": {
             "racers": {"total": len(CARS), "passed": len(CARS)},
-            "heats": {"scheduled": 2, "raced": 1},
+            "heats": {"scheduled": 2, "raced": 2},
         },
         "rounds": {
             "rounds": [
@@ -128,7 +146,7 @@ def recorded(side, change=None):
                     "class": "Lions & Tigers",
                     "round": 1,
                     "heats_scheduled": 2,
-                    "heats_run": 1,
+                    "heats_run": 2,
                 }
             ]
         },
@@ -139,8 +157,10 @@ def recorded(side, change=None):
     return got
 
 
-def run(django_change=None):
-    report = event_parity.compare(recorded("PHP"), recorded("Django", django_change))
+def run(django_change=None, php_change=None):
+    report = event_parity.compare(
+        recorded("PHP", php_change), recorded("Django", django_change)
+    )
     return report, [line for line in report.lines if line.startswith("DIFFERS")]
 
 
@@ -160,17 +180,24 @@ def test_equal_answers_exit_0_with_one_line_per_comparison(capsys):
         "racers: PHP 3, Django 3",
         "heats scheduled in all: PHP 2, Django 2",
         "heats scheduled in Lions & Tigers round 1: PHP 2, Django 2",
-        "result rows in Lions & Tigers round 1: PHP 3, Django 3",
+        "result rows in Lions & Tigers round 1: PHP 5, Django 5",
         "standings Lions & Tigers round 1: PHP 3 rungs, Django 3 rungs",
         "standings Lions & Tigers round 1 subgroup Lions: PHP 3 rungs, Django 3 rungs",
         "standings full field: PHP 3 rungs, Django 3 rungs",
+        "standings Lions & Tigers qualifying: PHP 3 rungs, Django 3 rungs",
         "award Best in Show (overall): PHP car 102, Django car 102",
         "award Most Lionic (Lions & Tigers): PHP none, Django none",
         "speed award place 1 Lions & Tigers: PHP car 101, Django car 101",
         "speed award place 2 overall: PHP car 102, Django car 102",
+        "speed award place 1 Lions & Tigers subgroup Lions:"
+        " PHP car 101, Django car 101",
     ]:
         assert line in out
     assert_no_names(out)
+    php, django = (
+        {r["racerid"] for r in recorded(side)["racer.list"]["racers"]} for side in BASE
+    )
+    assert not php & django
 
 
 def swap_rungs(got, racer, roundid):
@@ -188,7 +215,7 @@ def fewer_heats(got, racer, roundid):
 
 def fewer_results(got, racer, roundid):
     rows = got["results"][str(roundid)]["results"]
-    rows.remove(next(r for r in rows if r["heat"] == 1 and r["lane"] == 3))
+    rows[:] = [r for r in rows if (r["heat"], r["lane"]) != (1, 3)]
 
 
 def fewer_passed(got, racer, roundid):
@@ -197,6 +224,18 @@ def fewer_passed(got, racer, roundid):
 
 def fewer_raced(got, racer, roundid):
     got["stats"]["heats"]["raced"] = 0
+
+
+def empty_rung(got, racer, roundid):
+    got["standings"]["standings"]["st-ff"][1] = []
+
+
+def unknown_racer(got, racer, roundid):
+    got["standings"]["standings"]["st-ff"][0] = [999]
+
+
+def unknown_class(got, racer, roundid):
+    got["award.list"]["awards"][1]["classid"] = 999
 
 
 def other_speed_racer(got, racer, roundid):
@@ -239,7 +278,25 @@ def other_speed_place(got, racer, roundid):
             ],
         ),
         (fewer_passed, ["DIFFERS racers passed: PHP 3, Django 2"]),
-        (fewer_raced, ["DIFFERS heats raced in all: PHP 1, Django 0"]),
+        (fewer_raced, ["DIFFERS heats raced in all: PHP 2, Django 0"]),
+        (
+            empty_rung,
+            ["DIFFERS standings full field rung 2: PHP cars 102, Django cars none"],
+        ),
+        (
+            unknown_racer,
+            [
+                "DIFFERS standings full field rung 1:"
+                " PHP cars 101, Django cars racerid 999"
+            ],
+        ),
+        (
+            unknown_class,
+            [
+                "DIFFERS award Most Lionic (Lions & Tigers): on PHP only",
+                "DIFFERS award Most Lionic (classid 999): on Django only",
+            ],
+        ),
         (
             other_speed_racer,
             ["DIFFERS speed award place 1 overall: PHP car 101, Django car 103"],
@@ -266,6 +323,9 @@ def other_speed_place(got, racer, roundid):
         "result-count",
         "racers-passed",
         "heats-raced",
+        "empty-rung",
+        "unknown-racer",
+        "unknown-class",
         "speed-award-racer",
         "speed-award-tie",
         "speed-award-place",
@@ -283,7 +343,104 @@ def test_one_difference_exits_1_and_names_its_item(capsys, change, expected):
 def test_the_result_count_line_gives_both_sides_rows():
     report, _ = run(fewer_results)
 
-    assert "result rows in Lions & Tigers round 1: PHP 3, Django 2" in report.lines
+    assert "result rows in Lions & Tigers round 1: PHP 5, Django 4" in report.lines
+
+
+def no_round(got, racer, roundid):
+    got["rounds"]["rounds"] = []
+    got["results"] = {}
+
+
+def no_full_field(got, racer, roundid):
+    del got["standings"]["standings"]["st-ff"]
+
+
+def longer_full_field(got, racer, roundid):
+    got["standings"]["standings"]["st-ff"].append([racer[103]])
+
+
+@pytest.mark.parametrize(
+    "only, lines",
+    [
+        (
+            "PHP",
+            [
+                "DIFFERS heats scheduled in Lions & Tigers round 1: PHP 2, Django -",
+                "DIFFERS heats raced in Lions & Tigers round 1: PHP 2, Django -",
+                "result rows in Lions & Tigers round 1: PHP 5, Django -",
+                "DIFFERS result in Lions & Tigers round 1 heat 1 lane 1:"
+                " PHP car 101 time 3.1 place 1, Django no result",
+            ],
+        ),
+        (
+            "Django",
+            [
+                "DIFFERS heats scheduled in Lions & Tigers round 1: PHP -, Django 2",
+                "DIFFERS heats raced in Lions & Tigers round 1: PHP -, Django 2",
+                "result rows in Lions & Tigers round 1: PHP -, Django 5",
+                "DIFFERS result in Lions & Tigers round 1 heat 1 lane 1:"
+                " PHP no result, Django car 101 time 3.1 place 1",
+            ],
+        ),
+    ],
+)
+def test_a_round_on_one_side_only_is_a_difference(only, lines):
+    other = {"PHP": "Django", "Django": "PHP"}[only]
+    report, _ = run(**{f"{other.lower()}_change": no_round})
+
+    for line in lines:
+        assert line in report.lines
+    assert report.differs
+
+
+@pytest.mark.parametrize(
+    "only, lines",
+    [
+        (
+            "PHP",
+            [
+                "standings full field: PHP 3 rungs, Django - rungs",
+                "DIFFERS standings full field: on PHP only",
+            ],
+        ),
+        (
+            "Django",
+            [
+                "standings full field: PHP - rungs, Django 3 rungs",
+                "DIFFERS standings full field: on Django only",
+            ],
+        ),
+    ],
+)
+def test_a_ladder_on_one_side_only_is_a_difference(only, lines):
+    other = {"PHP": "Django", "Django": "PHP"}[only]
+    report, _ = run(**{f"{other.lower()}_change": no_full_field})
+
+    for line in lines:
+        assert line in report.lines
+
+
+@pytest.mark.parametrize(
+    "longer, expected",
+    [
+        ("PHP", "DIFFERS standings full field rung 4: PHP cars 103, Django cars -"),
+        ("Django", "DIFFERS standings full field rung 4: PHP cars -, Django cars 103"),
+    ],
+)
+def test_a_ladder_longer_on_one_side_names_the_rungs_past_the_other(longer, expected):
+    report, differs = run(**{f"{longer.lower()}_change": longer_full_field})
+
+    assert differs == [expected]
+
+
+def test_a_ladder_key_of_no_known_shape_keeps_its_key():
+    def odd(got, racer, roundid):
+        got["standings"]["standings"]["st-x"] = [[racer[101]]]
+
+    report, differs = run(odd, odd)
+
+    assert differs == []
+    assert "standings ladder st-x: PHP 1 rungs, Django 1 rungs" in report.lines
 
 
 def test_awards_of_one_name_and_group_are_each_compared():
@@ -339,12 +496,14 @@ class Fake:
     """A server that answers action.php from recorded answers, PHP's with a
     space before the JSON (R8), and records each action posted to it."""
 
-    def __init__(self, side, refuse=None, not_ready=0):
+    def __init__(self, side, refuse=None, not_ready=0, bare=False):
         self.got = recorded(side)
         self.space = " " if side == "PHP" else ""
         self.posts = []
         # The action that answers failure, and how many index.php reads fail.
         self.refuse, self.not_ready = refuse, not_ready
+        # The refused action answers with no outcome at all.
+        self.bare = bare
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -381,7 +540,8 @@ class Fake:
                 fake.posts.append(args)
                 summary = "failure" if args["action"] == fake.refuse else "success"
                 outcome = {"summary": summary, "code": "no", "description": "refused"}
-                self.answer(200, {"outcome": outcome})
+                bare = fake.bare and summary == "failure"
+                self.answer(200, {} if bare else {"outcome": outcome})
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
@@ -454,6 +614,15 @@ def test_a_refused_step_exits_1_and_says_which(fakes, capsys):
     assert captured.out == ""
 
 
+def test_an_answer_with_no_outcome_is_a_refusal(fakes, capsys):
+    php, django = fakes("PHP", refuse="setup.nodata", bare=True), fakes("Django")
+
+    assert compare_main(php, django) == 1
+    assert capsys.readouterr().err == (
+        "event-parity: PHP: setup.nodata failed: None: None\n"
+    )
+
+
 def test_a_server_that_never_answers_fails_without_waiting_on(monkeypatch):
     """With no time left, the first refused read fails the wait."""
     with socket.socket() as closed:
@@ -486,12 +655,8 @@ def test_the_password_is_the_role_s_line_with_a_colon(monkeypatch, tmp_path):
 # ----- --control -----
 
 
-def test_control_swaps_two_cars_of_the_first_completed_heat_whose_times_differ(
-    tmp_path, capsys
-):
-    """The first heat is a tie and the second is not completed, so the swap
-    takes the third."""
-    path = tmp_path / "derbynet.sqlite3"
+def chart(path, rows):
+    """A legacy database with a round and the given RaceChart rows."""
     db = sqlite3.connect(path)
     db.executescript(
         "CREATE TABLE Classes (classid INTEGER, class TEXT);"
@@ -503,15 +668,43 @@ def test_control_swaps_two_cars_of_the_first_completed_heat_whose_times_differ(
         "INSERT INTO Classes VALUES (7, 'Webelos');"
         "INSERT INTO Rounds VALUES (5, 2, 7);"
         "INSERT INTO RegistrationInfo VALUES (1, 101), (2, 102), (3, 103);"
-        "INSERT INTO RaceChart VALUES"
-        " (1, 5, 1, 1, 1, 3.5, 1, 'x'), (2, 5, 1, 2, 2, 3.5, 1, 'x'),"
-        " (3, 5, 2, 1, 1, 3.1, 1, NULL), (4, 5, 2, 2, 3, 3.9, 2, NULL),"
-        " (5, 5, 3, 1, 3, 3.6, 2, 'x'), (6, 5, 3, 2, 2, 3.2, 1, 'x');"
+        f"INSERT INTO RaceChart VALUES {rows};"
     )
     db.commit()
+    return db
 
-    event_parity.control(path)
 
+def test_control_with_no_heat_to_swap_exits_1_and_says_why(tmp_path):
+    """Run as the script the wrapper runs."""
+    path = tmp_path / "derbynet.sqlite3"
+    chart(path, "(1, 5, 1, 1, 1, 3.5, 1, 'x'), (2, 5, 1, 2, 2, 3.5, 1, 'x')")
+    result = subprocess.run(
+        [sys.executable, str(SERVER / "tools" / "event_parity.py"), "control", path],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr == (
+        "event-parity: --control: no completed heat has two cars whose times differ\n"
+    )
+
+
+def test_control_swaps_two_cars_of_the_first_completed_heat_whose_times_differ(
+    tmp_path, capsys
+):
+    """The first heat is a tie and the second is not completed, so the swap
+    takes the third."""
+    path = tmp_path / "derbynet.sqlite3"
+    db = chart(
+        path,
+        "(1, 5, 1, 1, 1, 3.5, 1, 'x'), (2, 5, 1, 2, 2, 3.5, 1, 'x'),"
+        " (3, 5, 2, 1, 1, 3.1, 1, NULL), (4, 5, 2, 2, 3, 3.9, 2, NULL),"
+        " (5, 5, 3, 1, 3, 3.6, 2, 'x'), (6, 5, 3, 2, 2, 3.2, 1, 'x')",
+    )
+
+    assert event_parity.main(["control", str(path)]) == 0
     assert capsys.readouterr().out == (
         "control: swapped the finish times and places of cars 103 and 102"
         " in Webelos round 2 heat 3, in the Django side's copy only\n"

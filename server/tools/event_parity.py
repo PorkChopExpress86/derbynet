@@ -133,11 +133,11 @@ def answers(server):
 
 def ident(value):
     """An id as text, or None for PHP's and Django's ways of saying none."""
-    return None if value in (None, "", 0, "0") else str(value)
+    return None if value in (None, 0) else str(value)
 
 
 def number(value):
-    return None if value in (None, "") else round(float(value), 6)
+    return None if value is None else round(float(value), 6)
 
 
 class Names:
@@ -151,12 +151,9 @@ class Names:
         }
         self.keys = Counter(self.racer.values())
         self.klass, self.rank = {}, {}
-        for r in racers:
-            self.klass[ident(r["classid"])] = r["class"]
-            self.rank[ident(r["rankid"])] = r["rank"]
-        for c in got["award.list"].get("classes", []):
+        for c in got["award.list"]["classes"]:
             self.klass[ident(c["classid"])] = c["name"]
-            for s in c.get("subgroups", []):
+            for s in c["subgroups"]:
                 self.rank[ident(s["rankid"])] = s["name"]
         self.round = {
             ident(r["roundid"]): f"{r['class']} round {r['round']}"
@@ -223,7 +220,7 @@ def event(got):
             if ident(row["roundid"]) != ident(r["roundid"]):
                 continue
             time_, place = number(row["finishtime"]), row["finishplace"]
-            place = None if place in (None, "") else int(place)
+            place = None if place is None else int(place)
             if time_ is None and place is None:
                 continue
             heat_lane = (int(row["heat"]), int(row["lane"]))
