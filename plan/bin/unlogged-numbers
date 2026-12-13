@@ -1,7 +1,7 @@
 #!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
 """Names each measured-looking number in an agent's report to the lead that
-no log under the drafts folder prints, so the lead checks it before relaying
-it to the owner.
+the log the report names beside it does not print, so the lead checks it
+before relaying it to the owner.
 
 #756's implementer sent the lead probe2's load averages as `109.34 / 53.17 /
 28.68` at the start and `99.39 / 83.11 / 51.18` at the end. No output held
@@ -11,76 +11,155 @@ corrected itself (#756 retro). `plan/bin/pr-evidence --check --logs` reads a
 PR body's pytest summaries; this reads a message.
 
 A number is checked when it has a fractional part (`109.34`, `0.6`, the
-`399.48` of `399.48s`). Integers are not: in this session's reports most of
-them were ticket and PR numbers, sizes, rates and counts the message works
-out, and a log holds nearly every small one. Left out too are a number in a
-URL, in a hex sha, in a dotted version such as `3.14.2`, after a colon (the
-seconds of `05:02:24.640Z`, the tag of `ubuntu:26.04`), and one right after
-`=` or `≈`, whose working the report shows (`988 × 60 / 1000 = 59.3`).
+`399.48` of `399.48s`), the numbers of a list or a range glued by `/`, `,`
+or `-` too (`109.34/53.17`, `104.6-125.1`), and one after a key's colon
+(`load:109.34`). Integers are not: in this session's reports most of them
+were ticket and PR numbers, sizes, rates and counts the message works out.
+Left out too are a number in a URL or a hex sha, a dotted version
+(`2.11.9`), one glued to a word (`v1.5`, `python3.14`) or after a word and
+`-` (`ubuntu-26.04`), a path's (`var/1.5/x`, `1.5/probe`), a time's seconds
+(`05:02:24.640Z`), and the result after working the report shows: `=` or
+`≈` after numbers joined by `+ - × * / ÷` (`988 × 60 / 1000 = 59.3`), not
+after a bare `load =`.
 
-A number is backed when a log prints it, its thousands commas aside, or
-prints a number with more decimals that rounds to it, half up or half even:
-the jsonl's 1-minute load `57.4521484375` backs `57.5`. A log is each `.log`,
-`.out`, `.txt`, `.err` and `.jsonl` file under each DIR and its subfolders,
-those under a `retro-*` file or folder name and REPORT itself aside, since a
-retro quotes the report it checks; a draft (`.md`) backs nothing, as in
-pr-evidence. Neither does a line this tool printed, saved in a log: a run
-that saved its output beside the logs then passed the same report.
+Each number is checked only against the logs its line names, or, when its
+line names none, the logs its paragraph names (lines with no blank line
+between). A name is a path ending in a log's suffix (`probe2.log`,
+`var/probe-756/probe2.jsonl`), matched to the logs under the DIRs with that
+file name whose folders match most of the name's. A number whose line and
+paragraph name no log is printed as `names no log`, without searching:
+across a whole drafts folder, roundings of #756's logs matched about half of
+all 1-decimal numbers by chance (#756 retro's review).
+
+A number is backed when the log prints it, its thousands commas aside, or
+prints one with more decimals that rounds to it at its own decimals, half up
+or half even: the jsonl's 1-minute load `57.4521484375` backs `57.5`; `23.3`
+backs no `23.30`. A log is each `.log`, `.out`, `.txt`, `.err` and `.jsonl`
+file under each DIR and its subfolders, those under a `retro-*` file or
+folder name and REPORT itself aside, since a retro quotes the report it
+checks; a draft (`.md`) backs nothing, as in pr-evidence. Neither does a
+line this tool printed, saved in a log: a run that saved its output beside
+the logs then passed the same report.
 
 Usage: plan/bin/unlogged-numbers REPORT --logs DIR [--logs DIR ...]
 
 REPORT is a file holding the report's text, such as the implementer's
-SendMessage saved by the lead. Prints `line N: <number>: in no log under
-<dirs>` for each, and exits 1 when it prints one, 0 when every number is
-backed, and 2 when a DIR holds no log.
+report-K.md. Prints `line N: <number>: names no log`, `...: in none of
+<logs>` or `...: cites <name>, which is no log under the folders` for each,
+and exits 1 when it prints one, 0 when every number is backed, and 2 when
+REPORT can't be read as UTF-8 or a DIR holds no log.
 """
 import argparse
 import re
 import sys
-from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
-from pathlib import Path
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+from pathlib import Path, PurePosixPath
 
 LOG_SUFFIXES = ('.log', '.out', '.txt', '.err', '.jsonl')
-# Decimals a report's number may round a log's number to.
-MAX_PLACES = 4
 URL = re.compile(r'https?://\S+')
 # A hex sha (a word of 7 to 40 hex digits with a digit and a letter in it).
 SHA = re.compile(r'\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b', re.I)
-# A number in a report: not inside a word, a path, a time, a tag or a dotted
-# version, its thousands commas allowed. Group `frac` is its fractional part.
-NUMBER = re.compile(r'(?<![\w.,/:-])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
-WORKED = re.compile(r'[=≈]\s*$')
+# A number with a fractional part, not glued to a word, a digit or a dot on
+# its left nor a dot and a digit on its right (a dotted version), its
+# thousands commas allowed. Group `frac` is its fractional part.
+NUMBER = re.compile(r'(?<![\w.])(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)(?!\.?\d)')
+# What sits left of a number that is no measurement: a word and `-` (a
+# version's name), a letter or a dot and `/` (a path), a digit and `:` (a time).
+NOT_MEASURED_LEFT = re.compile(r'(?:[A-Za-z_]-|[A-Za-z_.]/|\d:)$')
+# A path's next folder: `/` and a letter right of the number.
+NOT_MEASURED_RIGHT = re.compile(r'^/[A-Za-z_]')
+# Working the report shows before `=` or `≈`: two numbers or more, each with
+# an optional unit, joined by an operator.
+_OPERAND = r'\(?\d[\d.,]*(?:\s*[A-Za-z%]{1,4})?\)?'
+WORKED = re.compile(rf'{_OPERAND}(?:\s*[-+×*/÷]\s*{_OPERAND})+\s*[=≈]\s*$')
 LOG_NUMBER = re.compile(r'\d+(?:\.\d+)?')
+# A log's name in a report: a path ending in a log's suffix.
+CITE = re.compile(r'(?<![\w./~-])([\w.~/-]*[\w-](?:' + '|'.join(re.escape(s) for s in LOG_SUFFIXES)
+                  + r'))(?![\w-])')
 # A line `main` prints, as a log that saved it holds it.
-OWN_LINE = re.compile(r'^line \d+: [\d.]+: in no log under .*$', re.M)
+OWN_LINE = re.compile(r'^line \d+: [\d.]+: (?:names no log|in none of |cites ).*$', re.M)
 
 
 def report_numbers(text: str) -> list[tuple[int, str]]:
-    """Each number of `text` with a fractional part, with its line, its
-    commas taken out, leaving out URLs, shas and a number after `=` or `≈`."""
+    """Each measured-looking number of `text` (see the module's docstring)
+    with its line, its commas taken out."""
     found = []
     for n, line in enumerate(text.splitlines(), 1):
         line = SHA.sub(' ', URL.sub(' ', line))
         for m in NUMBER.finditer(line):
-            if not WORKED.search(line[:m.start()]):
-                found.append((n, m['int'].replace(',', '') + m['frac']))
+            left, right = line[:m.start()], line[m.end():]
+            if NOT_MEASURED_LEFT.search(left) or NOT_MEASURED_RIGHT.match(right) or WORKED.search(left):
+                continue
+            found.append((n, m['int'].replace(',', '') + m['frac']))
+    return found
+
+
+def cites_by_line(text: str) -> dict[int, list[str]]:
+    """The log names each line reads its numbers from: its own, or else its
+    paragraph's."""
+    lines = text.splitlines()
+    own = [CITE.findall(line) for line in lines]
+    found, start = {}, 0
+    for i in range(len(lines) + 1):
+        if i == len(lines) or not lines[i].strip():
+            paragraph = [c for cites in own[start:i] for c in cites]
+            for j in range(start, i):
+                found[j + 1] = own[j] or paragraph
+            start = i + 1
     return found
 
 
 def backing(log: str) -> set[str]:
-    """Each number `log` prints, and each rounding of one to 1 to MAX_PLACES
+    """Each number `log` prints, and each rounding of one to fewer of its
     decimals, half up and half even, outside the lines this tool prints."""
     found = set()
     for token in LOG_NUMBER.findall(OWN_LINE.sub('', log).replace(',', '')):
         found.add(token)
-        try:
-            value = Decimal(token)
-        except InvalidOperation:
-            continue
-        for places in range(1, MAX_PLACES + 1):
-            step = Decimal(1).scaleb(-places)
+        value, places = Decimal(token), len(token.partition('.')[2])
+        for fewer in range(1, places):
+            step = Decimal(1).scaleb(-fewer)
             for rounding in (ROUND_HALF_UP, ROUND_HALF_EVEN):
                 found.add(str(value.quantize(step, rounding=rounding)))
+    return found
+
+
+def matches(cite: str, names) -> list[str]:
+    """The names of `names` (logs' paths) with `cite`'s file name whose
+    folders match most of `cite`'s, from the file name up."""
+    parts = PurePosixPath(cite).parts
+
+    def tail(name: str) -> int:
+        common = 0
+        for a, b in zip(reversed(parts), reversed(PurePosixPath(name).parts)):
+            if a != b:
+                break
+            common += 1
+        return common
+
+    scored = [(tail(name), name) for name in names if PurePosixPath(name).name == parts[-1]]
+    best = max((score for score, _ in scored), default=0)
+    return [name for score, name in scored if score == best]
+
+
+def unlogged(report: str, logs: dict[str, str]) -> list[tuple[int, str, str]]:
+    """Each number `report_numbers` finds in `report` that the logs its line
+    names (`cites_by_line`) don't back, with its line and why. `logs` maps
+    each log's path to its text."""
+    cites, found = cites_by_line(report), []
+    named_logs = {name for named in cites.values() for c in named for name in matches(c, logs)}
+    backed = {name: backing(logs[name]) for name in named_logs}
+    for n, number in report_numbers(report):
+        named = cites.get(n, [])
+        if not named:
+            found.append((n, number, 'names no log'))
+            continue
+        read = sorted({name for c in named for name in matches(c, logs)})
+        if any(number in backed[name] for name in read):
+            continue
+        why = [f'in none of {", ".join(read)}'] if read else []
+        why += [f'cites {c}, which is no log under the folders'
+                for c in dict.fromkeys(named) if not matches(c, logs)]
+        found.append((n, number, '; '.join(why)))
     return found
 
 
@@ -93,29 +172,35 @@ def log_files(folder: str, report: Path) -> list[Path]:
             and p.resolve() != report.resolve()]
 
 
-def unlogged(report: str, logs: list[str]) -> list[tuple[int, str]]:
-    """Each number `report_numbers` finds in `report` that no log of `logs` backs."""
-    backed = set().union(*map(backing, logs))
-    return [(n, number) for n, number in report_numbers(report) if number not in backed]
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog='unlogged-numbers', description=__doc__.split('\n\n')[0])
     parser.add_argument('report')
     parser.add_argument('--logs', metavar='DIR', action='append', required=True)
     args = parser.parse_args(argv)
-    report, logs = Path(args.report), []
+    report = Path(args.report)
+    try:
+        text = report.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return refuse(f'{report}: no such file')
+    except UnicodeDecodeError:
+        return refuse(f'{report}: not UTF-8')
+    logs = {}
     for folder in args.logs:
         files = log_files(folder, report)
         if not files:
-            print(f'unlogged-numbers: no log ({", ".join(LOG_SUFFIXES)}) under {folder}', file=sys.stderr)
-            return 2
-        logs += [p.read_text(encoding='utf-8', errors='replace') for p in files]
-    missing = unlogged(report.read_text(encoding='utf-8'), logs)
-    where = ' '.join(args.logs)
-    for n, number in missing:
-        print(f'line {n}: {number}: in no log under {where}')
+            return refuse(f'no log ({", ".join(LOG_SUFFIXES)}) under {folder}')
+        for p in files:
+            name = str(p.relative_to(folder))
+            logs[str(p) if name in logs else name] = p.read_text(encoding='utf-8', errors='replace')
+    missing = unlogged(text, logs)
+    for n, number, why in missing:
+        print(f'line {n}: {number}: {why}')
     return 1 if missing else 0
+
+
+def refuse(why: str) -> int:
+    print(f'unlogged-numbers: {why}', file=sys.stderr)
+    return 2
 
 
 if __name__ == '__main__':

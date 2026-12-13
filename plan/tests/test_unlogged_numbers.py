@@ -30,62 +30,121 @@ TOOL = load_tool()
 PROBE2_LOG = (
     'Load average (1, 5, 15 min): 4.91 9.36 22.28 at the start, 116.03 82.69 51.01 at the end\n'
     '================== 27 failed, 165 passed in 333.75s (0:05:33) ==================\n')
-# The implementer's SendMessage of 05:02:24Z, its result line.
-SENT = ('- Result: `27 failed, 165 passed in 333.75s`, load average 109.34 / 53.17 / 28.68 '
+# The implementer's SendMessage of 05:02:24Z, its paragraph, the log named.
+SENT = ('**Fix-head probe**\n'
+        '- Same command as probe1, logged to `probe2.log`.\n'
+        '- Result: `27 failed, 165 passed in 333.75s`, load average 109.34 / 53.17 / 28.68 '
         'at the start and 99.39 / 83.11 / 51.18 at the end.\n')
-# Its correction, 5 s later.
-CORRECTED = ('From the script\'s own line, probe2 was 4.91 / 9.36 / 22.28 at the start and '
-             '116.03 / 82.69 / 51.01 at the end.\n')
+# Its correction, 5 s later, the log named on the line.
+CORRECTED = ('From the script\'s own line in probe2.log, probe2 was 4.91 / 9.36 / 22.28 at '
+             'the start and 116.03 / 82.69 / 51.01 at the end.\n')
+INVENTED = ('109.34', '53.17', '28.68', '99.39', '83.11', '51.18')
 
 
 class Report(unittest.TestCase):
-    def test_it_names_the_load_averages_no_log_printed(self):
-        self.assertEqual(TOOL.unlogged(SENT, [PROBE2_LOG]),
-                         [(1, n) for n in ('109.34', '53.17', '28.68', '99.39', '83.11', '51.18')])
+    def test_it_names_the_load_averages_the_cited_log_does_not_print(self):
+        self.assertEqual(TOOL.unlogged(SENT, {'probe2.log': PROBE2_LOG}),
+                         [(3, n, 'in none of probe2.log') for n in INVENTED])
 
     def test_the_correction_copied_from_the_log_passes(self):
-        self.assertEqual(TOOL.unlogged(CORRECTED, [PROBE2_LOG]), [])
+        self.assertEqual(TOOL.unlogged(CORRECTED, {'probe2.log': PROBE2_LOG}), [])
 
-    def test_each_line_is_numbered(self):
-        self.assertEqual(TOOL.unlogged(CORRECTED + SENT, [PROBE2_LOG])[0], (2, '109.34'))
+    def test_a_number_whose_line_and_paragraph_name_no_log_is_its_own_class(self):
+        """Not searched in every log: a paragraph that names none, after a
+        blank line, gives `names no log`, though probe2.log prints 4.91."""
+        report = CORRECTED + '\nThe start was 4.91.\n'
+        self.assertEqual(TOOL.unlogged(report, {'probe2.log': PROBE2_LOG}),
+                         [(3, '4.91', 'names no log')])
 
-    def test_a_log_number_with_more_decimals_backs_its_rounding(self):
-        """The jsonl's 1-minute loads back the report's window-load range
-        `57.5 to 126.0`, half up and half even; a log with fewer decimals
-        backs no more."""
-        log = '{"load": [57.4521484375, 23.3]}\n{"load": [125.98, 1.0]}\n{"load": [0.125]}\n'
-        self.assertEqual(TOOL.unlogged('57.5 to 126.0, 0.13 and 0.12', [log]), [])
-        self.assertEqual(TOOL.unlogged('57.45 and 57.46, 23.31', [log]), [(1, '57.46'), (1, '23.31')])
+    def test_a_line_that_names_a_log_reads_only_that_one(self):
+        """The paragraph names probe2.log; the line's own `other.log` wins."""
+        report = 'From probe2.log:\n- 4.91 at the start, in `other.log`\n- 9.36 then\n'
+        logs = {'probe2.log': PROBE2_LOG, 'other.log': 'nothing\n'}
+        self.assertEqual(TOOL.unlogged(report, logs), [(2, '4.91', 'in none of other.log')])
+
+    def test_a_cited_name_that_is_no_log_says_so(self):
+        """Alone, and beside a log that exists, which still backs 4.91."""
+        logs = {'probe2.log': PROBE2_LOG}
+        self.assertEqual(TOOL.unlogged('4.91 in probe9.log\n', logs),
+                         [(1, '4.91', 'cites probe9.log, which is no log under the folders')])
+        self.assertEqual(TOOL.unlogged('probe2.log and probe9.log: 4.91, 109.34\n', logs),
+                         [(1, '109.34', 'in none of probe2.log; '
+                           'cites probe9.log, which is no log under the folders')])
+
+    def test_a_cite_takes_the_log_whose_folders_match_it_most(self):
+        """`var/probe-756/probe2.jsonl` is var-archive's copy, not probe-data's."""
+        logs = {'probe-data/probe2.jsonl': '{"load": [4.91]}\n',
+                'var-archive/probe-756/probe2.jsonl': '{"load": [57.4521484375]}\n'}
+        self.assertEqual(TOOL.unlogged('`var/probe-756/probe2.jsonl`: 57.5 and 4.91\n', logs),
+                         [(1, '4.91', 'in none of var-archive/probe-756/probe2.jsonl')])
+
+    def test_a_log_whose_folders_differ_from_the_cites_matches_on_its_file_name(self):
+        """`x/y/p.log` matches `q/p.log` and `z/w/p.log` alike, by `p.log`
+        alone, so 4.91 in either backs it."""
+        logs = {'q/p.log': '4.91\n', 'z/w/p.log': 'nothing\n'}
+        self.assertEqual(TOOL.unlogged('x/y/p.log: 4.91\n', logs), [])
+
+    def test_a_log_number_backs_its_rounding_to_the_reports_precision_only(self):
+        """57.4521484375 backs 57.5 and 57.45; 0.125 backs 0.13 (half up)
+        and 0.12 (half even); 23.3 backs no 23.30, nor 23.31."""
+        log = {'a.jsonl': '{"load": [57.4521484375, 23.3]}\n{"load": [125.98, 1.0]}\n{"load": [0.125]}\n'}
+        self.assertEqual(TOOL.unlogged('a.jsonl: 57.5 to 126.0, 57.45, 1.0, 0.13 and 0.12', log), [])
+        self.assertEqual([n for _, n, _ in TOOL.unlogged('a.jsonl: 57.46, 23.30, 23.31', log)],
+                         ['57.46', '23.30', '23.31'])
+
+    def test_a_backing_holds_each_number_at_its_own_precision(self):
+        """1.25 backs 1.25 and 1.3 (and 1.2, half even), never 1.250 or 1.25000."""
+        self.assertEqual(TOOL.backing('1.25'), {'1.25', '1.3', '1.2'})
 
     def test_thousands_commas_are_dropped_on_both_sides(self):
-        self.assertEqual(TOOL.unlogged('12,441,600.5 B', ['12441600.5']), [])
-        self.assertEqual(TOOL.unlogged('12441600.5 B', ['12,441,600.5']), [])
+        self.assertEqual(TOOL.unlogged('a.log: 12,441,600.5 B', {'a.log': '12441600.5'}), [])
+        self.assertEqual(TOOL.unlogged('a.log: 12441600.5 B', {'a.log': '12,441,600.5'}), [])
 
     def test_a_unit_after_the_number_is_read(self):
         self.assertEqual(TOOL.report_numbers('`in 399.48s`, 0.6 %, (84.98s)'),
                          [(1, '399.48'), (1, '0.6'), (1, '84.98')])
 
-    def test_integers_shas_urls_and_versions_are_left_out(self):
-        """Only the last is read: an integer, a sha, a URL's, a dotted version,
-        a word's, one after `-`, a path's and one after a colon are left out."""
-        text = ('27 of 192 windows at 9669a3dd, https://example.com/runs/1.5 '
-                'Caddy 2.11.9, v1.5, ubuntu-26.04, ubuntu:26.04, var/1.5/x, '
-                'at 05:02:24.640Z, and 4.5 s\n')
-        self.assertEqual(TOOL.report_numbers(text), [(1, '4.5')])
+    def test_lists_ranges_signs_and_key_values_are_read(self):
+        """Each number of a list glued by `/` or `,`, a range glued by `-`, a
+        minus sign and a `key:value` (#756 retro's review)."""
+        for text, numbers in (('loads 109.34/53.17/28.68', ['109.34', '53.17', '28.68']),
+                              ('109.34,53.17', ['109.34', '53.17']),
+                              ('-109.34', ['109.34']),
+                              ('loads 104.6-125.1', ['104.6', '125.1']),
+                              ('load average:109.34', ['109.34']),
+                              ('12,441,600.5 B', ['12441600.5'])):
+            with self.subTest(text=text):
+                self.assertEqual([n for _, n in TOOL.report_numbers(text)], numbers)
 
-    def test_a_worked_number_after_an_equals_sign_is_left_out(self):
-        """The working is in the report (`988 × 60 / 1000 = 59.3`); a number
-        after `=` farther back on the line is still read."""
-        self.assertEqual(TOOL.report_numbers('988 × 60 / 1000 = 59.3, ≈ 712.5 MiB'), [])
-        self.assertEqual(TOOL.report_numbers('x = 1, then 4.25 s'), [(1, '4.25')])
+    def test_versions_paths_times_shas_urls_and_integers_are_left_out(self):
+        """Each is left out, one form a case."""
+        for text in ('27 of 192 windows', 'at 9669a3dd', 'https://example.com/runs/1.5',
+                     'Caddy 2.11.9', 'v1.5', 'python3.14', 'ubuntu-26.04', 'mediamtx-1.22',
+                     'var/1.5/x', 'at 05:02:24.640Z', '1.5/probe'):
+            with self.subTest(text=text):
+                self.assertEqual(TOOL.report_numbers(text), [])
+
+    def test_a_worked_number_after_its_working_is_left_out(self):
+        for text in ('988 × 60 / 1000 = 59.3', '12,441,600 B × 60 ≈ 712.5 MiB', '(3 + 4) / 2 = 3.5'):
+            with self.subTest(text=text):
+                self.assertEqual(TOOL.report_numbers(text), [])
+
+    def test_an_equals_sign_with_no_working_before_it_is_read(self):
+        for text in ('load=109.34', 'load ≈ 109.34', 'load >= 109.34', 'x = 1, then 109.34',
+                     '60 = 109.34'):
+            with self.subTest(text=text):
+                self.assertEqual(TOOL.report_numbers(text), [(1, '109.34')])
 
 
 class CommandLine(unittest.TestCase):
-    def run_tool(self, files: dict[str, str], report='report.md', *extra):
+    def run_tool(self, files: dict[str, str | bytes], report='report.md', *extra):
         with tempfile.TemporaryDirectory() as tmp:
             for name, text in files.items():
                 Path(tmp, name).parent.mkdir(parents=True, exist_ok=True)
-                Path(tmp, name).write_text(text)
+                if isinstance(text, bytes):
+                    Path(tmp, name).write_bytes(text)
+                else:
+                    Path(tmp, name).write_text(text)
             return subprocess.run([sys.executable, '-I', str(UNLOGGED), str(Path(tmp, report)),
                                    '--logs', tmp, *extra],
                                   capture_output=True, text=True), tmp
@@ -93,42 +152,63 @@ class CommandLine(unittest.TestCase):
     def test_it_prints_each_unlogged_number_and_exits_1(self):
         result, tmp = self.run_tool({'report.md': SENT, 'probe/probe2.log': PROBE2_LOG})
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[0], f'line 1: 109.34: in no log under {tmp}')
-        self.assertEqual(len(result.stdout.splitlines()), 6)
+        self.assertEqual(result.stdout.splitlines(),
+                         [f'line 3: {n}: in none of probe/probe2.log' for n in INVENTED])
 
     def test_it_exits_0_when_every_number_is_backed(self):
         """A folder with a log's suffix is read through, not as a log."""
         result, _ = self.run_tool({'report.md': CORRECTED, 'probe-756.log/probe2.log': PROBE2_LOG})
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
 
-    def test_a_draft_a_retro_file_and_the_report_back_nothing(self):
-        """A `.md` draft, a `retro-*` file, a log in a `retro-*` folder and
-        the report itself, here with a log's suffix, hold the numbers and back
-        none."""
-        result, _ = self.run_tool({'report.txt': SENT, 'probe2.log': PROBE2_LOG,
-                                   'pr-body.md': SENT, 'retro-list.log': SENT,
-                                   'retro-handoff/tool-run.log': SENT}, 'report.txt')
+    def test_a_draft_a_retro_log_and_the_report_back_nothing(self):
+        """A `.md` draft, a log in a `retro-*` folder and the report itself,
+        each named probe2 and holding the numbers, are no candidates for the
+        cite."""
+        result, _ = self.run_tool({'notes/probe2.log': SENT, 'probe2.log': PROBE2_LOG,
+                                   'probe2.md': SENT, 'retro-handoff/probe2.log': SENT},
+                                  'notes/probe2.log')
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(len(result.stdout.splitlines()), 6)
+        self.assertEqual(result.stdout.splitlines(),
+                         [f'line 3: {n}: in none of probe2.log' for n in INVENTED])
 
     def test_a_saved_run_of_the_tool_backs_nothing(self):
-        """Its output saved beside the logs, a second run lists the same
+        """Its output saved in the cited log, a second run lists the same
         numbers: in #756's retro the first run's log passed the second."""
-        first, tmp1 = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG})
-        result, tmp2 = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG,
-                                      'unlogged.log': first.stdout})
+        first, _ = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG})
+        result, _ = self.run_tool({'report.md': SENT, 'probe2.log': PROBE2_LOG + first.stdout})
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout.replace(tmp2, 'D'), first.stdout.replace(tmp1, 'D'))
+        self.assertEqual(result.stdout, first.stdout)
 
     def test_a_jsonl_backs_a_number(self):
-        result, _ = self.run_tool({'report.md': 'loads 57.5 to 126.0\n',
+        result, _ = self.run_tool({'report.md': 'probe2.jsonl: loads 57.5 to 126.0\n',
                                    'probe2.jsonl': '{"load": [57.4521484375]}\n{"load": [126.0]}\n'})
+        self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+
+    def test_two_folders_with_one_name_both_count(self):
+        """The second `probe2.log` is kept by its whole path, not over the
+        first, which backs the correction."""
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            Path(one, 'probe2.log').write_text(PROBE2_LOG)
+            Path(two, 'probe2.log').write_text('nothing\n')
+            Path(two, 'report.md').write_text(CORRECTED)
+            result = subprocess.run([sys.executable, '-I', str(UNLOGGED), str(Path(two, 'report.md')),
+                                     '--logs', one, '--logs', two], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
 
     def test_a_folder_with_no_log_exits_2(self):
         result, tmp = self.run_tool({'report.md': SENT, 'pr-body.md': PROBE2_LOG})
         self.assertEqual(result.returncode, 2)
         self.assertIn(f'no log (.log, .out, .txt, .err, .jsonl) under {tmp}', result.stderr)
+
+    def test_a_report_it_cannot_read_exits_2_with_one_line(self):
+        """Exit 1 means numbers in no log, so a missing or non-UTF-8 report
+        exits 2, with one line and no traceback."""
+        for files, why in (({'probe2.log': PROBE2_LOG}, 'no such file'),
+                           ({'probe2.log': PROBE2_LOG, 'report.md': b'\xff 4.91\n'}, 'not UTF-8')):
+            with self.subTest(why=why):
+                result, tmp = self.run_tool(files)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, f'unlogged-numbers: {tmp}/report.md: {why}\n')
 
 
 if __name__ == '__main__':
