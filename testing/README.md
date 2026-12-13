@@ -43,7 +43,7 @@ Run from a regular checkout, not a `git worktree`: the containers can't see the
 repository's git directory, and the build needs it.
 
 To see what PHP does with one script, from a regular checkout or a worktree,
-build the images once with `run-suite.sh harness assets server` from the regular
+build the images once with `run-suite.sh harness assets server clean` from the regular
 checkout (a missing image makes the script print that command, with the
 checkout's path and the prefix), and then run
 
@@ -68,6 +68,16 @@ and the first heat racing, and `setup-basic-no-photos.sh` imports the roster
 that `test-basic-checkins.sh` checks in. #251 lost two tries to
 `test-basic-checkins.sh` with no roster and to `--no-event` before
 `reset-database.sh` (#251 retro).
+
+The `server` workflow runs three helpers between its suites, each with the
+base URL first. `import-csv-roster.sh <url> <file>` imports the racers of a
+CSV file of first name, last name, car number and partition
+(`data/outlaw-class.csv`). `photo-setup.sh` uploads the headshots and car
+photos in `data/` that the photo suites assign. `snapshot-round-trip.sh`
+takes a snapshot, changes the database, and puts the snapshot back, refused
+as nobody and accepted as the coordinator.
+`server/legacy_api/tests/test_testing_scripts.py` fails when a script CI
+runs, other than a `test-*.sh` suite, is not named in this file.
 
 Each fetch in `common.sh` (`curl_getj`, `curl_postj`, `curl_page` and the
 other `curl_` functions) overwrites `$DEBUG_CURL` with its own response, so a
