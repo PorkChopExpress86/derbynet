@@ -10,6 +10,9 @@
   <property name="dist"  location="dist"/>
   <property name="lib" location="../lib"/>
   <property name="templates" location="../templates"/>
+  <!-- The timer's CSS, scripts and images, the browser timer's copies (#50,
+       #765). -->
+  <property name="timer-assets" location="../server/ui/static/timer"/>
 
   <property name="derbynet-timer" location="derbynet-timer"/>
   <property name="electron-dir" location="electron"/>
@@ -105,7 +108,7 @@
       <copy file="${derbynet-timer}/package.json" todir="${electron-dir}"/>
       <copy file="${derbynet-timer}/timer.js" todir="${electron-dir}/src"/>
       <copy todir="${electron-dir}/src/css">
-          <fileset dir="../website/css">
+          <fileset dir="${timer-assets}/css">
               <include name="global.css"/>
               <include name="mobile.css"/>
           </fileset>
@@ -114,7 +117,7 @@
           </fileset>
       </copy>
       <copy todir="${electron-dir}/src/js">
-          <fileset dir="../website/js">
+          <fileset dir="${timer-assets}/js">
               <include name="jquery.js"/>
               <include name="jquery-ui.min.js"/>
               <include name="mobile.js"/>
@@ -128,7 +131,7 @@
         </fileset>
       </copy>
       <copy todir="${electron-dir}/src/img">
-          <fileset dir="../website/img">
+          <fileset dir="${timer-assets}/img">
               <include name="derbynet.png"/>
               <include name="status/*.png"/>
               <include name="timer/*.png"/>
@@ -175,7 +178,7 @@
             <exclude name="**/*Test.*"/>
             <exclude name="**/*Test$*"/>
         </fileset>
-        <fileset dir="../website/img">
+        <fileset dir="${timer-assets}/img">
             <include name="status/*.png"/>
         </fileset>
         <!--zipgroupfileset dir="lib" includes="*.jar" /--> 

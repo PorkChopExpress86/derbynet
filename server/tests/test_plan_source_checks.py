@@ -94,7 +94,9 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
     retro added test_lead_rulings.py and test_docstring_position.py, which
     read plan/ through `git ls-files`, and the #537 retro
     test_silent_curl.py, through shell_files(). #640 added
-    test_plan_tests_count.py, which runs plan/tests/conftest.py."""
+    test_plan_tests_count.py, which runs plan/tests/conftest.py. The #600
+    retro put test_operand_mutants.py's awk test, which reads every script
+    `git ls-files` lists, in source-checks, so here too."""
     assert plan_checks() == {
         "legacy_api/tests/test_registry.py",
         "tests/test_deviations.py",
@@ -107,6 +109,7 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
         "tests/test_lead_rulings.py",
         "tests/test_docstring_position.py",
         "tests/test_plan_tests_count.py",
+        "tests/test_operand_mutants.py",
     }
 
 
