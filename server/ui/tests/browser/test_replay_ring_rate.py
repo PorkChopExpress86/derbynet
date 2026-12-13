@@ -60,8 +60,9 @@ BURST = 2
 # track's settings, as a camera of this browser's own does; otherwise it
 # says none. Returns the timestamps of the frames the ring read, and of
 # the frames it kept, the ones capture() makes a VideoFrame of for its
-# encoder before its queue checks, when the ring read each frame, and the
-# rate its track said when the ring was made, or None.
+# encoder before its queue checks, when the ring read each frame, when the
+# test wrote each, and the rate its track said when the ring was made, or
+# None.
 DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
   const Frame = VideoFrame;
   const Processor = MediaStreamTrackProcessor;
@@ -100,8 +101,12 @@ DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
   g_recorder.start_recording();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let written = 0;
-  const frame = (stamp) => new Frame(pixels, {format: 'RGBA', codedWidth: 320,
-                                               codedHeight: 240, timestamp: stamp});
+  const written_at = [];
+  const frame = (stamp) => {
+    written_at.push(performance.now());
+    return new Frame(pixels, {format: 'RGBA', codedWidth: 320, codedHeight: 240,
+                              timestamp: stamp});
+  };
   for (const step of steps) {
     await wait(step.wait_ms);
     if (step.held) {
@@ -121,7 +126,7 @@ DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
       while (read_at.length < written) await wait(0);
     }
   }
-  return {kept, read, read_at, track_rate};
+  return {kept, read, read_at, written_at, track_rate};
 }"""
 
 
@@ -245,6 +250,8 @@ def test_a_ring_reads_every_frame_a_stall_leaves_waiting(login, event, fps, fram
     )
     read_at = found["read_at"]
     assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    # Every frame of the stall written before the ring read the first.
+    assert max(found["written_at"][1:]) < read_at[1], found
     assert read_at[-1] - read_at[1] < HELD_READ_MS, found
     assert found["kept"] == first + held, found
 
@@ -277,6 +284,8 @@ def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it(login, e
     assert found["track_rate"] == 30, found
     read_at = found["read_at"]
     assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    # Every frame of the stall written before the ring read the first.
+    assert max(found["written_at"][1:]) < read_at[1], found
     assert read_at[-1] - read_at[1] < HELD_READ_MS, found
     assert found["read"] == first + held, found
 
@@ -305,5 +314,7 @@ def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_that_gives_no_rate(
     assert top == [60, 60]
     read_at = found["read_at"]
     assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
+    # Every frame of the stall written before the ring read the first.
+    assert max(found["written_at"][1:]) < read_at[1], found
     assert read_at[-1] - read_at[1] < HELD_READ_MS, found
     assert found["read"] == first + held, found
