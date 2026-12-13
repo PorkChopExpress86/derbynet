@@ -28,7 +28,7 @@ Briefing an agent on a ticket: `plan/AGENT-BRIEF.md`.
 
 Working every ready ticket in a loop: `plan/implement-all-tickets.md`.
 
-mattpocock skills marked `disable-model-invocation` (implement, retro, ask-matt, triage): read their `SKILL.md` under `~/.claude/plugins/cache/mattpocock/mattpocock-skills/*/skills/` and follow it.
+mattpocock skills the plugin marks `disable-model-invocation` (implement, retro, ask-matt, triage, to-spec, to-tickets, …) have Claude-callable copies in `~/.claude/skills/`, made by `~/.claude/mattpocock-unflag.py`; rerun it after a plugin update. Where a copy is missing, read the skill's `SKILL.md` under `~/.claude/plugins/cache/mattpocock/mattpocock-skills/*/skills/` and follow it.
 
 ## Reviews
 
