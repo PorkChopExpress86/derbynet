@@ -1,0 +1,567 @@
+"""`tools/event_parity.py` and `tools/event-parity.sh` (#764), with no Docker.
+
+The comparison runs in process on recorded answers in each server's shape:
+PHP's and Django's ids differ, as the import renumbers them, and PHP's
+result rows repeat each column under its position (R9) and take in another
+round's recent row. The wrapper's copy runs with a stand-in `docker`, which
+keeps a file for each container and volume it has, and a stand-in
+`tools/dev.sh`, as test_standings_differential_wrapper.py does."""
+
+import os
+import signal
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from tools import event_parity
+
+SERVER = Path(__file__).resolve().parents[1]
+SCRIPT = SERVER / "tools" / "event-parity.sh"
+
+CARS = {101: ("Ada", "Alpha"), 102: ("Ben", "Beta"), 103: ("Cy", "Gamma")}
+NAMES = [name for pair in CARS.values() for name in pair]
+# Heat 1's lanes, cars, times and places.
+HEAT = [(1, 101, 3.1, 1), (2, 102, 3.2, 2), (3, 103, 3.3, 3)]
+
+
+def recorded(side, change=None):
+    """One server's answers for one event: one class with one subgroup, one
+    round with heat 1 raced and heat 2 scheduled, a design award with a
+    winner and a class award with none, and speed awards."""
+    php = side == "PHP"
+    base = 1 if php else 40
+    racer = {car: base + i for i, car in enumerate(CARS)}
+    classid, rankid, roundid = base + 10, base + 20, base + 30
+    rows = [(lane, racer[car], t, p) for lane, car, t, p in HEAT]
+    rows += [(lane, racer[car], None, None) for lane, car, _, _ in HEAT]
+    results = []
+    for i, (lane, racerid, finish, place) in enumerate(rows):
+        row = {
+            "resultid": base + i,
+            "roundid": roundid,
+            "heat": 1 if i < len(HEAT) else 2,
+            "lane": lane,
+            "racerid": racerid,
+            "finishtime": finish,
+            "finishplace": place,
+        }
+        if php:
+            row |= {str(n): value for n, value in enumerate(row.values())}
+        results.append(row)
+    if php:
+        # Another round's row completed in the last 5 minutes.
+        results.append(dict(results[0], roundid=roundid + 1, heat=9))
+    ladder = [[racer[car]] for _, car, _, _ in HEAT]
+    got = {
+        "racer.list": {
+            "racers": [
+                {
+                    "racerid": racer[car],
+                    "carnumber": car,
+                    "firstname": first,
+                    "lastname": last,
+                    "classid": classid,
+                    "class": "Lions & Tigers",
+                    "rankid": rankid,
+                    "rank": "Lions",
+                    "passed": True,
+                }
+                for car, (first, last) in CARS.items()
+            ]
+        },
+        "standings": {
+            "standings": {
+                f"st-r{roundid}": ladder,
+                f"st-rr{roundid}-{rankid}": [list(rung) for rung in ladder],
+                "st-ff": [list(rung) for rung in ladder],
+            }
+        },
+        "award.list": {
+            "awards": [
+                {
+                    "awardname": "Best in Show",
+                    "classid": 0,
+                    "rankid": 0,
+                    "racerid": racer[102],
+                },
+                {
+                    "awardname": "Most Lionic",
+                    "classid": classid,
+                    "rankid": 0,
+                    "racerid": 0,
+                },
+            ],
+            "speed-awards": [
+                {"racerid": racer[101], "key": "speed-1", "place": 1},
+                {"racerid": racer[102], "key": "speed-2", "place": 2},
+                {
+                    "racerid": racer[101],
+                    "key": f"speed-1-{classid}",
+                    "place": 1,
+                    "classid": classid,
+                },
+            ],
+            "classes": [
+                {
+                    "classid": classid,
+                    "name": "Lions & Tigers",
+                    "subgroups": [{"rankid": rankid, "name": "Lions"}],
+                }
+            ],
+        },
+        "stats": {
+            "racers": {"total": len(CARS), "passed": len(CARS)},
+            "heats": {"scheduled": 2, "raced": 1},
+        },
+        "rounds": {
+            "rounds": [
+                {
+                    "roundid": roundid,
+                    "class": "Lions & Tigers",
+                    "round": 1,
+                    "heats_scheduled": 2,
+                    "heats_run": 1,
+                }
+            ]
+        },
+        "results": {str(roundid): {"results": results}},
+    }
+    if change:
+        change(got, racer, roundid)
+    return got
+
+
+def run(django_change=None):
+    report = event_parity.compare(recorded("PHP"), recorded("Django", django_change))
+    return report, [line for line in report.lines if line.startswith("DIFFERS")]
+
+
+def assert_no_names(lines):
+    for line in lines:
+        assert not any(name in line for name in NAMES), line
+
+
+def test_equal_answers_exit_0_with_one_line_per_comparison(capsys):
+    report, differs = run()
+
+    assert differs == []
+    assert event_parity.outcome(report) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == "event-parity: no differences"
+    for line in [
+        "racers: PHP 3, Django 3",
+        "heats scheduled in all: PHP 2, Django 2",
+        "heats scheduled in Lions & Tigers round 1: PHP 2, Django 2",
+        "result rows in Lions & Tigers round 1: PHP 3, Django 3",
+        "standings Lions & Tigers round 1: PHP 3 rungs, Django 3 rungs",
+        "standings Lions & Tigers round 1 subgroup Lions: PHP 3 rungs, Django 3 rungs",
+        "standings full field: PHP 3 rungs, Django 3 rungs",
+        "award Best in Show (overall): PHP car 102, Django car 102",
+        "award Most Lionic (Lions & Tigers): PHP none, Django none",
+        "speed award place 1 Lions & Tigers: PHP car 101, Django car 101",
+        "speed award place 2 overall: PHP car 102, Django car 102",
+    ]:
+        assert line in out
+    assert_no_names(out)
+
+
+def swap_rungs(got, racer, roundid):
+    ladder = got["standings"]["standings"][f"st-r{roundid}"]
+    ladder[0], ladder[1] = ladder[1], ladder[0]
+
+
+def other_winner(got, racer, roundid):
+    got["award.list"]["awards"][0]["racerid"] = racer[103]
+
+
+def fewer_heats(got, racer, roundid):
+    got["rounds"]["rounds"][0]["heats_scheduled"] = 1
+
+
+def fewer_results(got, racer, roundid):
+    rows = got["results"][str(roundid)]["results"]
+    rows.remove(next(r for r in rows if r["heat"] == 1 and r["lane"] == 3))
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (
+            swap_rungs,
+            [
+                "DIFFERS standings Lions & Tigers round 1 rung 1:"
+                " PHP cars 101, Django cars 102",
+                "DIFFERS standings Lions & Tigers round 1 rung 2:"
+                " PHP cars 102, Django cars 101",
+            ],
+        ),
+        (
+            other_winner,
+            ["DIFFERS award Best in Show (overall): PHP car 102, Django car 103"],
+        ),
+        (
+            fewer_heats,
+            ["DIFFERS heats scheduled in Lions & Tigers round 1: PHP 2, Django 1"],
+        ),
+        (
+            fewer_results,
+            [
+                "DIFFERS result in Lions & Tigers round 1 heat 1 lane 3:"
+                " PHP car 103 time 3.3 place 3, Django no result"
+            ],
+        ),
+    ],
+    ids=["rung", "award-winner", "heat-count", "result-count"],
+)
+def test_one_difference_exits_1_and_names_its_item(capsys, change, expected):
+    report, differs = run(change)
+
+    assert differs == expected
+    assert event_parity.outcome(report) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "event-parity: differences found"
+    assert_no_names(report.lines)
+
+
+def test_the_result_count_line_gives_both_sides_rows():
+    report, _ = run(fewer_results)
+
+    assert "result rows in Lions & Tigers round 1: PHP 3, Django 2" in report.lines
+
+
+def test_two_racers_with_one_car_number_and_name_are_a_difference():
+    """The translation cannot tell them apart, so it reports them rather than
+    guess (the ticket's Risks)."""
+
+    def twin(got, racer, roundid):
+        racers = got["racer.list"]["racers"]
+        racers[2] |= {"carnumber": 101, "firstname": "Ada", "lastname": "Alpha"}
+
+    report, differs = run(twin)
+
+    assert (
+        "DIFFERS racers: 2 racers on Django share car 101 and one name,"
+        " so they cannot be told apart"
+    ) in differs
+    assert_no_names(report.lines)
+
+
+# ----- --control -----
+
+
+def test_control_swaps_two_cars_of_the_first_completed_heat_whose_times_differ(
+    tmp_path, capsys
+):
+    """Heat 1 is a tie and heat 2 is not completed, so heat 3 is the one."""
+    path = tmp_path / "derbynet.sqlite3"
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE Classes (classid INTEGER, class TEXT);"
+        "CREATE TABLE Rounds (roundid INTEGER, round INTEGER, classid INTEGER);"
+        "CREATE TABLE RegistrationInfo (racerid INTEGER, carnumber INTEGER);"
+        "CREATE TABLE RaceChart (resultid INTEGER, roundid INTEGER, heat INTEGER,"
+        " lane INTEGER, racerid INTEGER, finishtime REAL, finishplace INTEGER,"
+        " completed TEXT);"
+        "INSERT INTO Classes VALUES (7, 'Webelos');"
+        "INSERT INTO Rounds VALUES (5, 2, 7);"
+        "INSERT INTO RegistrationInfo VALUES (1, 101), (2, 102), (3, 103);"
+        "INSERT INTO RaceChart VALUES"
+        " (1, 5, 1, 1, 1, 3.5, 1, 'x'), (2, 5, 1, 2, 2, 3.5, 1, 'x'),"
+        " (3, 5, 2, 1, 1, 3.1, 1, NULL), (4, 5, 2, 2, 3, 3.9, 2, NULL),"
+        " (5, 5, 3, 1, 3, 3.6, 2, 'x'), (6, 5, 3, 2, 2, 3.2, 1, 'x');"
+    )
+    db.commit()
+
+    event_parity.control(path)
+
+    assert capsys.readouterr().out == (
+        "control: swapped the finish times and places of cars 103 and 102"
+        " in Webelos round 2 heat 3, in the Django side's copy only\n"
+    )
+    rows = db.execute(
+        "SELECT resultid, finishtime, finishplace FROM RaceChart ORDER BY resultid"
+    ).fetchall()
+    assert rows == [
+        (1, 3.5, 1),
+        (2, 3.5, 1),
+        (3, 3.1, 1),
+        (4, 3.9, 2),
+        (5, 3.2, 1),
+        (6, 3.6, 2),
+    ]
+
+
+# ----- the wrapper -----
+
+DEV = """#! /bin/bash
+echo "dev.sh $*" >> "$STUB_LOG"
+case " $* " in
+  *" control "*) exit 0 ;;
+esac
+[ -z "${STUB_COMPARE_SLEEP:-}" ] || sleep "$STUB_COMPARE_SLEEP"
+exit "${STUB_COMPARE_STATUS:-0}"
+"""
+
+# A volume a container still uses is not removed, as Docker refuses it.
+DOCKER = """#! /bin/bash
+echo "docker $*" >> "$STUB_LOG"
+state="$STUB_STATE"
+case "$1" in
+  image) [[ " ${STUB_NO_IMAGE:-} " != *" $3 "* ]]; exit ;;
+  volume)
+    case "$2" in
+      create) touch "$state/volume-$3" ;;
+      rm) for v in "${@:3}"; do
+            [ "$v" = -f ] || [ -e "$state/container-$v" ] || rm -f "$state/volume-$v"
+          done ;;
+    esac ;;
+  run)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) touch "$state/container-$2"; shift ;;
+        -v) [[ "${2%%:*}" == */* ]] || touch "$state/volume-${2%%:*}"; shift ;;
+      esac
+      shift
+    done ;;
+  rm)
+    if [ -n "${STUB_RM_SLEEP:-}" ]; then touch "$STUB_MARK"; sleep "$STUB_RM_SLEEP"; fi
+    for c in "${@:2}"; do [[ "$c" == -* ]] || rm -f "$state/container-$c"; done ;;
+  exec)
+    case " $* " in
+      *" import_derbynet "*)
+        printf '%s\\n' "$STUB_IMPORT_OUT"
+        exit "${STUB_IMPORT_STATUS:-0}" ;;
+    esac ;;
+  port) echo 127.0.0.1:40001 ;;
+esac
+exit 0
+"""
+
+IMPORT_OUT = """\
+Kiosk page 'x' is not a built-in page; showing identify.
+/tmp/parity/derbynet.sqlite3 (sqlite, schema 1): committed
+rows imported of rows read:
+  classes.rankids: 0 of 0
+  racechart: 3 of 4
+items dropped or changed:
+  dropped-row: 1
+    racechart 4: racerid is empty, which a schema-1 database allows
+  missing-photo: 1
+    registrationinfo 1: imagefile 'Ada Alpha.jpg' not found
+check_invariants: no violations"""
+
+IMPORT_LINES = [
+    "import_derbynet:",
+    "rows imported of rows read:",
+    "  classes.rankids: 0 of 0",
+    "  racechart: 3 of 4",
+    "items dropped or changed:",
+    "  dropped-row: 1",
+    "  missing-photo: 1",
+]
+
+
+@pytest.fixture
+def wrapper(tmp_path):
+    tools = tmp_path / "server" / "tools"
+    tools.mkdir(parents=True)
+    (tools / "event-parity.sh").write_bytes(SCRIPT.read_bytes())
+    (tools / "dev.sh").write_text(DEV)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(DOCKER)
+    for stub in (tools / "dev.sh", bin_ / "docker"):
+        stub.chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    source = tmp_path / "event"
+    (source / "racers").mkdir(parents=True)
+    (source / "derbynet.sqlite3").write_text("a database")
+    log = tmp_path / "log"
+
+    class Wrapper:
+        def __init__(self):
+            self.database = source / "derbynet.sqlite3"
+            self.state, self.log = state, log
+            self.mark = tmp_path / "rm-started"
+
+        def env(self, **extra):
+            return {
+                "PATH": f"{bin_}:{os.environ['PATH']}",
+                "DERBYNET_TEST_PREFIX": "tp",
+                "STUB_LOG": str(log),
+                "STUB_STATE": str(state),
+                "STUB_MARK": str(self.mark),
+                "STUB_IMPORT_OUT": IMPORT_OUT,
+                **extra,
+            }
+
+        def command(self, *args):
+            return ["bash", str(tools / "event-parity.sh"), *args]
+
+        def __call__(self, *args, **extra):
+            args = args or ("php-image", "django-image", str(self.database))
+            return subprocess.run(
+                self.command(*args),
+                capture_output=True,
+                text=True,
+                env=self.env(**extra),
+                timeout=60,
+            )
+
+        def calls(self, start):
+            lines = log.read_text().splitlines() if log.exists() else []
+            return [line for line in lines if line.startswith(start)]
+
+        def left(self):
+            return sorted(p.name for p in state.iterdir())
+
+        def popen(self, **extra):
+            return subprocess.Popen(
+                self.command("php-image", "django-image", str(self.database)),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=self.env(**extra),
+                start_new_session=True,
+            )
+
+        def wait_for(self, check):
+            for _ in range(200):
+                if check():
+                    return
+                time.sleep(0.05)
+            raise AssertionError("the wrapper never got there")
+
+    return Wrapper()
+
+
+PHP_COPY = "tp-parity-php:/var/lib/derbynet/parity"
+STARTED = ["container-tp-parity-django", "container-tp-parity-php"]
+
+
+def started(wrapper):
+    runs = wrapper.calls("docker run")
+    return sorted(
+        "container-" + c.split()[c.split().index("--name") + 1] for c in runs
+    ), runs
+
+
+def test_a_run_starts_both_servers_on_picked_ports_and_removes_them(wrapper):
+    result = wrapper()
+
+    assert result.returncode == 0, result.stderr
+    names, runs = started(wrapper)
+    assert names == STARTED
+    assert all(" -p 127.0.0.1::80 " in run for run in runs)
+    assert wrapper.left() == []
+    compare = wrapper.calls("dev.sh")
+    assert len(compare) == 1
+    assert compare[0].startswith(
+        "dev.sh --network host uv run python tools/event_parity.py compare "
+    )
+    assert "--php http://127.0.0.1:40001 --django http://127.0.0.1:40001" in compare[0]
+
+
+def test_the_import_prints_its_counts_and_no_finding_s_detail(wrapper):
+    result = wrapper()
+
+    lines = result.stdout.splitlines()
+    start = lines.index("import_derbynet:")
+    assert lines[start : start + len(IMPORT_LINES)] == IMPORT_LINES
+    assert "Ada" not in result.stdout + result.stderr
+    assert "racerid is empty" not in result.stdout
+
+
+def test_a_failed_import_exits_1_after_its_counts_and_removes_everything(wrapper):
+    result = wrapper(STUB_IMPORT_STATUS="1")
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-len(IMPORT_LINES) :] == IMPORT_LINES
+    assert "import_derbynet failed with exit 1" in result.stderr
+    assert wrapper.calls("dev.sh") == []
+    assert started(wrapper)[0] == STARTED
+    assert wrapper.left() == []
+
+
+def test_a_difference_exits_1_and_removes_everything(wrapper):
+    result = wrapper(STUB_COMPARE_STATUS="1")
+
+    assert result.returncode == 1
+    assert started(wrapper)[0] == STARTED
+    assert wrapper.left() == []
+
+
+def test_control_swaps_in_a_copy_that_only_the_django_side_gets(wrapper, tmp_path):
+    result = wrapper("php-image", "django-image", str(wrapper.database), "--control")
+
+    assert result.returncode == 0, result.stderr
+    copy = tmp_path / "server" / "var" / "tp-parity" / "derbynet.sqlite3"
+    calls = wrapper.log.read_text().splitlines()
+    swap = calls.index(f"dev.sh uv run python tools/event_parity.py control {copy}")
+    assert swap < calls.index(wrapper.calls("docker run")[0])
+    copies = [c for c in wrapper.calls("docker cp") if "derbynet.sqlite3" in c]
+    php, django = copies
+    assert php == f"docker cp -q {wrapper.database} {PHP_COPY}/derbynet.sqlite3"
+    assert (
+        django == f"docker cp -q {copy} tp-parity-django:/tmp/parity/derbynet.sqlite3"
+    )
+    assert not copy.parent.exists()
+
+
+@pytest.mark.parametrize(
+    "case, args, extra, message",
+    [
+        ("no PHP image", None, {"STUB_NO_IMAGE": "php-image"}, "no image 'php-image'"),
+        (
+            "no Django image",
+            None,
+            {"STUB_NO_IMAGE": "django-image"},
+            "no image 'django-image'",
+        ),
+        (
+            "no file",
+            ("php-image", "django-image", "/no/such.sqlite3"),
+            {},
+            "is no file",
+        ),
+        ("a folder", ("php-image", "django-image", "/"), {}, "is no file"),
+        ("too few", ("php-image", "django-image"), {}, "usage:"),
+        ("not --control", ("php-image", "django-image", "DB", "--keep"), {}, "usage:"),
+    ],
+)
+def test_exit_2_before_any_container(wrapper, case, args, extra, message):
+    result = wrapper(*(args or ()), **extra)
+
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert wrapper.calls("docker run") == [] and wrapper.calls("docker volume") == []
+    assert wrapper.calls("dev.sh") == []
+
+
+def test_a_second_signal_during_the_removal_leaves_it_to_finish(wrapper):
+    run = wrapper.popen(STUB_COMPARE_SLEEP="30", STUB_RM_SLEEP="1")
+    wrapper.wait_for(lambda: wrapper.calls("dev.sh"))
+    os.killpg(run.pid, signal.SIGTERM)
+    wrapper.wait_for(wrapper.mark.exists)
+    os.kill(run.pid, signal.SIGTERM)
+
+    assert run.wait(timeout=30) == 143
+    assert wrapper.left() == []
+
+
+def test_the_next_run_removes_what_a_killed_run_left(wrapper):
+    run = wrapper.popen(STUB_COMPARE_SLEEP="30")
+    wrapper.wait_for(lambda: wrapper.calls("dev.sh"))
+    os.killpg(run.pid, signal.SIGKILL)
+    run.wait(timeout=30)
+    assert wrapper.left() == STARTED + [
+        "volume-tp-parity-django",
+        "volume-tp-parity-php",
+    ]
+
+    result = wrapper()
+
+    assert result.returncode == 0, result.stderr
+    assert wrapper.left() == []
