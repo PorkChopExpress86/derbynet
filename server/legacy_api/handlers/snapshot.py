@@ -5,6 +5,8 @@ uploaded one wherever its basename points (S6), and builds SQL from its table
 and column names (S7). Both need `SET_UP` here. `put` refuses a file with a table
 or column outside the export schema, or a photo name that is not a plain file
 name, and changes nothing. Then it goes through the importer.
+`DERBYNET_LOCK_SETTINGS` refuses `put` with `locked` before its other refusals
+(D163).
 
 The file's `Events` and `EventLaneDetails` tables are always empty, because
 Django keeps no timer event log. The reply is built whole, not streamed. The
@@ -33,6 +35,10 @@ DIVERGENCES = (
     " a snapshot of the seeded scenes has one SceneKiosk row fewer than PHP's.",
 )
 
+# PHP's settings.lock only hides import-snapshot.php's link
+# (details-for-setup-page.inc:110-113).
+LOCK_DIVERGENCE = "D163: DERBYNET_LOCK_SETTINGS refuses it with locked; PHP accepts it."
+
 
 @query("snapshot.get", permission=Perm.SET_UP, divergences=DIVERGENCES)
 def snapshot_get(ctx: LegacyContext) -> None:
@@ -41,7 +47,9 @@ def snapshot_get(ctx: LegacyContext) -> None:
     )
 
 
-@action("snapshot.put", permission=Perm.SET_UP, divergences=DIVERGENCES)
+@action(
+    "snapshot.put", permission=Perm.SET_UP, divergences=(*DIVERGENCES, LOCK_DIVERGENCE)
+)
 def snapshot_put(ctx: LegacyContext) -> None:
     upload = ctx.files.get("snapshot")
     ctx.xml.start_response()

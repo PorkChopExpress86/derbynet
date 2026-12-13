@@ -465,6 +465,35 @@ def test_get_then_put_keeps_the_rows(client, coordinator):
     assert Round.objects.filter(event=active()).count() == len(first["Rounds"]["rows"])
 
 
+def test_the_settings_lock_refuses_put_and_changes_nothing(
+    client, coordinator, settings
+):
+    """D163: DERBYNET_LOCK_SETTINGS refuses `snapshot.put` with `locked`;
+    PHP only hides import-snapshot.php's link under its lock."""
+    group = GroupFactory(event=coordinator, name="Keep me")
+    settings.LOCK_SETTINGS = True
+
+    reply = put(client, GOLDEN.read_bytes()).content.decode()
+
+    assert 'code="locked"' in reply and "<success/>" not in reply
+    assert Event.objects.count() == 1
+    assert active().pk == coordinator.pk
+    assert Group.objects.filter(pk=group.pk).exists()
+
+
+def test_the_settings_lock_refuses_put_before_its_other_refusals(
+    client, coordinator, settings
+):
+    """The lock is the first refusal: an unreadable file on a read-only
+    event answers `locked`."""
+    Event.objects.filter(pk=coordinator.pk).update(read_only=True)
+    settings.LOCK_SETTINGS = True
+
+    reply = put(client, b"not a snapshot").content.decode()
+
+    assert 'code="locked"' in reply and "<success/>" not in reply
+
+
 def test_an_unreadable_file_fails_and_changes_nothing(client, coordinator):
     group = GroupFactory(event=coordinator, name="Keep me")
 
