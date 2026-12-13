@@ -384,10 +384,11 @@ class BrowserDependencies(unittest.TestCase):
     not on PATH" (#750 retro)."""
 
     def test_the_ui_job_and_the_shards_install_through_the_script_alone(self):
-        server = WORKFLOW.with_name('server.yml')
-        for path, job in ((server, 'ui'), (WORKFLOW, 'shard')):
-            with self.subTest(workflow=path.name, job=job):
-                self.assertEqual(installs_outside_the_script(path.read_text(), job), (True, []))
+        server = WORKFLOW.with_name('server.yml').read_text()
+        self.assertEqual(
+            {'ui': installs_outside_the_script(server, 'ui'),
+             'shard': installs_outside_the_script(WORKFLOW.read_text(), 'shard')},
+            {'ui': (True, []), 'shard': (True, [])})
 
     def test_an_install_beside_the_script_or_no_script_is_found(self):
         text = textwrap.dedent('''\
