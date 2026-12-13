@@ -329,10 +329,10 @@ index 00000000..61f45734
 +        out.write(json.dumps(found) + "\n")
 diff --git a/server/ui/tests/browser/probe_livestream_ring.py b/server/ui/tests/browser/probe_livestream_ring.py
 new file mode 100644
-index 00000000..306c2c0c
+index 00000000..5c733236
 --- /dev/null
 +++ b/server/ui/tests/browser/probe_livestream_ring.py
-@@ -0,0 +1,575 @@
+@@ -0,0 +1,582 @@
 +"""The probe for #750, not for master: `git apply
 +plan/notes/livestream-ring-probe.patch` adds it, and no suite collects it,
 +since pytest takes this file only when it is named. It runs
@@ -409,6 +409,9 @@ index 00000000..306c2c0c
 +beside the frames the ring read, where the ones it missed were, and
 +whether the frames missing in a stall are the older ones of the stall,
 +as a processor buffer of 2 frames would drop them (`delivered()`).
++`--delivered --min-load L` counts only the windows whose 1-minute load
++average, read when the window's line was written, was L or more, so two
++runs compare at one load.
 +"""
 +
 +import json
@@ -803,7 +806,7 @@ index 00000000..306c2c0c
 +    return found
 +
 +
-+def delivered(path: Path):
++def delivered(path: Path, min_load: float = 0):
 +    """#756: for each arm, the frames the observer saw the track deliver in
 +    the windows, beside the ones the ring read, and where each frame the
 +    ring missed was: in a stall, among the older frames of it (every one
@@ -813,7 +816,9 @@ index 00000000..306c2c0c
 +    ring's read after them. Then each window that failed, and the longest gap
 +    between the ring's reads."""
 +    lines = [json.loads(line) for line in path.read_text().splitlines()]
-+    lines = [x for x in lines if "observed" in x]
++    lines = [x for x in lines if "observed" in x and x["load"][0] >= min_load]
++    if min_load:
++        print(f"windows at a 1-minute load average of {min_load} or more")
 +    for size in sorted({arm(x) for x in lines}):
 +        cases = [x for x in lines if arm(x) == size]
 +        interval = 1000 / camera_rate(cases[0])
@@ -904,7 +909,9 @@ index 00000000..306c2c0c
 +        timestamps(Path(sys.argv[1]))
 +    elif len(sys.argv) == 3 and sys.argv[2] == "--delivered":
 +        delivered(Path(sys.argv[1]))
++    elif len(sys.argv) == 5 and sys.argv[2:4] == ["--delivered", "--min-load"]:
++        delivered(Path(sys.argv[1]), float(sys.argv[4]))
 +    elif len(sys.argv) == 2:
 +        summary(Path(sys.argv[1]))
 +    else:
-+        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps | --delivered]")
++        sys.exit(f"usage: {sys.argv[0]} LOG [--timestamps | --delivered [--min-load L]]")
