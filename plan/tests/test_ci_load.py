@@ -354,8 +354,16 @@ class Workflow(unittest.TestCase):
                     self.assertIn(f'flake ticket {str(flake_ticket).lower()};', title)
 
 
-# A line that installs a browser test's dependency on a runner.
-INSTALLS = re.compile(r'playwright install|\bapt-get\b|\bapt install\b|docker (?:cp|create)')
+# A line that installs a browser test's dependency on a runner: a package,
+# a browser, a copied or downloaded binary.
+INSTALLS = re.compile(
+    r'playwright install|\bapt(?:-get)?\b.*\binstall\b|\bdpkg\s+-i\b|\bsnap\s+install\b'
+    r'|\b(?:curl|wget)\b|\btar\s|docker (?:cp|create)')
+# A line that runs the script, as a step's `run:` or a line of its block,
+# with its arguments; an echo or a comment that names it runs nothing.
+RUNS_SCRIPT = re.compile(
+    r'^\s*(?:-\s+)?(?:run:\s*)?bash\s+"?(?:\$GITHUB_WORKSPACE/)?(?:tools/)?'
+    r'\.github/browser-deps\.sh"?(?P<args>(?:\s+\S+)*)\s*$')
 
 
 def job_lines(text, job):
@@ -369,10 +377,11 @@ def job_lines(text, job):
 
 
 def installs_outside_the_script(text, job):
-    """Whether `job` runs .github/browser-deps.sh, and each line of it that
-    installs a browser test's dependency itself (INSTALLS)."""
+    """The arguments of each line of `job` that runs .github/browser-deps.sh
+    (RUNS_SCRIPT), and each line of it that installs a browser test's
+    dependency itself (INSTALLS)."""
     lines = job_lines(text, job)
-    return (any('.github/browser-deps.sh' in line for line in lines),
+    return ([m['args'].split() for m in map(RUNS_SCRIPT.match, lines) if m],
             [line.strip() for line in lines if INSTALLS.search(line)])
 
 
@@ -380,14 +389,16 @@ class BrowserDependencies(unittest.TestCase):
     """ci-load's shards run what server.yml's ui job runs, so each installs
     the browser tests' dependencies through .github/browser-deps.sh and
     nothing else. The shards had installed Chromium alone, and every test of
-    #750's flake-ticket load run errored for want of mediamtx (#750 retro)."""
+    #750's flake-ticket load run errored for want of mediamtx (#750 retro).
+    The ui job passes `--require`, since its head always has the pins; the
+    shards skip a pin an older head lacks (PR 754's review)."""
 
     def test_the_ui_job_and_the_shards_install_through_the_script_alone(self):
         server = WORKFLOW.with_name('server.yml').read_text()
         self.assertEqual(
             {'ui': installs_outside_the_script(server, 'ui'),
              'shard': installs_outside_the_script(WORKFLOW.read_text(), 'shard')},
-            {'ui': (True, []), 'shard': (True, [])})
+            {'ui': ([['--require']], []), 'shard': ([['fonts-noto-core']], [])})
 
     def test_an_install_beside_the_script_or_no_script_is_found(self):
         text = textwrap.dedent('''\
@@ -395,22 +406,37 @@ class BrowserDependencies(unittest.TestCase):
               ui:
                 steps:
                   # uv run playwright install chromium, in a comment
-                  - run: bash .github/browser-deps.sh
+                  - run: bash .github/browser-deps.sh --require
                   - run: sudo apt-get install -y ffmpeg
               shard:
                 steps:
+                  - run: echo bash .github/browser-deps.sh
                   - run: uv run playwright install --with-deps chromium
                   - run: sudo docker cp "$id:/mediamtx" /usr/local/bin/mediamtx
+                  - run: |
+                      sudo apt -y install xvfb
+                      sudo dpkg -i ffmpeg.deb
+                      sudo snap install ffmpeg
+                      curl -L https://example.org/mediamtx.tar.gz -o m.tgz
+                      tar xzf m.tgz
               summary:
                 steps:
-                  - run: bash .github/browser-deps.sh
+                  - run: |
+                      bash "$GITHUB_WORKSPACE/tools/.github/browser-deps.sh"
+                      uv run python manage.py build_timer
             ''')
         self.assertEqual(installs_outside_the_script(text, 'ui'),
-                         (True, ['- run: sudo apt-get install -y ffmpeg']))
-        self.assertEqual(installs_outside_the_script(text, 'shard'), (False, [
+                         ([['--require']], ['- run: sudo apt-get install -y ffmpeg']))
+        self.assertEqual(installs_outside_the_script(text, 'shard'), ([], [
             '- run: uv run playwright install --with-deps chromium',
-            '- run: sudo docker cp "$id:/mediamtx" /usr/local/bin/mediamtx']))
-        self.assertEqual(installs_outside_the_script(text, 'summary'), (True, []))
+            '- run: sudo docker cp "$id:/mediamtx" /usr/local/bin/mediamtx',
+            'sudo apt -y install xvfb',
+            'sudo dpkg -i ffmpeg.deb',
+            'sudo snap install ffmpeg',
+            'curl -L https://example.org/mediamtx.tar.gz -o m.tgz',
+            'tar xzf m.tgz']))
+        self.assertEqual(installs_outside_the_script(text, 'summary'), ([[]], []))
+
 
 class Summary(unittest.TestCase):
     def setUp(self):

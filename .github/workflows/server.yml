@@ -181,9 +181,10 @@ jobs:
         run: uv sync --locked
 
       # Chromium, Xvfb and openbox, mediamtx and ffmpeg, as the dev image has
-      # them; ci-load.yml's shards run the same script (#750 retro).
+      # them; ci-load.yml's shards run the same script (#750 retro), which
+      # skips a pin an older head lacks where --require fails.
       - name: Install the browser tests' dependencies
-        run: bash "$GITHUB_WORKSPACE/.github/browser-deps.sh"
+        run: bash "$GITHUB_WORKSPACE/.github/browser-deps.sh" --require
 
       # The browser timer's scripts and profiles.js for /timer.php (#50).
       # The runner's JDK compiles the timer's Java sources for AllProfiles;

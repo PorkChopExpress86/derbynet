@@ -96,12 +96,12 @@ loaded machine", "a slow CI host", "the machine is busy", listed as `load`)
 is a claim too: the row names the run that showed it, or the ticket line
 that allows for it. #742's docstrings said 15 fps was a rate "which a
 loaded machine keeps to" with no run behind it, and review found it (#742
-retro). So is a comparison (`at most`, `at least`, `no sooner than`,
-`faster than`, `wider than`: COMPARISON), listed in lower case, even in a
-sentence whose numbers have rows: #750's "the picker's rate at most" had
-none, and no assert read it (#750 retro). Such phrases already in the tests
-owe their rows only when a PR changes their scope, as any claim does under
-`--base`. Ticket and decision
+retro). So is a comparison (`at most`, `at least`, `more than`, `less
+than`, `no sooner than`, `faster than`, `wider than`: COMPARISON), listed
+in lower case, even in a sentence whose numbers have rows: #750's "the
+picker's rate at most" had none, and no assert read it (#750 retro). Such
+phrases already in the tests owe their rows only when a PR changes their
+scope, as any claim does under `--base`. Ticket and decision
 ids (`#273`, `D10`, `ADR-10`, `C25`), file:line cites (`ondeck.css:49-51`)
 and numbers inside backticks are left out: their own checks cover them
 (tests/test_php_cite_lines.py).
