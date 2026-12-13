@@ -629,14 +629,52 @@ def test_the_open_event_imports_first_when_it_is_not_the_latest(tmp_path):
     assert first.startswith("event 'Webelos', active: ")
 
 
-def test_a_car_photo_folder_left_unset_is_the_photo_folder(tmp_path):
-    """`car_photo_directory()` (`website/inc/photo-config.inc:35-39`)."""
+@pytest.mark.parametrize(
+    ("sql", "falls_back"),
+    [
+        (["DELETE FROM RaceInfo WHERE itemkey = 'car-photo-directory'"], True),
+        (
+            [
+                "UPDATE RaceInfo SET itemvalue = NULL"
+                " WHERE itemkey = 'car-photo-directory'"
+            ],
+            True,
+        ),
+        (
+            [
+                "UPDATE RaceInfo SET itemvalue = ''"
+                " WHERE itemkey = 'car-photo-directory'"
+            ],
+            False,
+        ),
+        # A key written twice: the row with the highest raceinfoid counts.
+        (
+            [
+                "UPDATE RaceInfo SET itemvalue = NULL"
+                " WHERE itemkey = 'car-photo-directory'",
+                "INSERT INTO RaceInfo VALUES(900, 'car-photo-directory', '')",
+            ],
+            False,
+        ),
+        (
+            [
+                "UPDATE RaceInfo SET itemvalue = ''"
+                " WHERE itemkey = 'car-photo-directory'",
+                "INSERT INTO RaceInfo VALUES(900, 'car-photo-directory', NULL)",
+            ],
+            True,
+        ),
+    ],
+)
+def test_a_car_photo_folder_falls_back_only_when_php_s_does(tmp_path, sql, falls_back):
+    """`car_photo_directory()` (`website/inc/photo-config.inc:35-39`) takes
+    the photo directory when `read_raceinfo()` gives `false`: no row, or a
+    NULL one (`website/inc/data.inc:79-86`). An empty value stays empty."""
     install = php_install(tmp_path, "debian")
     database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
     connection = sqlite3.connect(database)
-    connection.execute(
-        "UPDATE RaceInfo SET itemvalue = '' WHERE itemkey = 'car-photo-directory'"
-    )
+    for statement in sql:
+        connection.execute(statement)
     connection.commit()
     connection.close()
 
@@ -644,10 +682,12 @@ def test_a_car_photo_folder_left_unset_is_the_photo_folder(tmp_path):
 
     racers = install.data_dir / "2023" / "Pack 1" / "racers"
     written = install.written("2023", "Pack 1", "racers")
-    assert (
+    expected = (
         f"  car-photo-directory {written!r}: under the data dir: {racers}, 3 files"
-        in out.splitlines()
+        if falls_back
+        else "  car-photo-directory '': not set: nothing to copy"
     )
+    assert expected in out.splitlines()
 
 
 def test_racing_here_stops_nothing_when_no_php_event_is_made_active(tmp_path):

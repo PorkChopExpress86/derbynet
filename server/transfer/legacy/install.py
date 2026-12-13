@@ -92,8 +92,9 @@ def _tokens(text):
 
 def _connection_string(tokens):
     """The literal `$db_connection_string` is set to, or else the one `new
-    PDO(` is given: the forms `write_database_config_file()` and its earlier
-    versions wrote (#763)."""
+    PDO(` is given: the forms `write_database_config_file()`
+    (`website/inc/write-config-files.inc:24-43`) and its earlier versions
+    wrote (#763)."""
     found = None
     for i in range(len(tokens)):
         window = [t.lower() for t in tokens[i : i + 5]]

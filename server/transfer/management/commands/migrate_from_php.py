@@ -31,6 +31,7 @@ from transfer.importer import (
     import_derbynet,
     tree_files,
 )
+from transfer.legacy import values
 from transfer.legacy.install import (
     FoundEvent,
     InstallError,
@@ -168,8 +169,8 @@ class Command(BaseCommand):
                 active=event is active,
             )
             tables = read_source(event.database).tables
-            raceinfo = latest_values(tables.get("raceinfo", []))
-            self._plan_folders(plan, raceinfo, old_root)
+            rows = tables.get("raceinfo", [])
+            self._plan_folders(plan, rows, old_root)
             plan.custom_scenes = _custom_scenes(tables, custom_pages)
             self._show_event(plan)
             plans.append(plan)
@@ -180,15 +181,13 @@ class Command(BaseCommand):
             )
         return plans
 
-    def _plan_folders(self, plan, raceinfo, old_root):
-        # `car_photo_directory()` falls back to the photo directory
-        # (`website/inc/photo-config.inc:35-39`).
+    def _plan_folders(self, plan, rows, old_root):
+        raceinfo = latest_values(rows)
         written = {
             key: raceinfo.get(key) or "" for key in (*PHOTO_KEYS, *RECORDING_KEYS)
         }
-        written["car-photo-directory"] = (
-            written["car-photo-directory"] or written["photo-directory"]
-        )
+        if _car_photo_folder_unset(rows):
+            written["car-photo-directory"] = written["photo-directory"]
         for key, path in written.items():
             folder = self._locate(key, path, old_root)
             if folder.path is None and key in RECORDING_KEYS:
@@ -427,6 +426,23 @@ def _custom_scenes(tables, custom_pages):
                 " the kiosk shows the identify page"
             )
     return lines
+
+
+def _car_photo_folder_unset(rows):
+    """Whether `car_photo_directory()` falls back to the photo directory
+    (`website/inc/photo-config.inc:35-39`): when `read_raceinfo()` gives
+    `false`, for no `car-photo-directory` row or a NULL one
+    (`website/inc/data.inc:79-86`), but not for an empty one. Of repeated
+    rows the highest `raceinfoid` counts, as `latest_values()` takes it."""
+    found = [
+        row for row in rows if values.text(row["itemkey"]) == "car-photo-directory"
+    ]
+    if not found:
+        return True
+    return (
+        max(found, key=lambda row: values.id_order(row["raceinfoid"]))["itemvalue"]
+        is None
+    )
 
 
 def _same_folder(a: Path, b: Path) -> bool:

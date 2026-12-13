@@ -197,8 +197,9 @@ def _relpaths(found):
 
 
 def test_find_events_takes_each_folder_is_standard_config_counts(tmp_path):
-    """`is_standard_config()`: `derbynet.sqlite3` or `<folder>.sqlite3`, and a
-    `racers` or `Racers` and a `cars` or `Cars` folder."""
+    """`is_standard_config()` (`website/inc/standard-configs.inc:56-74`):
+    `derbynet.sqlite3` or `<folder>.sqlite3`, and a `racers` or `Racers` and
+    a `cars` or `Cars` folder."""
     _event(tmp_path, "2023", "Pack 1")
     _event(tmp_path, "2023", "Pack 2", database="Pack 2.sqlite3")
     _event(tmp_path, "2023", "Pack 3", racers="Racers", cars="Cars")
@@ -223,7 +224,8 @@ def test_find_events_takes_each_folder_is_standard_config_counts(tmp_path):
 
 
 def test_find_events_prefers_derbynet_sqlite3(tmp_path):
-    """`has_database_file()` tries `derbynet.sqlite3` first."""
+    """`has_database_file()` tries `derbynet.sqlite3` first
+    (`website/inc/standard-configs.inc:6-19`)."""
     folder = _event(tmp_path, "Pack 1", database="Pack 1.sqlite3")
     (folder / "derbynet.sqlite3").write_bytes(b"")
     [event] = find_events(tmp_path)
@@ -231,8 +233,9 @@ def test_find_events_prefers_derbynet_sqlite3(tmp_path):
 
 
 def test_find_events_never_looks_inside_an_event_or_at_the_data_dir_itself(tmp_path):
-    """`recur_for_standard_configs()` stops at a standard config, and
-    `list_standard_configs()` starts at the data dir's entries."""
+    """`recur_for_standard_configs()` stops at a standard config
+    (`website/inc/standard-configs.inc:77-93`), and `list_standard_configs()`
+    starts at the data dir's entries (`website/inc/standard-configs.inc:95-110`)."""
     (tmp_path / "derbynet.sqlite3").write_bytes(b"")
     (tmp_path / "racers").mkdir()
     (tmp_path / "cars").mkdir()
@@ -272,7 +275,8 @@ def test_find_events_sorts_as_compare_by_relpath(tmp_path):
 
 def test_an_unreadable_database_or_photo_folder_is_no_event(tmp_path):
     """`has_database_file()` and `has_subdirectory()` take only what they can
-    read, and a `racers` that is a file is no folder."""
+    read, and a `racers` that is a file is no folder
+    (`website/inc/standard-configs.inc:6-31`)."""
     unreadable_db = _event(tmp_path, "2023", "Pack 1")
     (unreadable_db / "derbynet.sqlite3").chmod(0)
     unreadable_racers = _event(tmp_path, "2023", "Pack 2")
@@ -290,8 +294,9 @@ def test_an_unreadable_database_or_photo_folder_is_no_event(tmp_path):
 
 
 def test_find_events_follows_a_link_once(tmp_path):
-    """PHP's `is_dir()` follows a link. A folder two links reach is walked
-    once, and so is a loop, where PHP walks each again (D166)."""
+    """PHP's `is_dir()` follows a link (`website/inc/standard-configs.inc:82`).
+    A folder two links reach is walked once, and so is a loop, where PHP
+    walks each again (D166)."""
     elsewhere = tmp_path / "usb"
     _event(elsewhere, "Pack 1")
     data = tmp_path / "php-data"
