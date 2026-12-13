@@ -60,7 +60,8 @@ BURST = 2
 # track's settings, as a camera of this browser's own does; otherwise it
 # says none. Returns the timestamps of the frames the ring read, and of
 # the frames it kept, the ones capture() makes a VideoFrame of for its
-# encoder before its queue checks, and when the ring read each frame.
+# encoder before its queue checks, when the ring read each frame, and the
+# rate its track said when the ring was made, or None.
 DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
   const Frame = VideoFrame;
   const Processor = MediaStreamTrackProcessor;
@@ -92,7 +93,10 @@ DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
   const writer = generator.writable.getWriter();
   const pixels = new Uint8Array(320 * 240 * 4);
   g_recorder.release();
-  g_recorder = new CircularFrameBuffer(new MediaStream([generator]), 6000, fps);
+  const stream = new MediaStream([generator]);
+  // The rate the ring's track says, when the ring is made, or null.
+  const track_rate = stream.getVideoTracks()[0].getSettings().frameRate ?? null;
+  g_recorder = new CircularFrameBuffer(stream, 6000, fps);
   g_recorder.start_recording();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let written = 0;
@@ -117,7 +121,7 @@ DRIVE_RING = """async ({fps, steps, held_read_ms, track_fps}) => {
       while (read_at.length < written) await wait(0);
     }
   }
-  return {kept, read, read_at};
+  return {kept, read, read_at, track_rate};
 }"""
 
 
@@ -270,6 +274,7 @@ def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_faster_than_it(login, e
     first, held, steps = stall_of(30)
     assert len(held) == 30
     found = drive(page, steps, track_fps=30)
+    assert found["track_rate"] == 30, found
     read_at = found["read_at"]
     assert read_at[1] - read_at[0] >= LONGEST_GAP_MS, found
     assert read_at[-1] - read_at[1] < HELD_READ_MS, found
@@ -292,6 +297,7 @@ def test_a_ring_reads_every_frame_of_a_stall_of_a_camera_that_gives_no_rate(
     first, held, steps = stall_of(30)
     assert len(held) == 30
     found = drive(page, steps)
+    assert found["track_rate"] is None, found
     # one read: two constants of the page's scripts
     top = page.evaluate(
         "[REPLAY_MAX_FPS, REPLAY_FRAME_RATES[REPLAY_FRAME_RATES.length - 1]]"
