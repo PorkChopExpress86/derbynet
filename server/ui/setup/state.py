@@ -4,6 +4,8 @@ section's counts."""
 
 from dataclasses import dataclass, field
 
+from django.conf import settings as django_settings
+
 from accounts.permissions import role
 from core import diagnostics, setup_details
 from core.diagnostics import Status
@@ -44,6 +46,8 @@ class Wizard:
     pending: list[str]
     role: str | None
     post_setup: str
+    # DERBYNET_LOCK_SETTINGS: no event create or open, no snapshot import (D163).
+    locked: bool = False
     lanes: object = None
     folders: list = field(default_factory=list)
     nracers: int = 0
@@ -123,6 +127,7 @@ def build(request, event: Event | None) -> Wizard:
         tz=tz,
         pending=pending,
         role=current,
+        locked=django_settings.LOCK_SETTINGS,
         post_setup=post_setup.name if post_setup else "",
     )
     if event is not None:

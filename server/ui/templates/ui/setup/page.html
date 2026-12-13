@@ -2,7 +2,7 @@
 {% load static ui %}
 {% block head %}<script src="{% static 'ui/setup.js' %}"></script>{% endblock %}
 {% block main %}
-{# setup.php as a first-run wizard (#48). Each step shows its status and one primary action; the steps replace setup.php's status list (D80). Create and open use core.setup_event, as setup.nodata does; #9's list, copy, switch, archive and export screens are the events page (#212), linked under Before race day. #}
+{# setup.php as a first-run wizard (#48). Each step shows its status and one primary action; the steps replace setup.php's status list (D80). Create and open use core.setup_event, as setup.nodata does; #9's list, copy, switch, archive and export screens are the events page (#212), linked under Before race day. Under DERBYNET_LOCK_SETTINGS the snapshot import is hidden, as setup.php hides its import link (`website/inc/details-for-setup-page.inc:110-113`), and the event step shows a locked note in place of its create and open forms; setup.php's setup.js hides the whole #database_step, where the step here keeps its status line (D163). Their views refuse with `locked` (D81, D163). #}
 <div data-setup class="flex flex-col gap-4">
   <h1 class="text-2xl font-semibold">Set-Up</h1>
   <ol role="list" class="flex flex-col gap-3" data-steps>
@@ -63,6 +63,9 @@
   <section class="rounded-xl border border-line bg-surface p-4" data-section="snapshots">
     <h2 class="text-lg font-semibold">Snapshots</h2>
     {% include "ui/setup/downloads.html" %}
+    {% if wizard.locked %}
+    <p role="status" data-snapshots-locked class="mt-3 rounded-lg bg-surface-2 px-3 py-2 text-sm">Snapshot import is locked on this server (DERBYNET_LOCK_SETTINGS). The downloads still work.</p>
+    {% else %}
     <form id="snapshot-form" hx-post="{% url 'setup-snapshot-import' %}" hx-encoding="multipart/form-data" hx-target="#snapshot-report" hx-swap="innerHTML" hx-include="this" hx-sync="this:drop" @htmx:before-request="$store.ui.close()" class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end" x-data="{ picked: false }">
       <label class="flex min-w-0 flex-1 flex-col gap-1 text-sm"><span class="font-medium">Snapshot to import</span>
         <input type="file" name="snapshot" accept=".xml,text/xml" @change="picked = $el.files.length > 0" class="min-h-11 rounded-xl border border-field bg-surface p-2 text-sm">
@@ -70,6 +73,7 @@
       <button type="button" :disabled="!picked" disabled @click="$store.ui.open('snapshot-import', $event)" aria-haspopup="dialog" data-action="import-snapshot" class="min-h-11 rounded-xl border border-danger px-4 font-semibold text-danger-ink disabled:opacity-50">Import snapshot…</button>
     </form>
     <div id="snapshot-report" aria-live="polite"></div>
+    {% endif %}
   </section>
   {% endif %}
 </div>
@@ -78,7 +82,7 @@
 {% component "sheet" name="setup" title="" title_x="$store.setup.title" %}
   <div id="setup-sheet-body" aria-live="polite"><p class="py-6 text-center text-ink-muted">Loading…</p></div>
 {% endcomponent %}
-{% if wizard.event %}
+{% if wizard.event and not wizard.locked %}
 {% component "sheet" name="snapshot-import" title="Import a snapshot?" %}
   <div data-snapshot-confirm>
     <p>Importing replaces <b>all of the data</b> of {{ wizard.event.name }} with the snapshot's: racers, groups, schedules, results, awards and settings.</p>

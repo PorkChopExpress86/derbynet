@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from accounts.models import Role
-from core import race_settings
+from core import events, race_settings
 from core.models import Event, RaceSettings
 from roster.models import Partition, Racer
 from transfer import backups
@@ -338,6 +338,66 @@ def test_setup_links_downloads_and_snapshot_confirm(login, event):
     with htmx_post(page, "/setup/snapshot/"):
         confirm.get_by_role("button", name="Replace all data").click()
     expect(page.locator("[data-import-report]")).to_be_visible()
+
+
+FOLDERS = ("Racer photos folder", "Car photos folder", "Videos folder")
+
+
+def _locked_controls(page):
+    """Each control DERBYNET_LOCK_SETTINGS hides (#9, D81, D163), by page:
+    the set-up page's snapshot import and its event step's create and open,
+    the events page's create, Make active, Archive and Reopen, and the
+    settings page's folder fields."""
+    page.goto("/setup/")
+    event_step = page.locator('[data-step="event"]')
+    snapshots = page.locator('[data-section="snapshots"]')
+    yield "Import snapshot", snapshots.get_by_role("button", name="Import snapshot…")
+    yield "snapshot file", snapshots.locator('input[type="file"]')
+    yield (
+        "Start a new event",
+        event_step.get_by_role("button", name="Start a new event"),
+    )
+    yield "Open", event_step.get_by_role("button", name="Open", exact=True)
+    page.goto("/setup/events/")
+    yield "Create event", page.get_by_role("button", name="Create event")
+    yield "Make active", page.get_by_role("button", name="Make active")
+    yield "Archive", page.get_by_role("button", name="Archive")
+    yield "Reopen", page.get_by_role("button", name="Reopen for editing")
+    page.goto("/settings/")
+    photos = open_section(page, "photos")
+    for label in FOLDERS:
+        yield label, photos.get_by_role("textbox", name=label)
+    yield "Check", photos.get_by_role("button", name="Check")
+
+
+def test_the_settings_lock_shows_none_of_its_controls(settings, login, event):
+    """D163: with DERBYNET_LOCK_SETTINGS set, the set-up, events and
+    settings pages show no snapshot import, event create or open, Make
+    active, Archive, Reopen or folder editing. Each control is found first
+    with the lock off. The downloads stay."""
+    events.create_event("Pack 42 2027")
+    past = events.create_event("Pack 42 2024")
+    Event.objects.filter(pk=past.pk).update(read_only=True)
+    page = coordinator(login)
+    for name, control in _locked_controls(page):
+        expect(control.first, name).to_be_visible()
+
+    settings.LOCK_SETTINGS = True
+
+    for name, control in _locked_controls(page):
+        expect(control, name).to_have_count(0)
+    page.goto("/setup/")
+    expect(page.locator("[data-snapshots-locked]")).to_be_visible()
+    expect(page.locator("[data-event-locked]")).to_be_visible()
+    for download in ("snapshot", "snapshot-clean", "preferences"):
+        expect(page.locator(f'[data-download="{download}"]').first).to_be_visible()
+    shoot(page, "setup-locked")
+    page.goto("/setup/events/")
+    expect(page.locator("[data-events-locked]")).to_be_visible()
+    expect(page.locator('[data-download="export"]').first).to_be_visible()
+    page.goto("/settings/")
+    photos = open_section(page, "photos")
+    expect(photos.locator("[data-locked-folder]")).to_have_count(3)
 
 
 def test_preferences_upload_lists_what_applied(login, event, tmp_path):

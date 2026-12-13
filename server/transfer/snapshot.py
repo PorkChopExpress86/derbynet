@@ -22,6 +22,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+from django.conf import settings
 from django.utils import timezone
 
 from awards.models import Award, AwardType, BallotAward, Vote, Voter
@@ -565,7 +566,11 @@ def put(event: Event, content: bytes, before=None) -> list[tuple[str, str, int, 
     rows the file brought. The old event's rows go in the same
     transaction that brings the new ones, so a snapshot that fails changes
     nothing. `before`, when given, runs first inside the import's
-    transaction, as the set-up page's automatic snapshot needs (#48, D78)."""
+    transaction, as the set-up page's automatic snapshot needs (#48, D78).
+    `DERBYNET_LOCK_SETTINGS` refuses it first, with `locked`, before
+    `before` runs (D163); PHP only hides its import link."""
+    if settings.LOCK_SETTINGS:
+        raise PutFailure("locked", "Settings are locked and cannot be changed.")
     counts = {
         name: (columns[0], len(rows))
         for name, (columns, rows) in tables(event, False).items()

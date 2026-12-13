@@ -8,6 +8,7 @@ import pytest
 from django.test import Client, override_settings
 
 from accounts.permissions import SESSION_ROLE
+from core import events
 from core.models import Event, RaceSettings, SiteState
 from roster.models import Racer
 from roster.services.racers import fake_partition_name, insert_new_racer
@@ -352,6 +353,62 @@ def test_a_bad_snapshot_is_refused_and_changes_nothing(coordinator, event):
     )
     assert response.status_code == 422
     assert Racer.objects.filter(event=SiteState.get().active_event).count() == 2
+
+
+def test_the_settings_lock_refuses_the_snapshot_import(coordinator, event, settings):
+    """D163: under DERBYNET_LOCK_SETTINGS the import refuses with `locked`
+    before its automatic snapshot, and changes nothing."""
+    add_racers(event, "Lions", 2, 101)
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n' + snapshot.get(event)
+    ).encode()
+    add_racers(event, "Tigers", 3, 201)
+    settings.LOCK_SETTINGS = True
+
+    response = coordinator.post(
+        "/setup/snapshot/",
+        {"snapshot": _upload("s.xml", content)},
+        HTTP_HX_REQUEST="true",
+    )
+
+    assert response.status_code == 422
+    assert "Settings are locked and cannot be changed." in html(response)
+    assert SiteState.get().active_event == event
+    assert Racer.objects.filter(event=event).count() == 5
+    assert backups.snapshots(event) == []
+
+
+def test_the_settings_lock_hides_the_snapshot_import(coordinator, event, settings):
+    """D163, as PHP hides import-snapshot.php's link under its lock
+    (`details-for-setup-page.inc:110-113`); the downloads stay."""
+    settings.LOCK_SETTINGS = True
+
+    body = html(coordinator.get("/setup/"))
+
+    assert "data-snapshots-locked" in body
+    assert 'id="snapshot-form"' not in body
+    assert 'data-action="import-snapshot"' not in body
+    assert "data-snapshot-confirm" not in body
+    for download in ("snapshot", "snapshot-clean", "preferences"):
+        assert f'data-download="{download}"' in body
+
+
+def test_the_settings_lock_hides_the_wizards_new_and_open(coordinator, event, settings):
+    """D163: the event step shows its status and no create or open form.
+    PHP's setup.js hides the whole #database_step under the lock."""
+    events.create_event("Other")
+    unlocked = html(coordinator.get("/setup/"))
+    assert 'action="/setup/event/new/"' in unlocked
+    assert 'action="/setup/event/open/"' in unlocked
+    settings.LOCK_SETTINGS = True
+
+    step = html(coordinator.get("/setup/")).split('data-step="event"')[1]
+    step = step.split("</li>")[0]
+
+    assert f"The open event is {event.name}." in step
+    assert "data-event-locked" in step
+    assert "/setup/event/new/" not in step
+    assert "/setup/event/open/" not in step
 
 
 def test_the_page_names_what_a_snapshot_leaves_out(coordinator, event):
