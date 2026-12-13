@@ -29,9 +29,11 @@ on:
       # developer guide's shell suite among them (guide-commands.sh
       # dev-shell-suite: testing/reset-database.sh, testing/common.sh).
       - testing/**
-      # The apt mirror fallback the setup steps run, and the timer jar's
-      # build file the timer job runs (test_workflow_paths.py).
+      # The apt mirror fallback the setup steps run, the browser tests'
+      # installer, and the timer jar's build file the timer job runs
+      # (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
+      - .github/browser-deps.sh
       - timer/build.xml
       - .github/workflows/server.yml
   pull_request:
@@ -53,9 +55,11 @@ on:
       # developer guide's shell suite among them (guide-commands.sh
       # dev-shell-suite: testing/reset-database.sh, testing/common.sh).
       - testing/**
-      # The apt mirror fallback the setup steps run, and the timer jar's
-      # build file the timer job runs (test_workflow_paths.py).
+      # The apt mirror fallback the setup steps run, the browser tests'
+      # installer, and the timer jar's build file the timer job runs
+      # (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
+      - .github/browser-deps.sh
       - timer/build.xml
       - .github/workflows/server.yml
   workflow_dispatch:
@@ -176,30 +180,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      # Xvfb and openbox for the verify driver's headed --kiosk run
-      # in test_verify_driver.py, as the dev image has them (#554).
-      - name: Install Chromium
-        run: |
-          sudo sh "$GITHUB_WORKSPACE/.github/ubuntu-mirror.sh"
-          uv run playwright install --with-deps chromium
-          sudo apt-get install -y --no-install-recommends xvfb openbox
-
-      # The livestream's browser tests (#736) run mediamtx and publish to it
-      # with ffmpeg: the binaries the dev image copies, from the images its
-      # Dockerfile pins by digest.
-      - name: Install mediamtx and ffmpeg from the dev image's pins
-        run: |
-          set -euo pipefail
-          for binary in mediamtx ffmpeg; do
-            image=$(grep -A1 "^COPY --from=" docker/dev/Dockerfile |
-              grep -B1 " /$binary /usr/local/bin/$binary" | sed -n 's|^COPY --from=\([^ ]*\).*|\1|p')
-            test -n "$image"
-            id=$(docker create "$image")
-            sudo docker cp "$id:/$binary" "/usr/local/bin/$binary"
-            docker rm "$id"
-          done
-          mediamtx --help | sed -n 3p
-          ffmpeg -hide_banner -version | sed -n 1p
+      # Chromium, Xvfb and openbox, mediamtx and ffmpeg, as the dev image has
+      # them; ci-load.yml's shards run the same script (#750 retro), which
+      # skips a pin an older head lacks where --require fails.
+      - name: Install the browser tests' dependencies
+        run: bash "$GITHUB_WORKSPACE/.github/browser-deps.sh" --require
 
       # The browser timer's scripts and profiles.js for /timer.php (#50).
       # The runner's JDK compiles the timer's Java sources for AllProfiles;
