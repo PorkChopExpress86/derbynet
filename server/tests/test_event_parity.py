@@ -186,6 +186,26 @@ def fewer_results(got, racer, roundid):
     rows.remove(next(r for r in rows if r["heat"] == 1 and r["lane"] == 3))
 
 
+def fewer_passed(got, racer, roundid):
+    got["stats"]["racers"]["passed"] = 2
+
+
+def fewer_raced(got, racer, roundid):
+    got["stats"]["heats"]["raced"] = 0
+
+
+def other_speed_racer(got, racer, roundid):
+    got["award.list"]["speed-awards"][0]["racerid"] = racer[103]
+
+
+def speed_tie(got, racer, roundid):
+    got["award.list"]["speed-awards"][1]["key"] = "speed-2a"
+
+
+def other_speed_place(got, racer, roundid):
+    got["award.list"]["speed-awards"][1] |= {"key": "speed-3", "place": 3}
+
+
 @pytest.mark.parametrize(
     "change, expected",
     [
@@ -213,8 +233,38 @@ def fewer_results(got, racer, roundid):
                 " PHP car 103 time 3.3 place 3, Django no result"
             ],
         ),
+        (fewer_passed, ["DIFFERS racers passed: PHP 3, Django 2"]),
+        (fewer_raced, ["DIFFERS heats raced in all: PHP 1, Django 0"]),
+        (
+            other_speed_racer,
+            ["DIFFERS speed award place 1 overall: PHP car 101, Django car 103"],
+        ),
+        (
+            speed_tie,
+            [
+                "DIFFERS speed award place 2 overall: on PHP only",
+                "DIFFERS speed award place 2a overall: on Django only",
+            ],
+        ),
+        (
+            other_speed_place,
+            [
+                "DIFFERS speed award place 2 overall: on PHP only",
+                "DIFFERS speed award place 3 overall: on Django only",
+            ],
+        ),
     ],
-    ids=["rung", "award-winner", "heat-count", "result-count"],
+    ids=[
+        "rung",
+        "award-winner",
+        "heat-count",
+        "result-count",
+        "racers-passed",
+        "heats-raced",
+        "speed-award-racer",
+        "speed-award-tie",
+        "speed-award-place",
+    ],
 )
 def test_one_difference_exits_1_and_names_its_item(capsys, change, expected):
     report, differs = run(change)
@@ -229,6 +279,35 @@ def test_the_result_count_line_gives_both_sides_rows():
     report, _ = run(fewer_results)
 
     assert "result rows in Lions & Tigers round 1: PHP 3, Django 2" in report.lines
+
+
+def test_awards_of_one_name_and_group_are_each_compared():
+    """A second award of the same name and group keeps its own line, so its
+    winner is compared too (review c1)."""
+
+    def second(got, racer, roundid, winner=101):
+        awards = got["award.list"]["awards"]
+        awards.append(dict(awards[0], racerid=racer[winner]))
+
+    php = recorded("PHP", second)
+    django = recorded("Django", lambda *a: second(*a, winner=103))
+    report = event_parity.compare(php, django)
+
+    assert "awards: PHP 3, Django 3" in report.lines
+    assert [line for line in report.lines if line.startswith("DIFFERS")] == [
+        "DIFFERS award Best in Show (overall) #2: PHP car 101, Django car 103"
+    ]
+
+
+def test_a_racer_whose_name_differs_is_on_one_side_only():
+    def renamed(got, racer, roundid):
+        got["racer.list"]["racers"][2]["lastname"] = "Gamm"
+
+    report, differs = run(renamed)
+
+    assert "DIFFERS racer car 103: on PHP only" in differs
+    assert "DIFFERS racer car 103: on Django only" in differs
+    assert_no_names(report.lines)
 
 
 def test_two_racers_with_one_car_number_and_name_are_a_difference():
@@ -530,6 +609,12 @@ def test_control_swaps_in_a_copy_that_only_the_django_side_gets(wrapper, tmp_pat
         ("a folder", ("php-image", "django-image", "/"), {}, "is no file"),
         ("too few", ("php-image", "django-image"), {}, "usage:"),
         ("not --control", ("php-image", "django-image", "DB", "--keep"), {}, "usage:"),
+        (
+            "no prefix",
+            None,
+            {"DERBYNET_TEST_PREFIX": ""},
+            "export DERBYNET_TEST_PREFIX",
+        ),
     ],
 )
 def test_exit_2_before_any_container(wrapper, case, args, extra, message):

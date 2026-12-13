@@ -17,9 +17,10 @@
 #
 # It exits 0 when nothing differs, 1 when anything does or a step fails (a
 # failed import exits 1 after its counts), and 2 before starting a container
-# when an image is missing or DATABASE is no file.  Each container and volume
-# is named DERBYNET_TEST_PREFIX-parity-..., each server publishes its port 80
-# on a free 127.0.0.1 port Docker picks, and all of them go at exit (D115).
+# when an image is missing, DATABASE is no file or DERBYNET_TEST_PREFIX is
+# unset.  Each container and volume is named DERBYNET_TEST_PREFIX-parity-...,
+# each server publishes its port 80 on a free 127.0.0.1 port Docker picks,
+# and all of them go at exit (D115).
 
 set -e -E -o pipefail
 
@@ -30,6 +31,10 @@ usage() {
 [ $# = 3 ] || { [ $# = 4 ] && [ "$4" = --control ]; } || usage
 PHP_IMAGE="$1" DJANGO_IMAGE="$2" DATABASE="$3" CONTROL="${4:-}"
 [ -f "$DATABASE" ] || { echo "event-parity.sh: DATABASE '$DATABASE' is no file" >&2; exit 2; }
+[ -n "${DERBYNET_TEST_PREFIX:-}" ] || {
+  echo "event-parity.sh: export DERBYNET_TEST_PREFIX, which names the run's containers and volumes" >&2
+  exit 2
+}
 for image in "$PHP_IMAGE" "$DJANGO_IMAGE"; do
   docker image inspect "$image" >/dev/null 2>&1 || {
     echo "event-parity.sh: no image '$image' on this host; server/README.md," \
@@ -43,7 +48,7 @@ SOURCE="$(cd "$(dirname "$DATABASE")" && pwd -P)"
 DATABASE="$SOURCE/$(basename "$DATABASE")"
 # Fixed names, so a run removes what a killed run left (D115); concurrent
 # runs take a DERBYNET_TEST_PREFIX each, as CLAUDE.md says.
-NAME="${DERBYNET_TEST_PREFIX:-derbynet}-parity"
+NAME="$DERBYNET_TEST_PREFIX-parity"
 PHP="$NAME-php" DJANGO="$NAME-django"
 WORK="$SERVER_DIR/var/$NAME"
 EVENT=parity
@@ -65,7 +70,8 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 cd "$SERVER_DIR"
 
-# copy_in <container> <folder>: DATABASE and its photo folders.
+# copy_in <container> <folder> <database>: the database and the photo
+# folders beside DATABASE.
 copy_in() {
   docker exec "$1" mkdir -p "$2"
   docker cp -q "$3" "$1:$2/derbynet.sqlite3"

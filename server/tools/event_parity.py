@@ -233,10 +233,15 @@ def event(got):
         out["standings"][names.ladder(key)] = [
             sorted(names.car(racerid) for racerid in rung) for rung in ladder
         ]
+    seen = Counter()
     for award in got["award.list"]["awards"]:
         label = (
             f"{award['awardname']} ({names.group(award['classid'], award['rankid'])})"
         )
+        # Awards of one name and group are told apart by their order.
+        seen[label] += 1
+        if seen[label] > 1:
+            label += f" #{seen[label]}"
         winner = ident(award["racerid"])
         out["awards"][label] = names.car(winner) if winner else None
     for award in got["award.list"]["speed-awards"]:
