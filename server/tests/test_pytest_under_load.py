@@ -127,15 +127,26 @@ def test_postgres_in_the_dev_image_with_no_postgres_url_is_refused_before_the_lo
     assert not (tmp_path / "load.lock").exists()
 
 
-def test_postgres_with_a_postgres_url_passes_the_refusal(tmp_path):
-    """With dev.sh --pg's URL it gets past the refusal, to the next one:
-    an output folder that holds files."""
+@pytest.mark.parametrize(
+    "env, option",
+    [
+        ("DERBYNET_DEV_TOOLS=1 DATABASE_URL=postgres://u@h/d", "--postgres"),
+        ("DERBYNET_DEV_TOOLS=1 DATABASE_URL=postgresql://u@h/d", "--postgres"),
+        ("DERBYNET_DEV_TOOLS=1", ""),
+        ("", "--postgres"),
+    ],
+)
+def test_postgres_with_its_url_without_it_or_off_the_image_passes_the_refusal(
+    tmp_path, env, option
+):
+    """With dev.sh --pg's URL, with no --postgres, or outside the dev image,
+    where tools/pytest-postgres.sh starts `tools/dev.sh --pg` itself, it gets
+    past the refusal, to the next one: an output folder that holds files."""
     out = tmp_path / "run"
     out.mkdir()
     (out / "old.txt").write_text("")
     result = run(
-        f"DERBYNET_DEV_TOOLS=1 DATABASE_URL=postgres://u@h/d "
-        f"'{SCRIPT}' --postgres x.py >/dev/null",
+        f"{env} '{SCRIPT}' {option} x.py >/dev/null",
         out=str(out),
         lock=str(tmp_path / "load.lock"),
     )

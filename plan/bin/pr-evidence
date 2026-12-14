@@ -1028,13 +1028,14 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
 
 
 def indented_results(log: str) -> tuple[str, list[tuple[str | None, Result]]]:
-    """When `log`'s first line that is not blank is a header HEADER reads
-    behind blanks, that line and the results `log_results` would read with it
-    at the first column, else an empty line and none. #774's hand-off script
-    printed an empty label and a space before its header, and its logs vouched
-    for nothing (#774 retro)."""
+    """When `log`'s first line that is not blank is a header HEADER reads,
+    that line and the results `log_results` would read with it at the first
+    column, else an empty line and none. Only an indented one is ever named,
+    since at the first column the log's results are already read. #774's
+    hand-off script printed an empty label and a space before its header,
+    and its logs vouched for nothing (#774 retro)."""
     first = next((line for line in log.splitlines() if line.strip()), "")
-    if not (first[:1].isspace() and HEADER.match(first)):
+    if not HEADER.match(first):
         return "", []
     return first.strip(), log_results(log.replace(first, first.lstrip(), 1))
 
