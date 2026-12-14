@@ -2277,15 +2277,16 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         """#774's hand-off script printed an empty label and a space before
         its header, and the refusal named no log (#774 retro). A header that
         is not the log's first line, or at another head, or one whose run
-        read edits, or a log that prints another count, gets the usual
-        refusal."""
+        read edits, a log that prints another count, or one whose indented
+        first line is the summary, gets the usual refusal."""
         header = f' cwd /x HEAD {CURRENT[:8]} 0 modified'
         found = self.unlogged('`5 passed`\n', [f'\n{header}\n5 passed in 1.00s\n'])
         self.assertEqual(len(found), 1, found)
         self.assertIn(f'starts with `{header.strip()}`, a header indented', found[0])
         self.assertNotIn('[before run]', found[0])
         for log in (f'dev.sh: building\n{header}\n5 passed\n', f' head {OLDER}\n5 passed\n',
-                    f' cwd /x HEAD {CURRENT} 3 modified\n5 passed\n', f'{header}\n4 passed\n'):
+                    f' cwd /x HEAD {CURRENT} 3 modified\n5 passed\n', f'{header}\n4 passed\n',
+                    f' 5 passed\n{header.strip()}\n'):
             with self.subTest(log=log):
                 found = self.unlogged('`5 passed`\n', [log])
                 self.assertEqual(len(found), 1, found)
