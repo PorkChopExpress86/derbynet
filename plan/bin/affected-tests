@@ -1547,7 +1547,7 @@ def added_php_cites(plan):
 PHP_FUNCTION = re.compile(r'^function\s+&?\s*(\w+)\s*\(', re.M)
 # A page's JavaScript, whose functions are no PHP's: replay.php's
 # `on_replay()` (website/replay.php:282) read as one (PR 775 review).
-SCRIPT = re.compile(r'<script\b.*?</script>', re.I | re.S)
+PAGE_SCRIPT = re.compile(r'<script\b.*?</script>', re.I | re.S)
 NAMED_CALL = re.compile(r'`(\w+)\(\)`')
 
 
@@ -1565,7 +1565,7 @@ def uncited_php_functions(plan):
     for top in ('website', 'templates'):
         for path in (plan.root / top).rglob('*'):
             if path.suffix in ('.php', '.inc') and path.is_file():
-                text = SCRIPT.sub('', path.read_text(errors='replace'))
+                text = PAGE_SCRIPT.sub('', path.read_text(errors='replace'))
                 names.update(PHP_FUNCTION.findall(text))
     found = []
     for rev in (f'{plan.base}...HEAD', 'HEAD'):
