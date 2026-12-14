@@ -667,23 +667,26 @@ def test_an_answer_that_comes_after_another_choice_ends_its_session(
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
 
 
-# The ring of the camera the page opened first takes `ms` longer to end, so
-# the preview keeps that camera's frames that much longer once the
-# livestream is chosen (close_camera).
-SLOW_CLOSE = """(ms) => {
+# Scripts run on the replay page before the livestream is chosen. With
+# SLOW_CLOSE the ring of the camera the page opened first takes 3000 ms
+# longer to end, so the preview keeps that camera's frames that much longer
+# (close_camera).
+PROMPT_CLOSE = "() => {}"
+SLOW_CLOSE = """() => {
   const end = g_recorder.end_stream;
-  g_recorder.end_stream = () => end().then(() => new Promise((r) => setTimeout(r, ms)));
+  g_recorder.end_stream = () =>
+    end().then(() => new Promise((r) => setTimeout(r, 3000)));
 }"""
 
 
-def live_replay_page(login, keyed, camera, close_ms=0, **fields):
-    """The replay page with the camera's livestream live and `fields` set.
-    The camera the page opened first takes `close_ms` longer to close."""
+def live_replay_page(login, keyed, camera, before_choice=PROMPT_CLOSE, **fields):
+    """The replay page with the camera's livestream live and `fields` set,
+    which runs `before_choice` before the livestream is chosen."""
     fast_replays(keyed, **fields)
     camera.start()
     page = login("RaceCoordinator")
     open_replay(page)
-    page.evaluate(SLOW_CLOSE, close_ms)
+    page.evaluate(before_choice)
     choose_livestream(page)
     shows_live(page)
     return page
@@ -749,9 +752,11 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-@pytest.mark.parametrize("close_ms", [0, 3000], ids=["prompt-close", "slow-close"])
+@pytest.mark.parametrize(
+    "before_choice", [PROMPT_CLOSE, SLOW_CLOSE], ids=["prompt-close", "slow-close"]
+)
 def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
-    camera, login, keyed, close_ms
+    camera, login, keyed, before_choice
 ):
     """Scope (#744): the whole window moves, so a REPLAY with no
     RACE_STARTS, which plays from the command's `skipback` before the
@@ -768,7 +773,7 @@ def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
         login,
         keyed,
         camera,
-        close_ms=close_ms,
+        before_choice=before_choice,
         replay_post_roll_ms=1000,
         replay_max_clip_ms=12000,
         replay_livestream_delay_ms=delay_ms,
