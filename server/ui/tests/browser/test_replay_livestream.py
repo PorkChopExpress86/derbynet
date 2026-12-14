@@ -246,8 +246,18 @@ SHOWS_LIVE = """([w, h]) => new Promise((resolve) => {
 def shows_live(page, timeout_s: float = 20):
     """Waits until the preview shows the livestream live. page.evaluate
     awaits SHOWS_LIVE's promise, where wait_for_function took the promise
-    itself as a truthy answer."""
+    itself as a truthy answer.
+
+    The stream info reads the livestream's size alone once the page has
+    given the livestream to the ring and the preview, in the same task
+    (open_remote_camera). A local camera's reads its frame rate too, and a
+    camera being closed none, while its frames, of the livestream's size
+    too, stay in the preview until its ring has ended (close_camera): the
+    preview alone passed on them, with no ring to replay from (#780)."""
     deadline = time.monotonic() + timeout_s
+    expect(stream_info(page)).to_have_text(
+        f"{WIDTH}x{HEIGHT}", timeout=timeout_s * 1000
+    )
     while not page.evaluate(SHOWS_LIVE, [WIDTH, HEIGHT]):
         assert time.monotonic() < deadline, "the preview shows no live livestream"
         page.wait_for_timeout(100)
@@ -657,12 +667,14 @@ def test_an_answer_that_comes_after_another_choice_ends_its_session(
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
 
 
-def live_replay_page(login, keyed, camera, **fields):
-    """The replay page with the camera's livestream live and `fields` set."""
+def live_replay_page(login, keyed, camera, before_choice="() => {}", **fields):
+    """The replay page with the camera's livestream live and `fields` set,
+    which runs `before_choice` before the livestream is chosen."""
     fast_replays(keyed, **fields)
     camera.start()
     page = login("RaceCoordinator")
     open_replay(page)
+    page.evaluate(before_choice)
     choose_livestream(page)
     shows_live(page)
     return page
@@ -728,18 +740,39 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize(
+    "before_choice",
+    [
+        "() => {}",
+        """() => {
+          const end = g_recorder.end_stream;
+          g_recorder.end_stream = () =>
+            end().then(() => new Promise((r) => setTimeout(r, 3000)));
+        }""",
+    ],
+    ids=["prompt-close", "slow-close"],
+)
 def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
-    camera, login, keyed
+    camera, login, keyed, before_choice
 ):
     """Scope (#744): the whole window moves, so a REPLAY with no
     RACE_STARTS, which plays from the command's `skipback` before the
     finish (D18), runs from 3 s before the finish plus 2 s to the post-roll
-    after it plus 2 s."""
+    after it plus 2 s.
+
+    The command comes as soon as `shows_live` returns. In `slow-close` the
+    ring of the camera the page opened first, of the livestream's size too,
+    takes 3000 ms longer to end, so the preview keeps that camera
+    (close_camera) while the page has no ring: `shows_live` waits past it,
+    where before #780 it took that camera for the livestream and the REPLAY
+    made no clip, CI's failure. `prompt-close` runs a script that does
+    nothing."""
     delay_ms = 2000
     page = live_replay_page(
         login,
         keyed,
         camera,
+        before_choice=before_choice,
         replay_post_roll_ms=1000,
         replay_max_clip_ms=12000,
         replay_livestream_delay_ms=delay_ms,
