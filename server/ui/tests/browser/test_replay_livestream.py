@@ -657,12 +657,24 @@ def test_an_answer_that_comes_after_another_choice_ends_its_session(
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
 
 
-def live_replay_page(login, keyed, camera, **fields):
-    """The replay page with the camera's livestream live and `fields` set."""
+# The ring of the camera the page opened first takes `ms` longer to end, so
+# the preview keeps that camera's frames that much longer once the
+# livestream is chosen (close_camera).
+SLOW_CLOSE = """(ms) => {
+  const end = g_recorder.end_stream;
+  g_recorder.end_stream = () => end().then(() => new Promise((r) => setTimeout(r, ms)));
+}"""
+
+
+def live_replay_page(login, keyed, camera, close_ms=0, **fields):
+    """The replay page with the camera's livestream live and `fields` set.
+    The camera the page opened first takes `close_ms` longer to close."""
     fast_replays(keyed, **fields)
     camera.start()
     page = login("RaceCoordinator")
     open_replay(page)
+    if close_ms:
+        page.evaluate(SLOW_CLOSE, close_ms)
     choose_livestream(page)
     shows_live(page)
     return page
@@ -728,18 +740,26 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize("close_ms", [0, 3000], ids=["prompt-close", "slow-close"])
 def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
-    camera, login, keyed
+    camera, login, keyed, close_ms
 ):
     """Scope (#744): the whole window moves, so a REPLAY with no
     RACE_STARTS, which plays from the command's `skipback` before the
     finish (D18), runs from 3 s before the finish plus 2 s to the post-roll
-    after it plus 2 s."""
+    after it plus 2 s.
+
+    The command comes as soon as `shows_live` returns. With the camera the
+    page opened first, of the livestream's size too, 3 s slow to close
+    (`slow-close`), the preview still showed that camera when `shows_live`
+    took it for the livestream, the page had no ring, and the REPLAY made
+    no clip, as CI saw twice (#780)."""
     delay_ms = 2000
     page = live_replay_page(
         login,
         keyed,
         camera,
+        close_ms=close_ms,
         replay_post_roll_ms=1000,
         replay_max_clip_ms=12000,
         replay_livestream_delay_ms=delay_ms,
