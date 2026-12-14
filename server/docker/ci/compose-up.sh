@@ -1,8 +1,11 @@
 #!/bin/bash
 # compose-up.sh <compose command...>: starts image.yml's compose stacks with
-# `<compose command...> up -d --wait`.  It logs what listens on Caddy's host
-# HTTPS port, and every container, before the up and again when the up fails,
-# and then names the port's holder (#773).
+# `<compose command...> up -d --wait --wait-timeout 300`, so a stack that
+# never turns healthy ends the step long before the job's timeout.  It logs
+# what listens on Caddy's host HTTPS port, and every container, before the up
+# and again when the up fails, and then lists the port's listeners on one
+# line, without claiming they caused the failure: outbound-proxy listens on
+# such a runner whatever the cause (#773).
 #
 # On some westus2 runners a runner service, outbound-proxy, listens on
 # 127.0.0.2:443 from boot (#715's guide job logs named it), so compose.yaml's
@@ -29,14 +32,14 @@ report() {
 }
 
 report "before up"
-if "$@" up -d --wait; then
+if "$@" up -d --wait --wait-timeout 300; then
     exit 0
 fi
 report "after up failed"
 if rows="$(listeners -Hltnp 2>/dev/null)"; then
-    holder="$(tr -s ' ' <<<"$rows" | paste -sd ';' | sed 's/;/; /g')"
+    listening="$(tr -s ' ' <<<"$rows" | paste -sd ';' | sed 's/;/; /g')"
 else
-    holder="(ss did not run)"
+    listening="(ss did not run)"
 fi
-echo "compose-up.sh: up failed; host port $port is held by: ${holder:-no listening socket}" >&2
+echo "compose-up.sh: up failed; listeners on host port $port: ${listening:-none}" >&2
 exit 1

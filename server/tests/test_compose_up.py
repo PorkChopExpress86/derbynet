@@ -125,14 +125,17 @@ def report(port: int, when: str, rows: str = "", containers: str = "") -> str:
 
 def test_before_up_it_logs_what_listens_on_443_and_every_container(tmp_path):
     """The ticket's first box: `sudo ss -ltnp 'sport = :443'` and `docker ps
-    -a` just before `up`.  An up that starts prints nothing more."""
+    -a` just before `up`.  An up that starts prints nothing more.  The up
+    waits at most 300 s for healthy services, so a hang ends the step and
+    not the whole job."""
     done = run(tmp_path, ss_rows=proxy_row(443), containers="derbynet-media-1")
     assert done.returncode == 0, done.stderr
     assert done.stdout == report(443, "before up", proxy_row(443), "derbynet-media-1")
     assert calls(tmp_path) == [
         "ss -ltnp sport = :443",
         r"ps -a --format table {{.Names}}\t{{.Status}}\t{{.Ports}}",
-        "compose -p derbynet -f server/docker/compose.yaml up -d --wait",
+        "compose -p derbynet -f server/docker/compose.yaml up -d --wait"
+        " --wait-timeout 300",
     ]
 
 
@@ -147,9 +150,10 @@ def test_the_port_is_the_last_field_of_the_https_port_setting(
     assert calls(tmp_path)[0] == f"ss -ltnp sport = :{port}"
 
 
-def test_a_failed_up_logs_again_and_names_what_held_the_port(tmp_path):
-    """The ticket's first box asks for the log again when `up` fails, and its
-    Scope for a line naming what held 443."""
+def test_a_failed_up_logs_again_and_lists_the_port_s_listeners(tmp_path):
+    """The ticket's first box asks for the log again when `up` fails.  The
+    line after lists 443's listeners and names none of them the cause: on a
+    runner with outbound-proxy, it listens whatever made the up fail."""
     done = run(tmp_path, ss_rows=proxy_row(443), up_error=BIND_ERROR.format(port=443))
     assert done.returncode == 1
     assert done.stdout == (
@@ -158,7 +162,7 @@ def test_a_failed_up_logs_again_and_names_what_held_the_port(tmp_path):
     )
     assert done.stderr == (
         BIND_ERROR.format(port=443)
-        + "\ncompose-up.sh: up failed; host port 443 is held by: LISTEN 0 4096"
+        + "\ncompose-up.sh: up failed; listeners on host port 443: LISTEN 0 4096"
         ' 127.0.0.2:443 0.0.0.0:* users:(("outbound-proxy",pid=1990,fd=4))\n'
     )
     assert calls(tmp_path)[3:] == [
@@ -172,7 +176,7 @@ def test_a_failed_up_with_no_listener_says_so(tmp_path):
     done = run(tmp_path, up_error="Error response from daemon: No such image")
     assert done.returncode == 1
     assert done.stderr.endswith(
-        "compose-up.sh: up failed; host port 443 is held by: no listening socket\n"
+        "compose-up.sh: up failed; listeners on host port 443: none\n"
     )
 
 
@@ -180,7 +184,7 @@ def test_without_sudo_ss_lists_the_listeners_unnamed(tmp_path):
     done = run(tmp_path, ss_rows=proxy_row(443), sudo_refuses="1", up_error="x")
     assert done.returncode == 1
     assert done.stdout.startswith(report(443, "before up", proxy_row(443)))
-    assert "held by: LISTEN 0 4096 127.0.0.2:443" in done.stderr
+    assert "listeners on host port 443: LISTEN 0 4096 127.0.0.2:443" in done.stderr
 
 
 def test_a_failed_up_where_ss_does_not_run_says_so(tmp_path):
@@ -188,7 +192,7 @@ def test_a_failed_up_where_ss_does_not_run_says_so(tmp_path):
     assert done.returncode == 1
     heading = "== what listens on host port 443, and the containers,"
     assert done.stdout == f"{heading} before up\n{heading} after up failed\n"
-    assert done.stderr.endswith("host port 443 is held by: (ss did not run)\n")
+    assert done.stderr.endswith("host port 443: (ss did not run)\n")
 
 
 def free_port() -> int:
@@ -218,7 +222,7 @@ def test_a_listener_on_127_0_0_2_refuses_the_wildcard_and_not_127_0_0_1(
     if not started:
         assert done.stderr == (
             f"failed to bind host port 0.0.0.0:{port}/tcp: address already in use\n"
-            f"compose-up.sh: up failed; host port {port} is held by: LISTEN 0 4096"
+            f"compose-up.sh: up failed; listeners on host port {port}: LISTEN 0 4096"
             f' 127.0.0.2:{port} 0.0.0.0:* users:(("outbound-proxy",pid=1990,fd=4))\n'
         )
 
