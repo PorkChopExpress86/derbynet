@@ -514,12 +514,14 @@ class CiLoad(IssueStandIn, unittest.TestCase):
         self.assertIn('gh could not read PR #999:\nno pull requests found', done.stderr)
 
     def test_head_or_pr_without_check_prints_the_usage(self):
-        for option, value in (('--head', [HEAD]), ('--pr', ['421']), ('--flake-ticket', [])):
+        for option, value in (('--head', [HEAD]), ('--pr', ['421']), ('--flake-ticket', []),
+                              ('--closes', ['7']), ('--logs', [str(self.tmp)]),
+                              ('--comment', [str(self.tmp / 'comment.md')])):
             with self.subTest(option=option):
                 done = self.run_tool(option, *value)
                 self.assertEqual(done.returncode, 1, done.stdout)
-                self.assertIn('--head, --pr, --flake-ticket, --closes and --logs go with --check',
-                              done.stderr)
+                self.assertIn('--head, --pr, --flake-ticket, --closes, --logs and --comment go '
+                              'with --check', done.stderr)
                 self.assertIn('Usage: plan/bin/pr-evidence', done.stderr)
 
     def test_other_run_links_and_still_open_items_are_not_read(self):
@@ -849,7 +851,8 @@ class LocalPaths(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.stdout.splitlines()[1:], [
             'a local file no reviewer can open, line 10: '
             '~/.cache/derbynet-drafts/529/logs/repro-before.log: paste what it holds in a '
-            'fence (a <details> block for long output), or link the PR comment that holds it'])
+            'fence (in a PR comment, which --comment checks, for long output), or link the '
+            'PR comment that holds it'])
 
     def test_each_store_of_local_evidence_is_refused_in_prose(self):
         for path in ('/home/u/.cache/derbynet-drafts/retro-9/push1.log',
@@ -902,9 +905,9 @@ class OwnerMachine(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.stdout.splitlines()[1:], [
             "evidence on the owner's machine, which no reviewer can open, line 10: "
             f"{self.LINE_706}: commit the probe or script that gives each number "
-            "(plan/AGENT-BRIEF.md, Evidence), or paste its output in a <details> block; "
-            "a line that only names the phrase passes with it in double quotes or a "
-            "code span"])
+            "(plan/AGENT-BRIEF.md, Evidence), or paste its output in a fence (in a PR "
+            "comment, which --comment checks, for long output); a line that only names "
+            "the phrase passes with it in double quotes or a code span"])
         # A line that only names the phrase, as a retro's does, is refused
         # too, and the refusal names the way past it.
         for line in (self.LINE_722, "It is on the owner\u2019s computer.",
@@ -1168,7 +1171,8 @@ class BodyLength(IssueStandIn, unittest.TestCase):
         self.assertTrue(done.stdout.splitlines()[0].endswith(', of 41 lines of 40'), done.stdout)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ["the body runs 41 lines, over the 40 a ticket PR's body may run "
-                          "(plan/implement-all-tickets.md, PR step 1): cut it"])
+                          "(plan/implement-all-tickets.md, PR step 1): cut it; <details> blocks count "
+                          "too, so long output goes in a PR comment, which --comment checks"])
 
     def test_the_attribution_line_and_the_blank_above_it_are_not_counted(self):
         """#670's body passed at 40 lines, and the footer every PR body
@@ -1181,7 +1185,8 @@ class BodyLength(IssueStandIn, unittest.TestCase):
         done = self.check(self.body(41) + '\nCloses #61.\n' + footer, link=False)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ["the body runs 41 lines, over the 40 a ticket PR's body may run "
-                          "(plan/implement-all-tickets.md, PR step 1): cut it"])
+                          "(plan/implement-all-tickets.md, PR step 1): cut it; <details> blocks count "
+                          "too, so long output goes in a PR comment, which --comment checks"])
 
     def test_a_body_with_no_issue_has_no_limit(self):
         (self.tmp / 'body.md').write_text(self.body(60))
@@ -1200,6 +1205,95 @@ MERGED_421 = LINE_421.replace('"Closes #399."', '"`Closes #399.`"').replace(
 NO_ISSUE = "no issue given: no ticket's evidence lines were checked"
 CLOSES_421 = ('closes another issue, line {n}: Closes #399: GitHub closes it on merge; '
               'put a quote in backticks, or write "Part of #N"')
+
+
+class CommentDraft(IssueStandIn, unittest.TestCase):
+    """`--comment COMMENT.md`: a PR comment drafted for output too long for
+    the body. #764's acceptance output went in a comment no tool read, and
+    `<details>` blocks count toward the body's limit (#764 retro)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / 'comments.json').write_text('[]')
+        (self.tmp / 'commits.json').write_text(
+            json.dumps([{'sha': PR_HEAD, 'parents': [{}]}]))
+        gh = self.tmp / 'gh'
+        gh.write_text(f'#!{sys.executable}\n'
+                      'import json, sys\n'
+                      'if sys.argv[1] == "api" and "/pulls/421/commits" in sys.argv[2]:\n'
+                      f'    print(open({str(self.tmp / "commits.json")!r}).read())\n'
+                      '    sys.exit(0)\n'
+                      'if sys.argv[1:4] == ["pr", "view", "421"]:\n'
+                      f'    comments = json.load(open({str(self.tmp / "comments.json")!r}))\n'
+                      f'    print(json.dumps({{"headRefOid": {PR_HEAD!r},\n'
+                      '                      "comments": [{"body": b} for b in comments]}))\n'
+                      '    sys.exit(0)\n'
+                      'assert sys.argv[1:4] == ["issue", "view", "61"], sys.argv\n'
+                      f'print("https://github.com/o/r/issues/61")\n'
+                      f'print(open({str(self.tmp / "issue.md")!r}).read(), end="")\n')
+
+    def comment(self, text, *argv):
+        """The tool's --check on a passing body, with `text` as the comment."""
+        (self.tmp / 'comment.md').write_text(text)
+        return self.check(evidence(KEYS), '--comment', str(self.tmp / 'comment.md'), *argv)
+
+    def test_a_comment_s_lines_are_not_counted_toward_the_body_s_40(self):
+        long = f'```\ncwd /x HEAD {PR_HEAD} 0 modified\n' + 'line\n' * 600 + '```\n'
+        done = self.comment(long, '--head', PR_HEAD)
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
+    def test_each_check_the_body_gets_refuses_its_shape_in_the_comment(self):
+        logs = self.tmp / 'drafts'
+        logs.mkdir()
+        (logs / 'run.log').write_text(log_at(PR_HEAD, '5 passed in 1.00s'))
+        lines = {
+            'LOOP-OUTPUT': 'unfilled placeholder, line 1: LOOP-OUTPUT',
+            'Results: pending': 'a run not ended as a result, line 1: Results: pending',
+            'See ~/.cache/derbynet-drafts/9/x.log.':
+                'a local file no reviewer can open, line 1: ~/.cache/derbynet-drafts/9/x.log',
+            "The probes are on the owner's machine.":
+                "evidence on the owner's machine, which no reviewer can open, line 1: "
+                "The probes are on the owner's machine.",
+            f'cwd /x HEAD {OLDER} 0 modified':
+                f"hand-off head not the PR's, line 1: cwd /x HEAD {OLDER} 0 modified: "
+                f"the PR's head is {PR_HEAD}",
+            'It gave `6 passed`.': 'a result no log at the head printed, line 1: `6 passed`: ',
+        }
+        for line, found in lines.items():
+            with self.subTest(line=line):
+                done = self.comment(line + '\n', '--head', PR_HEAD, '--logs', str(logs))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                said = done.stdout.splitlines()[1:]
+                self.assertEqual(len(said), 1, said)
+                self.assertTrue(said[0].startswith(f'in the comment, {found}'), said)
+        done = self.comment('It gave `5 passed`.\n', '--head', PR_HEAD, '--logs', str(logs))
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
+    def test_with_pr_a_comment_not_posted_is_refused_and_a_posted_one_passes(self):
+        text = f'Output at {PR_HEAD[:8]}.\n\n```\nexit 0\n```\n'
+        done = self.comment(text, '--pr', '421')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        path = self.tmp / 'comment.md'
+        self.assertEqual(done.stdout.splitlines()[1:], [
+            f'no comment on PR #421 holds {path}: post it with `gh pr comment 421 '
+            f'--repo PorkChopExpress86/derbynet --body-file {path}`'])
+        (self.tmp / 'comments.json').write_text(json.dumps(
+            ['Another comment.', text.replace('\n', '\r\n').strip()]))
+        done = self.comment(text, '--pr', '421')
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+        (self.tmp / 'comments.json').write_text(json.dumps([text.replace('exit 0', 'exit 1')]))
+        self.assertEqual(self.comment(text, '--pr', '421').returncode, 1)
+
+    def test_a_comment_the_container_cannot_see_names_the_drafts_folder(self):
+        done = self.check(evidence(KEYS), '--comment', str(self.tmp / 'nowhere.md'))
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertEqual(done.stderr,
+                         f"pr-evidence: no comment at {self.tmp / 'nowhere.md'}: the tool runs"
+                         " in server/tools/dev.sh, which mounts the checkout and"
+                         " ~/.cache/derbynet-drafts/ only; draft the comment there\n")
 
 
 class ClosingKeywords(IssueStandIn, unittest.TestCase):
@@ -2384,8 +2478,8 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                          " ~/.cache/derbynet-drafts/ only; give the drafts folder\n")
         done = self.run_tool('--logs', str(self.tmp))
         self.assertEqual(done.returncode, 1)
-        self.assertIn('--head, --pr, --flake-ticket, --closes and --logs go with --check',
-                      done.stderr)
+        self.assertIn('--head, --pr, --flake-ticket, --closes, --logs and --comment go '
+                      'with --check', done.stderr)
 
 
 class CountAfterAColon(unittest.TestCase):
