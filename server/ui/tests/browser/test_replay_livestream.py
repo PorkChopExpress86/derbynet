@@ -667,19 +667,7 @@ def test_an_answer_that_comes_after_another_choice_ends_its_session(
     expect(waiting(page)).to_have_text("Waiting for remote camera to connect...")
 
 
-# Scripts run on the replay page before the livestream is chosen. With
-# SLOW_CLOSE the ring of the camera the page opened first takes 3000 ms
-# longer to end, so the preview keeps that camera's frames that much longer
-# (close_camera).
-PROMPT_CLOSE = "() => {}"
-SLOW_CLOSE = """() => {
-  const end = g_recorder.end_stream;
-  g_recorder.end_stream = () =>
-    end().then(() => new Promise((r) => setTimeout(r, 3000)));
-}"""
-
-
-def live_replay_page(login, keyed, camera, before_choice=PROMPT_CLOSE, **fields):
+def live_replay_page(login, keyed, camera, before_choice="() => {}", **fields):
     """The replay page with the camera's livestream live and `fields` set,
     which runs `before_choice` before the livestream is chosen."""
     fast_replays(keyed, **fields)
@@ -753,7 +741,16 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize(
-    "before_choice", [PROMPT_CLOSE, SLOW_CLOSE], ids=["prompt-close", "slow-close"]
+    "before_choice",
+    [
+        "() => {}",
+        """() => {
+          const end = g_recorder.end_stream;
+          g_recorder.end_stream = () =>
+            end().then(() => new Promise((r) => setTimeout(r, 3000)));
+        }""",
+    ],
+    ids=["prompt-close", "slow-close"],
 )
 def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
     camera, login, keyed, before_choice
@@ -764,10 +761,12 @@ def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
     after it plus 2 s.
 
     The command comes as soon as `shows_live` returns. In `slow-close` the
-    camera the page opened first, of the livestream's size too, takes
-    3000 ms longer to close, so the preview shows it while the page has no
-    ring: `shows_live` waits past it, where before #780 it took that camera
-    for the livestream and the REPLAY made no clip, CI's failure."""
+    ring of the camera the page opened first, of the livestream's size too,
+    takes 3000 ms longer to end, so the preview keeps that camera
+    (close_camera) while the page has no ring: `shows_live` waits past it,
+    where before #780 it took that camera for the livestream and the REPLAY
+    made no clip, CI's failure. `prompt-close` runs a script that does
+    nothing."""
     delay_ms = 2000
     page = live_replay_page(
         login,
