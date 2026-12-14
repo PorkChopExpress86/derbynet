@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -198,6 +199,8 @@ def test_equal_answers_exit_0_with_one_line_per_comparison(capsys):
         {r["racerid"] for r in recorded(side)["racer.list"]["racers"]} for side in BASE
     )
     assert not php & django
+    with pytest.raises(AssertionError):
+        assert_no_names(["car 101 Ada"])
 
 
 def swap_rungs(got, racer, roundid):
@@ -504,6 +507,7 @@ class Fake:
         self.refuse, self.not_ready = refuse, not_ready
         # The refused action answers with no outcome at all.
         self.bare = bare
+        self.index_reads = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -521,8 +525,8 @@ class Fake:
                 url = urllib.parse.urlsplit(self.path)
                 args = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
                 if url.path == "/index.php":
-                    fake.not_ready -= 1
-                    self.answer(500 if fake.not_ready >= 0 else 200, {})
+                    fake.index_reads += 1
+                    self.answer(500 if fake.index_reads <= fake.not_ready else 200, {})
                 elif args["query"] == "poll.results":
                     self.answer(200, fake.got["results"][args["roundid"]])
                 elif args["query"] == "poll":
@@ -538,10 +542,17 @@ class Fake:
                     )
                 )
                 fake.posts.append(args)
-                summary = "failure" if args["action"] == fake.refuse else "success"
-                outcome = {"summary": summary, "code": "no", "description": "refused"}
-                bare = fake.bare and summary == "failure"
-                self.answer(200, {} if bare else {"outcome": outcome})
+                if args["action"] != fake.refuse:
+                    self.answer(200, {"outcome": {"summary": "success"}})
+                elif fake.bare:
+                    self.answer(200, {})
+                else:
+                    outcome = {
+                        "summary": "failure",
+                        "code": "no",
+                        "description": "refused",
+                    }
+                    self.answer(200, {"outcome": outcome})
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
@@ -553,16 +564,13 @@ class Fake:
 
 
 @pytest.fixture
-def fakes():
-    made = []
-
+def fakes(request):
     def make(side, **kwargs):
-        made.append(Fake(side, **kwargs))
-        return made[-1]
+        fake = Fake(side, **kwargs)
+        request.addfinalizer(fake.close)
+        return fake
 
-    yield make
-    for fake in made:
-        fake.close()
+    return make
 
 
 def compare_main(php, django):
@@ -588,6 +596,9 @@ def test_compare_opens_each_side_as_the_ticket_says_and_exits_0(fakes, capsys):
     php, django = fakes("PHP", not_ready=1), fakes("Django")
 
     assert compare_main(php, django) == 0
+    # PHP refused the first read of index.php, so the wait read it again.
+    assert php.index_reads == 2
+    assert django.index_reads == 1
     setup, login, schema = php.posts
     assert setup == {
         "action": "setup.nodata",
@@ -603,6 +614,20 @@ def test_compare_opens_each_side_as_the_ticket_says_and_exits_0(fakes, capsys):
     out = capsys.readouterr().out.splitlines()
     assert "award Best in Show (overall): PHP car 102, Django car 102" in out
     assert out[-1] == "event-parity: no differences"
+
+
+def test_the_recorded_answers_keep_each_server_s_shape(fakes):
+    """PHP's result rows repeat each column under its position (R9) and its
+    bodies start with a space (R8); Django's do neither."""
+    php_row, django_row = (
+        next(iter(recorded(side)["results"].values()))["results"][0] for side in BASE
+    )
+    assert php_row["4"] == php_row["racerid"]
+    assert "4" not in django_row
+    for side, start in (("PHP", " {"), ("Django", "{")):
+        url = fakes(side).url + "/action.php?query=stats"
+        with urllib.request.urlopen(url) as reply:
+            assert reply.read().decode().startswith(start)
 
 
 def test_a_refused_step_exits_1_and_says_which(fakes, capsys):
