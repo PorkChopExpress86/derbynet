@@ -12,7 +12,7 @@
 #
 # Usage: server/tools/pytest-under-load.sh [-h | --help] [--postgres] [--loops N] [--flake-ticket] [--no-load] [pytest argument ...]
 #
-#   server/tools/pytest-under-load.sh --postgres -m browser -n 8 --count 25 -k phone ui/tests/browser/test_photos.py
+#   server/tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres -m browser -n 8 --count 25 -k phone ui/tests/browser/test_photos.py
 #
 # -h or --help among its own options, which are read first, prints the Usage
 # line and exits 0 before any refusal and before the lock; given after the
@@ -171,6 +171,19 @@ if [ -n "$browser_path" ] && [ -z "$marked" ]; then
        "pyproject.toml's addopts deselect unless -m is given, so it selects" \
        "no test. Add -m browser." >&2
   exit 2
+fi
+# In the dev image --postgres needs the DATABASE_URL `tools/dev.sh --pg`
+# sets, as tools/pytest-postgres.sh does: #774's chain ran with none, and each
+# run failed only once it held the lock (#774 retro).
+if [ "${RUNNER[0]}" != uv ] && [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
+  case "${DATABASE_URL:-}" in
+    postgres://* | postgresql://*) ;;
+    *)
+      echo "pytest-under-load.sh: --postgres in the dev image needs a Postgres" \
+           "DATABASE_URL: run it under tools/dev.sh --pg, which sets it, as" \
+           "\`tools/dev.sh --lock --pg tools/pytest-under-load.sh --postgres ...\`." >&2
+      exit 2 ;;
+  esac
 fi
 # The lock needs util-linux's flock(1), which macOS lacks (#354 review).
 if ! command -v flock >/dev/null; then

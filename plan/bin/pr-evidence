@@ -221,8 +221,10 @@ tools/detach.sh's `head S`, pytest's own `head: S`) or the push hook's
 line says the run read edits (EDITS, as a mutant's pytest output says) or it
 has no such line, as `pytest -q`, `tools/source-checks.sh --quick` and
 pytest-under-load.sh's summary have none: an indented header is another
-run's, the load lock's holder or a mutant's run in a mutate.py round. A log
-counts at the head as a hand-off header does, the commits before a merge at
+run's, the load lock's holder or a mutant's run in a mutate.py round. When a
+log whose first line that is not blank is a header, indented, prints a quote,
+its refusal quotes that line: #774's hand-off script left a space before its
+header (`indented_results`). A log counts at the head as a hand-off header does, the commits before a merge at
 the head included, and its edits as a hand-off header's: `3 modified` puts
 it at no commit, `0 modified` at its sha. A quote is printed when one line
 of such a log that is a whole summary to its end, at the first column or
@@ -1004,13 +1006,37 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
             before = [c.casefold() for c in chain(head)]
         return any(c.startswith(sha) for c in before)
 
-    seen = [r for log in logs for sha, r in log_results(ANSI.sub("", log)) if sha and at_head(sha)]
-    return [f"line {n}: `{r.text}`: no log at the head {head[:8]} printed it; quote the count "
-            "from a log at the head (start the log with the hand-off header, or run pytest "
-            "without -q; print each summary whole at the end of its line, after a label ending "
-            f"in `:` if any, never in parentheses), or mark the line {BEFORE_RUN} if it is at "
-            "another head on purpose"
-            for n, r in quoted if not any(printed(r, p) for p in seen)]
+    logs = [ANSI.sub("", log) for log in logs]
+    seen = [r for log in logs for sha, r in log_results(log) if sha and at_head(sha)]
+    indented = [(line, r) for log in logs for line, results in [indented_results(log)]
+                for sha, r in results if sha and at_head(sha)]
+    found = []
+    for n, r in quoted:
+        if any(printed(r, p) for p in seen):
+            continue
+        line = next((line for line, p in indented if printed(r, p)), None)
+        found.append(
+            f"line {n}: `{r.text}`: no log at the head {head[:8]} printed it; " + (
+                f"a log that prints it starts with `{line}`, a header indented, which puts the "
+                "log at no commit: start that line at the first column (#774 retro)"
+                if line else
+                "quote the count from a log at the head (start the log with the hand-off "
+                "header, or run pytest without -q; print each summary whole at the end of its "
+                "line, after a label ending in `:` if any, never in parentheses), or mark the "
+                f"line {BEFORE_RUN} if it is at another head on purpose"))
+    return found
+
+
+def indented_results(log: str) -> tuple[str, list[tuple[str | None, Result]]]:
+    """When `log`'s first line that is not blank is a header HEADER reads
+    behind blanks, that line and the results `log_results` would read with it
+    at the first column, else an empty line and none. #774's hand-off script
+    printed an empty label and a space before its header, and its logs vouched
+    for nothing (#774 retro)."""
+    first = next((line for line in log.splitlines() if line.strip()), "")
+    if not (first[:1].isspace() and HEADER.match(first)):
+        return "", []
+    return first.strip(), log_results(log.replace(first, first.lstrip(), 1))
 
 
 def stale_headers(body: str, head: str | None, chain=merge_chain) -> list[str]:

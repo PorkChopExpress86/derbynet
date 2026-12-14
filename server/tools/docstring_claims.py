@@ -160,9 +160,13 @@ NUMBER = re.compile(
 )
 WORD = re.compile(rf"\b(?:{'|'.join(WORDS)})(?:-|\s+)(?:[a-z]+)\b", re.IGNORECASE)
 # Phrases that use a number word without counting anything: `# One read:`
-# marks a one-shot read (ui/tests/test_browser_one_shot_reads.py).
+# marks a one-shot read (ui/tests/test_browser_one_shot_reads.py). "Half" is
+# a fraction only before what it halves ("half the runs", "half of it",
+# "half as long"); "the pytest half ends" names a part (#774 retro).
 IDIOM = re.compile(
-    r"\bone\s+(?:read|task|that|of|by|at|another|way|place|out)\b", re.IGNORECASE
+    r"\bone\s+(?:read|task|that|of|by|at|another|way|place|out)\b"
+    r"|\bhalf\b(?!\s+(?:the|of|its|their|as|an?)\b)",
+    re.IGNORECASE,
 )
 # A probe the prose cites as a ticket's, a review's or a log's ("#360's
 # probe", "the #359 review's probe", "#341's PHP probe"): its finding is a

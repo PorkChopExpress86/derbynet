@@ -195,6 +195,18 @@ class CommandLine(unittest.TestCase):
                                      '--logs', one, '--logs', two], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
 
+    def test_a_dash_reads_the_report_from_standard_input(self):
+        """#774's implementer could not write report-K.md: the subagent
+        harness refuses report files (#774 retro)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'probe2.log').write_text(PROBE2_LOG)
+            for report, code in ((SENT, 1), (CORRECTED, 0)):
+                with self.subTest(code=code):
+                    result = subprocess.run([sys.executable, '-I', str(UNLOGGED), '-', '--logs', tmp],
+                                            input=report, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(result.stdout, '')
+
     def test_a_folder_with_no_log_exits_2(self):
         result, tmp = self.run_tool({'report.md': SENT, 'pr-body.md': PROBE2_LOG})
         self.assertEqual(result.returncode, 2)

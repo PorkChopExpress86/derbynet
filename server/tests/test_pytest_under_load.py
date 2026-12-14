@@ -110,6 +110,40 @@ def test_a_case_s_node_id_under_count_is_refused_before_the_lock(tmp_path, count
     assert not (tmp_path / "load.lock").exists()
 
 
+@pytest.mark.parametrize("url", ["", "sqlite:///x.db"])
+def test_postgres_in_the_dev_image_with_no_postgres_url_is_refused_before_the_lock(
+    tmp_path, url
+):
+    """#774's chain ran `--postgres` in the dev image without `tools/dev.sh
+    --pg`, and each run failed only once it held the lock (#774 retro)."""
+    result = run(
+        f"DERBYNET_DEV_TOOLS=1 DATABASE_URL='{url}' "
+        f"'{SCRIPT}' --postgres -n 4 x.py >/dev/null",
+        out=str(tmp_path / "run"),
+        lock=str(tmp_path / "load.lock"),
+    )
+    assert result.returncode == 2
+    assert "run it under tools/dev.sh --pg" in result.stderr
+    assert not (tmp_path / "load.lock").exists()
+
+
+def test_postgres_with_a_postgres_url_passes_the_refusal(tmp_path):
+    """With dev.sh --pg's URL it gets past the refusal, to the next one:
+    an output folder that holds files."""
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "old.txt").write_text("")
+    result = run(
+        f"DERBYNET_DEV_TOOLS=1 DATABASE_URL=postgres://u@h/d "
+        f"'{SCRIPT}' --postgres x.py >/dev/null",
+        out=str(out),
+        lock=str(tmp_path / "load.lock"),
+    )
+    assert result.returncode == 2
+    assert "dev.sh --pg" not in result.stderr
+    assert "already holds files" in result.stderr
+
+
 @pytest.mark.parametrize("before", ["--flake-ticket -n 4 --count 25", "--ignore ui"])
 def test_a_browser_path_with_no_mark_is_refused_before_the_lock(tmp_path, before):
     """The addopts deselect a browser test unless `-m` is given, and #531's

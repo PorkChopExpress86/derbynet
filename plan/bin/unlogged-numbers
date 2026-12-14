@@ -43,8 +43,9 @@ the logs then passed the same report.
 
 Usage: plan/bin/unlogged-numbers REPORT --logs DIR [--logs DIR ...]
 
-REPORT is a file holding the report's text, such as the implementer's
-report-K.md. Prints `line N: <number>: names no log`, `...: in none of
+REPORT is a file holding the report's text, or `-` for its standard input,
+so a subagent checks the message it is about to send with no file: the
+subagent harness refuses report files (#774 retro). Prints `line N: <number>: names no log`, `...: in none of
 <logs>` or `...: cites <name>, which is no log under the folders` for each,
 and exits 1 when it prints one, 0 when every number is backed, and 2 when
 REPORT can't be read as UTF-8 or a DIR holds no log.
@@ -179,7 +180,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     report = Path(args.report)
     try:
-        text = report.read_text(encoding='utf-8')
+        text = sys.stdin.buffer.read().decode() if args.report == '-' else report.read_text(
+            encoding='utf-8')
     except FileNotFoundError:
         return refuse(f'{report}: no such file')
     except UnicodeDecodeError:
