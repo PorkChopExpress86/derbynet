@@ -880,12 +880,12 @@ def test_a_port_held_by_no_listener_is_free(tmp_path, taken_port):
     assert "is taken" not in done.stderr
 
 
-def listener(port: int = 0) -> socket.socket:
-    """A socket listening on the loopback address at <port>, which another
-    such socket may share."""
-    held = socket.socket()
+def listener(port: int = 0, address: str = "127.0.0.1") -> socket.socket:
+    """A socket listening on <address>, the loopback address unless named,
+    at <port>, which another such socket may share."""
+    held = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
     held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    held.bind(("127.0.0.1", port))
+    held.bind((address, port))
     held.listen()
     return held
 
@@ -897,8 +897,12 @@ def holder(held: socket.socket) -> str:
 def test_on_a_runner_a_taken_readme_port_is_a_runner_fault(tmp_path):
     """On a CI runner, where the job has started nothing yet, the port is
     the runner's fault, named by each listening socket's owner and inode
-    (#715): sockets that share the port here."""
-    with listener() as first, listener(first.getsockname()[1]) as second:
+    (#715): sockets that share the port here, on every address, where D167
+    leaves the fault."""
+    with (
+        listener(address="0.0.0.0") as first,
+        listener(first.getsockname()[1], "0.0.0.0") as second,
+    ):
         port = first.getsockname()[1]
         done = run_checks(
             tmp_path,
@@ -930,6 +934,84 @@ def test_on_a_runner_free_readme_ports_are_no_fault(tmp_path):
     assert any(c.startswith("compose") for c in docker_calls(tmp_path))
 
 
+def run_readme_compose(tmp_path: Path, **env: str) -> subprocess.CompletedProcess:
+    """checks.sh readme-compose on a runner, through run_checks' docker
+    behind one that logs each call's DERBYNET_HTTPS_PORT and arguments to
+    https.log and gives a compose version the check takes."""
+    wrap = tmp_path / "wrap"
+    wrap.mkdir()
+    (wrap / "docker").write_text(
+        "#!/bin/sh\n"
+        f'echo "${{DERBYNET_HTTPS_PORT:-unset}} $*" >> {tmp_path / "https.log"}\n'
+        '[ "$*" != "compose version --short" ] || { echo 2.30.0; exit 0; }\n'
+        f'exec {tmp_path / "bin" / "docker"} "$@"\n'
+    )
+    (wrap / "docker").chmod(0o755)
+    return run_checks(
+        tmp_path,
+        "readme-compose",
+        GITHUB_ACTIONS="true",
+        PATH=f"{wrap}:{tmp_path / 'bin'}:{os.environ['PATH']}",
+        **env,
+    )
+
+
+def https_ups(tmp_path: Path) -> list[str]:
+    """The DERBYNET_HTTPS_PORT of each compose up the run made."""
+    lines = (tmp_path / "https.log").read_text().splitlines()
+    return [line.split()[0] for line in lines if " up -d" in line]
+
+
+def test_on_a_runner_a_readme_https_port_held_on_127_0_0_2_moves_to_the_lan_address(
+    tmp_path,
+):
+    """The forced clash (D167): a listener on 127.0.0.2 on the HTTPS port,
+    as the runner's outbound-proxy holds its own.  The README's own `docker
+    compose up -d` and the check's wait both publish HTTPS on the LAN
+    address, which the check reaches, and no RUNNER FAULT stops the run."""
+    lan = subprocess.run(
+        ["hostname", "-I"], capture_output=True, text=True, check=True
+    ).stdout.split()[0]
+    with listener(address="127.0.0.2") as held:
+        port = held.getsockname()[1]
+        done = run_readme_compose(
+            tmp_path, README_HTTP_PORT="0", README_HTTPS_PORT=str(port)
+        )
+        named = holder(held)
+    assert "RUNNER FAULT" not in done.stderr
+    assert (
+        f"== host port {port} is held on another address, by {named}:"
+        f" readme-compose publishes HTTPS on {lan}:{port}, where the README's"
+        " compose.yaml publishes it on every address (D167)\n"
+    ) in done.stdout
+    ups = https_ups(tmp_path)
+    assert len(ups) == 2, done.stderr
+    assert set(ups) == {f"{lan}:{port}"}
+
+
+@pytest.mark.parametrize(
+    ("http", "https"), [("{port}", "0"), ("0", "127.0.0.1:{port}")]
+)
+def test_on_a_runner_127_0_0_2_moves_only_an_https_port_named_alone(
+    tmp_path, http, https
+):
+    """The HTTP port, and an HTTPS port its caller gave an address, keep
+    #715's fault for a listener on 127.0.0.2, and neither moves."""
+    with listener(address="127.0.0.2") as held:
+        port = held.getsockname()[1]
+        done = run_readme_compose(
+            tmp_path,
+            README_HTTP_PORT=http.format(port=port),
+            README_HTTPS_PORT=https.format(port=port),
+        )
+        named = holder(held)
+    assert done.returncode == 1
+    assert done.stderr.startswith(f"RUNNER FAULT: host port {port} was taken")
+    assert f"by {named}." in done.stderr
+    assert "(D167)" not in done.stdout
+    assert https_ups(tmp_path) == []
+
+
 def test_a_host_with_no_tcp6_table_still_names_the_holder(tmp_path):
     """A host booted with ipv6.disable=1 has no /proc/net/tcp6; both
     callers assign port_holder's output under set -e."""
@@ -954,6 +1036,120 @@ def test_a_host_with_no_tcp6_table_still_names_the_holder(tmp_path):
         )
         assert done.returncode == 0, done.stderr
         assert done.stdout == f"{holder(held)}\n"
+
+
+def named_https(port: int, address: str = "127.0.0.1", **env: str) -> str:
+    """host-ports.sh's named_https <port> <address>: what it prints, and
+    `failed` when it fails."""
+    done = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail\n. "$1"\nnamed_https "$2" "$3" || echo failed',
+            "-",
+            str(CHECKS.parent / "host-ports.sh"),
+            str(port),
+            address,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={**os.environ, **env},
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == ""
+    return done.stdout
+
+
+@pytest.mark.parametrize(
+    ("held", "named"),
+    [
+        (["127.0.0.2"], True),
+        (["127.0.0.2", "127.0.0.3"], True),
+        (["0.0.0.0"], False),
+        (["127.0.0.2", "0.0.0.0"], False),
+        (["127.0.0.1"], False),
+        (["127.0.0.2", "127.0.0.1"], False),
+        (["127.0.0.2", "::1"], False),
+        (["127.0.0.2", "::"], False),
+    ],
+)
+def test_named_https_names_the_address_only_when_every_listener_is_elsewhere(
+    held, named
+):
+    """The forced clash (D167): listeners on <port> only on IPv4 addresses
+    other than 0.0.0.0 and the address asked for, as the runner's
+    outbound-proxy on 127.0.0.2:443, give `<address>:<port>`; a listener on
+    every address, on that address or on IPv6, beside them, gives none."""
+    sockets = [listener(address=held[0])]
+    try:
+        port = sockets[0].getsockname()[1]
+        sockets += [listener(port, address) for address in held[1:]]
+        printed = named_https(port)
+    finally:
+        for each in sockets:
+            each.close()
+    assert printed == (f"127.0.0.1:{port}\n" if named else "failed\n")
+
+
+def test_named_https_names_the_address_asked_for():
+    with listener(address="127.0.0.2") as held:
+        port = held.getsockname()[1]
+        assert named_https(port, "127.0.0.3") == f"127.0.0.3:{port}\n"
+        assert named_https(port, "127.0.0.2") == "failed\n"
+
+
+@pytest.mark.parametrize("address", ["", "::1", "localhost", "127.0.0"])
+def test_named_https_takes_only_an_ipv4_address(address):
+    with listener(address="127.0.0.2") as held:
+        assert named_https(held.getsockname()[1], address) == "failed\n"
+
+
+def test_named_https_with_no_listener_on_the_port_names_none():
+    """A connection's own end on 127.0.0.2 is no listener on its port, and
+    the listener it reaches, on 127.0.0.2 too, is on another port."""
+    with listener(address="127.0.0.2") as other, socket.socket() as client:
+        client.bind(("127.0.0.2", 0))
+        client.connect(other.getsockname())
+        assert named_https(client.getsockname()[1]) == "failed\n"
+
+
+def test_the_tcp_tables_are_proc_s_unless_host_tcp_tables_names_others(tmp_path):
+    """HOST_TCP_TABLES is for a test that the CI runner's own sockets must not
+    reach; with it unset, port_holder and named_https read /proc/net/tcp and
+    tcp6, as the IPv6 cases above show for tcp6."""
+    script = f". {CHECKS.parent / 'host-ports.sh'}\ntcp_tables"
+    env = {k: v for k, v in os.environ.items() if k != "HOST_TCP_TABLES"}
+    done = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, env=env, check=True
+    )
+    proc = [t for t in ("/proc/net/tcp", "/proc/net/tcp6") if Path(t).exists()]
+    assert done.stdout.split() == proc
+    table = tmp_path / "tcp"
+    table.write_text(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when"
+        " retrnsmt   uid  timeout inode\n"
+        "   0: 0200007F:01BB 00000000:0000 0A 00000000:00000000 00:00000000"
+        " 00000000     0        0 31337 1 0000000000000000 100 0 0 10 0\n"
+    )
+    tables = f"{table} {tmp_path / 'no-tcp6'}"
+    assert named_https(443, HOST_TCP_TABLES=tables) == "127.0.0.1:443\n"
+    script = f". {CHECKS.parent / 'host-ports.sh'}\nport_holder 443"
+    done = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env={**env, "HOST_TCP_TABLES": tables},
+        check=True,
+    )
+    assert done.stdout == "uid 0, socket inode 31337\n"
+    empty = tmp_path / "empty"
+    empty.write_text(table.read_text().splitlines()[0] + "\n")
+    with listener(address="127.0.0.2") as held:
+        port = held.getsockname()[1]
+        assert named_https(port, HOST_TCP_TABLES=str(empty)) == "failed\n"
+        assert named_https(port) == f"127.0.0.1:{port}\n"
 
 
 def one_line_functions() -> str:

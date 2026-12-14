@@ -874,6 +874,24 @@ def ss_row(port: int) -> str:
     return f'LISTEN 0 4096 0.0.0.0:{port} 0.0.0.0:* users:(("holder",pid={port},fd=3))'
 
 
+def tcp_tables(tmp_path, *rows: str) -> str:
+    """HOST_TCP_TABLES naming a table in /proc/net/tcp's form, with a
+    socket listening at each `ss -ltnp` row's address and port, and no tcp6,
+    so that what the CI runner's own ports hold does not reach the test: on
+    some westus2 runners outbound-proxy holds the guides' HTTPS port (#773)."""
+    lines = ["  sl  local_address rem_address   st tx_queue rx_queue tr tm->when"]
+    for n, row in enumerate(rows):
+        address, port = row.split()[3].rsplit(":", 1)
+        word = "".join(f"{int(b):02X}" for b in reversed(address.split(".")))
+        lines.append(
+            f"{n:4}: {word}:{int(port):04X} 00000000:0000 0A 00000000:00000000"
+            f" 00:00000000 00000000     0        0 {31337 + n} 1"
+        )
+    table = tmp_path / "tcp"
+    table.write_text("\n".join(lines) + "\n")
+    return f"{table} {tmp_path / 'no-tcp6'}"
+
+
 def runner_fault(port: int, holder: str) -> str:
     return (
         f"RUNNER FAULT: host port {port} was taken before this job started"
@@ -897,7 +915,10 @@ def test_on_a_runner_a_taken_guide_port_is_a_runner_fault_naming_its_holder(
     anything (#715).  The fault names the holder by its pid and process, as
     `sudo ss` gives them, before the guard passes, so the cleanup touches
     nothing."""
-    env = stub_env(tmp_path, ss_rows=rows, uv_fails="1") | {"GITHUB_ACTIONS": "true"}
+    env = stub_env(tmp_path, ss_rows=rows, uv_fails="1") | {
+        "GITHUB_ACTIONS": "true",
+        "HOST_TCP_TABLES": tcp_tables(tmp_path, *rows.splitlines()),
+    }
     done = run_script(env, "plain-http")
     assert done.returncode == 1, done.stderr
     assert done.stderr == "".join(runner_fault(*fault) for fault in faults)
@@ -909,6 +930,68 @@ def test_on_a_runner_a_taken_guide_port_is_a_runner_fault_naming_its_holder(
         "image inspect ghcr.io/porkchopexpress86/derbynet_server:latest",
         r"ps -a --format table {{.Names}}\t{{.Status}}\t{{.Ports}}",
     ]
+
+
+def held_row(address: str, port: int) -> str:
+    """The row `sudo ss -ltnp` prints for a socket listening at <address>,
+    as the runner's printed outbound-proxy's (#773)."""
+    return (
+        f"LISTEN 0 4096 {address}:{port} 0.0.0.0:*"
+        ' users:(("outbound-proxy",pid=1990,fd=4))'
+    )
+
+
+def on_a_runner(tmp_path, *rows: str) -> subprocess.CompletedProcess:
+    """plain-http on a runner where `ss` and the TCP table list `rows`, with
+    a uv that logs the DERBYNET_HTTPS_PORT the stage runs under, as uv.log,
+    and fails the stage."""
+    wrap = tmp_path / "wrap"
+    wrap.mkdir()
+    (wrap / "uv").write_text(
+        f'#!/bin/sh\necho "${{DERBYNET_HTTPS_PORT:-unset}}" >> {tmp_path / "uv.log"}\n'
+        "exit 1\n"
+    )
+    (wrap / "uv").chmod(0o755)
+    env = stub_env(tmp_path, ss_rows="\n".join(rows))
+    env |= {
+        "GITHUB_ACTIONS": "true",
+        "HOST_TCP_TABLES": tcp_tables(tmp_path, *rows),
+        "PATH": f"{wrap}:{env['PATH']}",
+    }
+    env.pop("DERBYNET_HTTPS_PORT", None)
+    return run_script(env, "plain-http")
+
+
+def test_on_a_runner_443_held_on_127_0_0_2_publishes_https_on_127_0_0_1(tmp_path):
+    """The forced clash (D167): with 443 held on 127.0.0.2 alone, the stages
+    run, under DERBYNET_HTTPS_PORT=127.0.0.1:443, which compose.yaml's Caddy
+    publishes and https://localhost/ reaches, and no RUNNER FAULT stops
+    them."""
+    row = held_row("127.0.0.2", 443)
+    done = on_a_runner(tmp_path, row)
+    assert "RUNNER FAULT" not in done.stderr
+    assert (
+        f"== host port 443 is held on another address, by {row}: compose.yaml's"
+        " Caddy publishes HTTPS on 127.0.0.1:443, not on every address (D167)\n"
+        "== stage plain-http\n"
+    ) in done.stdout
+    assert "FAILED: no commands for stage plain-http\n" in done.stderr
+    assert (tmp_path / "uv.log").read_text() == "127.0.0.1:443\n"
+
+
+@pytest.mark.parametrize(
+    ("address", "port"),
+    [("0.0.0.0", 443), ("127.0.0.1", 443), ("127.0.0.2", 80)],
+)
+def test_on_a_runner_any_other_holder_is_still_a_runner_fault(tmp_path, address, port):
+    """A listener on every address, or on 127.0.0.1, where Caddy's HTTPS
+    would go, and port 80, which the guides' docker run commands publish on
+    every address as written, keep #715's fault, with no stage run."""
+    row = held_row(address, port)
+    done = on_a_runner(tmp_path, row)
+    assert done.returncode == 1
+    assert done.stderr == runner_fault(port, row)
+    assert not (tmp_path / "uv.log").exists()
 
 
 def test_off_a_runner_a_taken_port_is_no_runner_fault(tmp_path):
