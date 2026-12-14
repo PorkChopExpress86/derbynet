@@ -98,6 +98,10 @@ def test_the_command_runs_beside_the_server_and_gives_its_status(run, tmp_path):
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
         except ConnectionRefusedError:
             break
+        except ConnectionResetError:
+            # The closing listener reset the connect: try until it refuses.
+            # CI's pytest (sqlite) failed on it once (#773 retro).
+            pass
         time.sleep(0.1)
     else:
         pytest.fail(f"the server, pid {pid}, still answers")

@@ -1320,6 +1320,27 @@ def test_comparisons_counted(tmp_path, prose, compared):
 
 
 @pytest.mark.parametrize(
+    "prose, claim",
+    [
+        ("half the runs fail", "half the"),
+        ("half of them", "half of"),
+        ("half as long", "half as"),
+        ("half a second", "half a"),
+        ("the pytest half ends", None),
+        ("a block half written", None),
+        ("both halves run", None),
+    ],
+)
+def test_half_counts_only_as_a_fraction_of_what_follows(tmp_path, prose, claim):
+    """#774's implementer rewrote "half ends" and "half written", which
+    named the run's pytest half and a block, not a fraction (#774 retro)."""
+    path = tmp_path / "t.py"
+    path.write_text(f'def test_x():\n    """{prose}."""\n')
+    found = [c.text for c, _ in dc.claims(path)]
+    assert found == ([claim] if claim else [])
+
+
+@pytest.mark.parametrize(
     "prose, loaded",
     [
         ("which a loaded machine keeps to", True),

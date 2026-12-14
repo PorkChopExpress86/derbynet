@@ -2273,6 +2273,25 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(TOOL.log_head(clean), CURRENT)
         self.assertEqual(self.unlogged('`5 passed`\n', [clean]), [])
 
+    def test_a_log_that_starts_with_an_indented_header_is_named_by_that_line(self):
+        """#774's hand-off script printed an empty label and a space before
+        its header, and the refusal named no log (#774 retro). A header that
+        is not the log's first line, or at another head, or one whose run
+        read edits, a log that prints another count, or one whose indented
+        first line is the summary, gets the usual refusal."""
+        header = f' cwd /x HEAD {CURRENT[:8]} 0 modified'
+        found = self.unlogged('`5 passed`\n', [f'\n{header}\n5 passed in 1.00s\n'])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(f'starts with `{header.strip()}`, a header indented', found[0])
+        self.assertNotIn('[before run]', found[0])
+        for log in (f'dev.sh: building\n{header}\n5 passed\n', f' head {OLDER}\n5 passed\n',
+                    f' cwd /x HEAD {CURRENT} 3 modified\n5 passed\n', f'{header}\n4 passed\n',
+                    f' 5 passed\n{header.strip()}\n'):
+            with self.subTest(log=log):
+                found = self.unlogged('`5 passed`\n', [log])
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('[before run]', found[0])
+
     def test_only_a_log_line_that_is_a_whole_summary_at_the_first_column_counts(self):
         """pytest's summary, in its banner or not, with its `(h:mm:ss)` or
         not, and mutate.py's tally, alone or after a hand-off script's label
