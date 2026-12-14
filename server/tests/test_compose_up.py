@@ -223,6 +223,13 @@ def test_a_listener_on_127_0_0_2_refuses_the_wildcard_and_not_127_0_0_1(
         )
 
 
+def test_with_no_listener_on_127_0_0_2_the_wildcard_starts(tmp_path):
+    """The case above without its cause: the stand-in's wildcard bind is
+    refused only by the listener."""
+    done = run(tmp_path, str(free_port()), up_binds="1")
+    assert done.returncode == 0, done.stderr
+
+
 # A start of compose.yaml's stack in a step: the script, or `up`, on a
 # command that names compose.yaml, with its continuation lines joined.
 STARTS = re.compile(r"compose-up\.sh|\bup\b")
