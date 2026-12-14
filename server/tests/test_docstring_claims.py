@@ -673,13 +673,73 @@ def test_a_new_file_or_one_that_cannot_be_resolved_counts_every_claim(
     assert "test_unchanged: 9 is" in out
 
 
-def test_base_needs_check(tmp_path, capsys):
+def test_the_table_with_base_lists_what_the_check_would_ask_for(
+    tmp_path, capsys, monkeypatch
+):
+    """#780 learned of the module claims its new constants pulled in
+    only from pr-evidence's check, after its hand-off runs had started; the
+    table affected-tests prints for the diff names the constant (#780
+    retro)."""
     path = tmp_path / "test_scoped.py"
-    path.write_text(SCOPED)
+    path.write_text(edit("LANES = 4", "LANES = 5"))
     assert dc.main([str(path)]) == 0
     assert "| test_scoped.py:20 `test_changed` | 3 | ? |" in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        dc.main(["--base", "HEAD", str(path)])
+    monkeypatch.setattr(dc, "base_text", lambda f, rev: SCOPED)
+    assert dc.main(["--base", "HEAD", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"{path}: every module claim counts (D123), 2 in all, since the module-level"
+        " LANES is new or changed. A constant"
+    ) in out
+    assert "`module` | Two lanes |" in out
+    assert "`test_calls_helper` | 5 |" in out
+    assert "test_changed" not in out and "test_unchanged" not in out
+    # The check names the statement too, above the claims it asks for.
+    body = tmp_path / "body.md"
+    body.write_text("<details>\n</details>\n")
+    monkeypatch.setattr(dc, "deleted_tests", lambda near, rev: [])
+    assert dc.main(["--check", str(body), "--base", "HEAD", str(path)]) == 1
+    assert "since the module-level LANES is new or changed" in capsys.readouterr().out
+    # A table of an unchanged module names no module claim, and each
+    # file's count is its own.
+    other = tmp_path / "test_other.py"
+    other.write_text(SCOPED)
+    assert dc.main(["--base", "HEAD", str(path), str(other)]) == 0
+    out = capsys.readouterr().out
+    assert ", 2 in all, " in out and "test_other.py:1 `module`" not in out
+    # A module change with no module claim prints no line.
+    other.write_text("X = 2\n\n\ndef test_a():\n    pass\n")
+    assert dc.main(["--base", "HEAD", str(other)]) == 0
+    assert capsys.readouterr().out.count("\n") == 2
+    # A file new since the merge base lists every claim, and says why.
+    monkeypatch.setattr(dc, "base_text", lambda f, rev: None)
+    assert dc.main(["--base", "HEAD", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert f"{path}: every claim counts (D123): new since the merge base" in out
+    assert "`test_unchanged` | 9 |" in out
+
+
+def test_the_module_reasons_name_each_statement():
+    assert dc.module_reasons(SCOPED, SCOPED) == []
+    # A changed def or class, or the docstring, is no module-level statement.
+    prose = edit("# 4 lanes.", "# 6 lanes.").replace("7 rows", "8 rows")
+    prose = prose.replace('"""Two lanes."""', '"""Three lanes."""')
+    assert dc.module_reasons(
+        SCOPED, edit("    return LANES", "    return 1", prose)
+    ) == ["the module docstring or a module comment changed"]
+    assert dc.module_reasons(
+        SCOPED, edit("LANES = 4\n", "LANES = 4\nSLOW = 'a'\nimport time\n")
+    ) == [
+        "the module-level SLOW is new or changed",
+        "the import on line 8 is new or changed",
+    ]
+    assert dc.module_reasons(SCOPED, edit("import pytest\n", "")) == [
+        "it deletes the import on line 3"
+    ]
+    moved = edit("import pytest\n", "").replace(
+        "LANES = 4\n", "LANES = 4\nimport pytest\n"
+    )
+    assert dc.module_reasons(SCOPED, moved) == ["it reorders the module-level code"]
 
 
 def test_the_base_is_the_merge_base_s_text(tmp_path, monkeypatch):
@@ -1182,7 +1242,7 @@ def test_fix_goes_with_check(tmp_path, capsys):
     path.write_text('"""At 390x844."""\n')
     with pytest.raises(SystemExit):
         dc.main(["--fix", str(tmp_path / "out.md"), str(path)])
-    assert "--base and --fix go with --check" in capsys.readouterr().err
+    assert "--fix goes with --check" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("brk", ["\x0c", "\u2028", "\x85"])

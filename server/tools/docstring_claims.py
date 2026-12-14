@@ -6,6 +6,7 @@ each one (plan/AGENT-BRIEF.md, Evidence).
 examples in the module docstring that no test asserted (#283 retro).
 
     tools/dev.sh uv run python tools/docstring_claims.py ui/tests/browser/test_x.py
+    tools/dev.sh uv run python tools/docstring_claims.py --base origin/master ...
     tools/dev.sh uv run python tools/docstring_claims.py --check BODY.md ui/tests/...
     tools/dev.sh uv run python tools/docstring_claims.py --check BODY.md \\
         --base origin/master ...
@@ -86,6 +87,12 @@ xunit setup, `pytestmark` or an autouse fixture, which pytest applies to
 every test (#379's body), and the output says why. #356 owed 37 rows and
 #360 owed 75 for tests they never changed (D123). The scoped check trusts
 that the PR that last changed a test listed its claims.
+
+`--base REV` without `--check` prints the table of the claims that check
+would ask for, and both name each module-level statement that makes every
+module claim count. #658 and #780 each added a constant one test read, at
+module level, and learned of the module claims it pulled in only from
+pr-evidence's check, after the hand-off runs had started (#780 retro).
 
 A claim is a number with its unit (`58.3 px`, `2.85vw`, `1920x1080`, `22`),
 a number word that counts something (`two lines`, `four tall windows`), a
@@ -493,6 +500,58 @@ def texts(source: str) -> dict[str, list[list[str]]]:
     return out
 
 
+def module_reasons(base: str, head: str) -> list[str]:
+    """Why every module claim counts under `--base`: a change to the
+    module's prose, and each module-level statement the diff adds, changes
+    or deletes, named as affected-tests names it."""
+    tool = affected_tests()
+    reasons = []
+    if [t for _, t in scopes(base)[0].prose] != [t for _, t in scopes(head)[0].prose]:
+        reasons.append("the module docstring or a module comment changed")
+    old, new = (
+        [
+            n
+            for n in ast.parse(s).body
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and not tool.is_docstring(n)
+        ]
+        for s in (base, head)
+    )
+    olds, news = [ast.dump(n) for n in old], [ast.dump(n) for n in new]
+    changed = [tool.what(n) for n, d in zip(new, news, strict=True) if d not in olds]
+    named = [f"{w} is new or changed" for w in changed]
+    named += [
+        f"it deletes {w}"
+        for n, d in zip(old, olds, strict=True)
+        if d not in news and (w := tool.what(n)) not in changed
+    ]
+    if not named and olds != news:
+        named.append("it reorders the module-level code")
+    return reasons + named
+
+
+def scoped_by_file(files: list[Path], rev: str, found) -> dict[Path, set[str] | None]:
+    """Each file's scopes whose claims `--base` asks for, from `counted()`;
+    prints why, when every claim or every module claim counts."""
+    scoped = {}
+    for f in dict.fromkeys(files):
+        base, head = base_text(f, rev), f.read_text()
+        names, why = counted(base, head)
+        scoped[f] = names
+        if names is None:
+            print(f"{f}: every claim counts (D123): {why}")
+            continue
+        n = sum(1 for g, c, _ in found if g == f and c.scope == "module")
+        if "module" in names and n:
+            print(
+                f"{f}: every module claim counts (D123), {n} in all, since"
+                f" {'; '.join(module_reasons(base, head))}. A constant or"
+                " string that one test reads can live in that test, which"
+                " pulls in no module claim (#658, #780 retro)"
+            )
+    return scoped
+
+
 def counted(base: str | None, head: str) -> tuple[set[str] | None, str]:
     """The scopes whose claims `--check --base` asks for, from `base`, the
     file's text at the merge base (None when it is new), to `head`: a set
@@ -752,14 +811,14 @@ def gone(files: list[Path], rev: str) -> list[tuple[Path, str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", metavar="BODY.md", type=Path)
-    parser.add_argument("--base", metavar="REV", help="with --check: see above")
+    parser.add_argument("--base", metavar="REV", help="see above")
     parser.add_argument(
         "--fix", metavar="OUT.md", type=Path, help="with --check: see above"
     )
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
-    if (args.base or args.fix) and not args.check:
-        parser.error("--base and --fix go with --check")
+    if args.fix and not args.check:
+        parser.error("--fix goes with --check")
     if not args.files and not args.check:
         parser.error("name a test file, or give --check BODY.md")
     present = [f for f in args.files if f.exists()]
@@ -799,13 +858,7 @@ def main(argv: list[str] | None = None) -> int:
                         " beside the test that now makes it (AGENT-BRIEF"
                         " Evidence, #240)"
                     )
-        scoped = {}
-        if args.base:
-            for f in dict.fromkeys(present):
-                names, why = counted(base_text(f, args.base), f.read_text())
-                scoped[f] = names
-                if names is None:
-                    print(f"{f}: every claim counts (D123): {why}")
+        scoped = scoped_by_file(present, args.base, found) if args.base else {}
         moved = moved_rows(args.check.read_text(), found)
         if args.fix:
             moved = fix_rows(args.check, args.fix, moved)
@@ -832,6 +885,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{f}:{c.line}: {c.scope}: {c.text} is in no <details> block{where}")
         return 1 if missing or failed else 0
+    if args.base:
+        scoped = scoped_by_file(present, args.base, found)
+        found = [
+            (f, c, hits)
+            for f, c, hits in found
+            if scoped[f] is None or c.scope in scoped[f]
+        ]
     print("| where | claim | code lines with its literal |")
     print("|---|---|---|")
     for f, c, hits in found:

@@ -1643,6 +1643,9 @@ class GitDiff(unittest.TestCase):
             self.assertIn('  ../plan/bin/pr-evidence N --check <the PR body draft>, '
                           'which runs the claims check (D151)\n', before_hand_off(out))
             self.assertNotIn('docstring_claims.py --check', out)
+            # The table holds what that check asks for (#780 retro).
+            self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py --base HEAD~1 '
+                          'ui/tests/test_dashboard.py\n', before_hand_off(out))
             editing.write_text('Award.objects.all()\n\n\nNAME = Award.objects.get()\n')
             out = affected()
             self.assertIn('Postgres: needed', out)
