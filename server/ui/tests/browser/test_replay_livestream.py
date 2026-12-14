@@ -246,8 +246,18 @@ SHOWS_LIVE = """([w, h]) => new Promise((resolve) => {
 def shows_live(page, timeout_s: float = 20):
     """Waits until the preview shows the livestream live. page.evaluate
     awaits SHOWS_LIVE's promise, where wait_for_function took the promise
-    itself as a truthy answer."""
+    itself as a truthy answer.
+
+    The stream info reads the livestream's size alone once the page has
+    given the livestream to the ring and the preview, in the same task
+    (open_remote_camera). A local camera's reads its frame rate too, and a
+    camera being closed none, while its frames, of the livestream's size
+    too, stay in the preview until its ring has ended (close_camera): the
+    preview alone passed on them, with no ring to replay from (#780)."""
     deadline = time.monotonic() + timeout_s
+    expect(stream_info(page)).to_have_text(
+        f"{WIDTH}x{HEIGHT}", timeout=timeout_s * 1000
+    )
     while not page.evaluate(SHOWS_LIVE, [WIDTH, HEIGHT]):
         assert time.monotonic() < deadline, "the preview shows no live livestream"
         page.wait_for_timeout(100)
@@ -749,11 +759,11 @@ def test_a_livestream_replay_with_no_race_starts_moves_the_delay_later(
     finish (D18), runs from 3 s before the finish plus 2 s to the post-roll
     after it plus 2 s.
 
-    The command comes as soon as `shows_live` returns. With the camera the
-    page opened first, of the livestream's size too, 3 s slow to close
-    (`slow-close`), the preview still showed that camera when `shows_live`
-    took it for the livestream, the page had no ring, and the REPLAY made
-    no clip, as CI saw twice (#780)."""
+    The command comes as soon as `shows_live` returns. In `slow-close` the
+    camera the page opened first, of the livestream's size too, takes
+    3000 ms longer to close, so the preview shows it while the page has no
+    ring: `shows_live` waits past it, where before #780 it took that camera
+    for the livestream and the REPLAY made no clip, CI's failure."""
     delay_ms = 2000
     page = live_replay_page(
         login,
