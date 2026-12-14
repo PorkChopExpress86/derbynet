@@ -1334,7 +1334,9 @@ def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
     """A test or a --file named by its path in the tree would run the tree,
     which holds no mutant: each mutant would read SURVIVED, or the copy
     would list the other file's mutants too."""
-    (project / "other.py").write_text("def other(a):\n    return 0 < a\n")
+    (project / "other.py").write_text(
+        "def other(a):\n    if 0 < a:\n        return 1\n    return 0\n"
+    )
     subprocess.run(["git", "add", "other.py"], cwd=project, check=True)
     commit(project, MODULE + PICK, PICK_TESTS)
     run = listed(

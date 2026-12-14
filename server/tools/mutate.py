@@ -1156,7 +1156,7 @@ def listed(args) -> int:
         )
         print("0 listed: none for the diff, so the round is hand mutants")
         return REFUSED
-    if args.jobs > 1 and len(found) > 1 and not args.shard:
+    if args.jobs > 1:
         return _in_copies(args, root, found, sum(skipped.values()))
     paths = list(dict.fromkeys(root / m.path for m in found))
     locks, saved = [], {}
@@ -1200,9 +1200,6 @@ def listed(args) -> int:
         with _held():
             for lock in locks:
                 lock.unlink()
-    if args.shard:
-        words = {word for word, _ in rows}
-        return REFUSED if words & {"REFUSED", "ERROR"} else int("SURVIVED" in words)
     return _tally(rows, sum(skipped.values()))
 
 
@@ -1308,7 +1305,7 @@ def _main(argv: list[str] | None) -> int:
             parser.error("--listed takes no --old, --new or --expect")
         if args.jobs < 1:
             parser.error("--jobs takes a count of 1 or more")
-    elif args.jobs != 1 or args.shard:
+    elif args.jobs != 1:
         parser.error("--jobs is for --listed")
     elif args.old is None or args.new is None or not args.file or len(args.file) > 1:
         parser.error("give one --file, --old and --new, or --listed")
