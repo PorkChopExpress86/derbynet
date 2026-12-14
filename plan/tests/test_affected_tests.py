@@ -1499,7 +1499,7 @@ class BeforeTheHandOff(unittest.TestCase):
         review)."""
         out = run('server/ui/tests/test_dashboard.py', 'server/ui/tests/test_kiosk_pages.py')
         for path in ('ui/tests/test_dashboard.py', 'ui/tests/test_kiosk_pages.py'):
-            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file {path} -- '
+            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --jobs 4 --file {path} -- '
                           '<the node ids of the tests that call its helpers>\n',
                           before_hand_off(out))
         self.assertNotIn('mutate.py', commands(out))
@@ -1514,7 +1514,7 @@ class BeforeTheHandOff(unittest.TestCase):
         for path, mark in (('ui/tests/browser/test_timer.py', '-m browser '),
                            ('ui/tests/test_screens_tool.py', '-m browser '),
                            ('ui/tests/test_mixed.py', ''), ('ui/tests/test_dashboard.py', '')):
-            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file {path} -- '
+            self.assertIn(f'  tools/dev.sh --git-write uv run python tools/mutate.py --listed --jobs 4 --file {path} -- '
                           f'{mark}<the node ids of the tests that call its helpers>\n',
                           before_hand_off(out))
 
@@ -1530,7 +1530,7 @@ class BeforeTheHandOff(unittest.TestCase):
                       before_hand_off(out))
         self.assertIn(f'  tools/dev.sh uv run python tools/docstring_claims.py --check <the PR body draft> '
                       f'{files}\n', before_hand_off(out))
-        self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --file '
+        self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --jobs 4 --file '
                       'ui/tests/browser/conftest.py -- ', before_hand_off(out))
         self.assertIn('[everything] a shared conftest', out)
         out = run('server/ui/tests/gone/conftest.py')
@@ -1543,7 +1543,7 @@ class BeforeTheHandOff(unittest.TestCase):
                 out = run(path)
                 self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py\n',
                               before_hand_off(out))
-                self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed -- <the node ids',
+                self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --jobs 4 -- <the node ids',
                               before_hand_off(out))
                 self.assertNotIn('operand_mutants', commands(out))
                 self.assertNotIn('mutate.py', commands(out))
@@ -1635,7 +1635,7 @@ class GitDiff(unittest.TestCase):
             self.assertIn('Postgres: not needed', out)
             self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py --base HEAD~1\n',
                           before_hand_off(out))
-            self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --base HEAD~1 -- ',
+            self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed --jobs 4 --base HEAD~1 -- ',
                           before_hand_off(out))
             # D151: from git, pr-evidence --check runs the claims check with
             # --base (D123), so no separate --check line is printed (#574
@@ -1833,10 +1833,50 @@ class PhpCites(unittest.TestCase):
         self.assertIn('    website/inc/playlist.inc:85  at server/README.md:1\n',
                       before_hand_off(out))
 
+    def test_each_php_function_an_added_run_names_with_no_cite_is_listed(self):
+        """#763's fix round missed six docstrings that named a PHP function
+        with no cite, which the lead found by eye (#763 retro). A run of
+        added lines with a cite in it, a name PHP defines nowhere and a line
+        left as it was are not listed, nor a method, which a dozen PHP classes
+        may name alike, nor a function of a page's script, nor a decision's
+        row; an uncommitted line is."""
+        out = self.output(
+            {'website/inc/playlist.inc': '<?php\nfunction next_entry($a) {}\n'
+                                         'function &first_entry() {}\n'
+                                         'class A {\n  function own_helper() {}\n}\n'
+                                         '// `next_entry()` is here\n',
+             'website/page.php': '<?php\nfunction page_entry() {}\n?>\n<SCRIPT>\n'
+                                 'function on_page() {}\n</script>\n',
+             'plan/owner-decisions.md': '| D1 | PHP\'s `next_entry()` stops. |\n',
+             'website/inc/odd.inc/README': 'a folder named like a PHP file\n',
+             'website/js/list.js': 'function js_entry() {}\n',
+             'server/README.md': 'Old: as `kiosks.inc:27-31` shows.\n\n'
+                                 'Like `next_entry()`.\n\n'
+                                 '`first_entry()` and `next_entry()`\n'
+                                 '(`website/inc/playlist.inc:2`).\n\n'
+                                 '`own_helper()` is ours, and so is `js_entry()`.\n\n'
+                                 'And `page_entry()`, and `on_page()`, its script\'s.\n'},
+            {'server/racing/models.py': 'X = 1\n# `first_entry()` returns a ref\n'})
+        lines = before_hand_off(out).splitlines()
+        start = lines.index('  PHP functions the diff names with no PHP cite beside them: cite '
+                            'each where it is named (`website/inc/x.inc:N`, '
+                            'plan/AGENT-BRIEF.md), or drop the name (#763 retro):')
+        self.assertEqual(lines[start + 1:start + 4],
+                         ['    next_entry()  at server/README.md:3',
+                          '    page_entry()  at server/README.md:10',
+                          '    first_entry()  at server/racing/models.py:2'])
+        self.assertFalse(lines[start + 4].startswith('    '), out)
+
+    def test_a_doc_s_uncited_php_function_alone_opens_the_list(self):
+        out = self.output({'website/inc/playlist.inc': '<?php\nfunction next_entry() {}\n',
+                           'server/README.md': 'Like `next_entry()`.\n'})
+        self.assertIn('    next_entry()  at server/README.md:1\n', before_hand_off(out))
+
     def test_a_diff_with_no_php_cite_prints_no_probe_line(self):
         out = self.output({'server/ui/tests/test_dashboard.py': 'def test_x():\n    pass\n'})
         self.assertIn('docstring_claims.py', before_hand_off(out))
         self.assertNotIn('php-scratch', out)
+        self.assertNotIn('PHP functions the diff names', out)
         self.assertNotIn('php-scratch', run('server/README.md'))
 
 

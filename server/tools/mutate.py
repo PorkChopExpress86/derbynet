@@ -76,6 +76,22 @@ narrowed to each `--file` given, one after another against the same tests:
         --file ../plan/bin/affected-tests \\
         -- ../plan/tests/test_affected_tests.py::ChangedTests
 
+With `--jobs N`, the listed mutants run in N copies of the tree at once:
+linked worktrees at HEAD with the tree's changes and untracked files in
+them, made in a `mutate-jobs-*` folder of the git directory, which
+tools/dev.sh mounts at its host path, and removed by path at the end, a
+stop included. Nothing else is removed: the first form made its copies in
+the container's /tmp and ran `git worktree prune` after them, and inside
+the container, where no other worktree's path exists, that unlinked #764's
+worktree and four more (#763 retro). Each copy runs every N-th mutant in
+one process, as an xdist worker runs its share, and the rows and tally
+come in the listing's order, as one run in the tree prints them, once
+every copy's run has ended. The copies' runs start together, so a browser
+round's start-up, such as its Tailwind check, runs N at once. The tree is
+never written, so it may be edited, and committed, during the round.
+#763's rounds ran their 105 to 142 mutants one after another, 15 to 16 min
+a file (#763 retro).
+
 #336's mutants were picked by hand, mostly one way, and 21 of 98 survived
 on branches no test reached; the listing's every condition and operand,
 each made true and made false, is what "each condition is mutated" means
@@ -924,6 +940,140 @@ def _source(listing, root, path) -> bool:
     )
 
 
+# A row a --shard run prints for a mutant, which _in_copies() reads.
+ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR) ")
+
+
+def _copy(root: Path, copy: Path) -> None:
+    """Checks HEAD out at `copy`, a linked worktree, with the work tree's
+    changes from HEAD, staged or not, in its index and files, and the
+    untracked files git does not ignore: the tree under test, each file of
+    it clean."""
+    git = ["git", "-C", root]
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", copy], check=True)
+    diff = subprocess.run(
+        [*git, "diff", "--binary", "--no-ext-diff", "--no-color"]
+        + ["--src-prefix=a/", "--dst-prefix=b/", "HEAD"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    subprocess.run(
+        ["git", "-C", copy, "apply", "--index", "--allow-empty"], input=diff, check=True
+    )
+    others = subprocess.run(
+        [*git, "ls-files", "-z", "--others", "--exclude-standard"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    for name in filter(None, others.split(b"\0")):
+        target = copy / os.fsdecode(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / os.fsdecode(name), target, follow_symlinks=False)
+
+
+def _moved(arg: str, root: Path, copy: Path) -> str:
+    """`arg` with a path into `root` pointed into `copy`: a test named by
+    its absolute path would run the unmutated tree, and its mutants read
+    SURVIVED."""
+    if arg.startswith(f"{root}{os.sep}"):
+        return f"{copy}{arg[len(str(root)) :]}"
+    return arg
+
+
+def _in_copies(args, root: Path, found: list, left: int) -> int:
+    """Runs the listed mutants in `--jobs` copies of the tree at once, each
+    copy every n-th mutant from its own (a run with `--shard J/N`), and
+    prints their rows in the listing's order and the tally, as one run in
+    the tree prints them. The tree itself is never written, so it may be
+    edited, and committed, while the round runs."""
+    jobs = min(args.jobs, len(found))
+    here = Path.cwd().resolve().relative_to(root)
+    common = subprocess.run(
+        ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    try:
+        with _held():
+            folder = Path(tempfile.mkdtemp(prefix="mutate-jobs-", dir=common))
+    except OSError as error:
+        print(
+            f"mutate.py: refused: cannot make the copies' folder in {common}:"
+            f" {error.strerror}; through tools/dev.sh, give it --git-write,"
+            " which mounts the main .git writable",
+            file=sys.stderr,
+        )
+        return REFUSED
+    copies, runs, stop = [], [], None
+    try:
+        for j in range(jobs):
+            copies.append(folder / f"copy{j}")
+            _copy(root, copies[-1])
+        for j, copy in enumerate(copies):
+            command = [sys.executable, str(Path(__file__).resolve()), "--listed"]
+            command += ["--base", args.base, "--timeout", f"{args.timeout:g}"]
+            command += ["--shard", f"{j}/{jobs}"]
+            for path in args.file or []:
+                command += ["--file", _moved(str(path), root, copy)]
+            command += ["--", *(_moved(arg, root, copy) for arg in args.pytest_args)]
+            # Its refusals go to stderr as they come; its rows to the file.
+            with (folder / f"copy{j}.out").open("w") as out:
+                runs.append(subprocess.Popen(command, cwd=copy / here, stdout=out))
+        for run in runs:
+            run.wait()
+    except SystemExit as stopped:
+        stop = stopped
+    finally:
+        # Only the copies made here are removed, by path. `git worktree
+        # prune` in tools/dev.sh's container, where no other worktree's path
+        # exists, unlinked #764's worktree and four more (#763 retro).
+        with _held():
+            for run in runs:
+                run.terminate()
+            for run in runs:
+                try:
+                    # A copy's run restores its file and stops within seconds.
+                    run.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    run.kill()
+                    run.wait()
+            for copy in copies:
+                subprocess.run(
+                    ["git", "-C", root, "worktree", "remove", "--force", copy],
+                    capture_output=True,
+                )
+            outputs = [
+                (folder / f"copy{j}.out").read_text(errors="replace")
+                for j in range(len(runs))
+            ]
+            shutil.rmtree(folder, ignore_errors=True)
+    # Copy j's i-th row is the listing's mutant j + i * jobs.
+    blocks: list[list[str] | None] = [None] * len(found)
+    for j, output in enumerate(outputs):
+        at = j - jobs
+        for line in output.splitlines():
+            if ROW.match(line):
+                at += jobs
+                blocks[at] = [line]
+            elif line.startswith("    "):
+                blocks[at].append(line)
+    rows = []
+    for m, block in zip(found, blocks, strict=True):
+        if block:
+            print("\n".join(block), flush=True)
+            rows.append((ROW.match(block[0])[1], m))
+    left_out = [m for m, block in zip(found, blocks, strict=True) if not block]
+    if left_out:
+        print(f"STOPPED  {len(left_out)} of {len(found)} not run:", flush=True)
+        for m in left_out:
+            print(f"  NOT RUN  {m}", flush=True)
+        if stop:
+            raise stop
+        return REFUSED
+    return _tally(rows, left)
+
+
 def listed(args) -> int:
     """Runs every mutant tools/operand_mutants.py lists for the diff."""
     top = subprocess.run(
@@ -959,8 +1109,13 @@ def listed(args) -> int:
         else:
             why = "in no source file"
         skipped[m.path, why] = skipped.get((m.path, why), 0) + 1
-    for (path, why), n in skipped.items():
-        print(f"SKIPPED   {path}: {n} not run, {why}", flush=True)
+    if args.shard:
+        # Every n-th mutant from the j-th; _in_copies() prints the skips.
+        j, jobs = args.shard
+        found = found[j::jobs]
+    else:
+        for (path, why), n in skipped.items():
+            print(f"SKIPPED   {path}: {n} not run, {why}", flush=True)
     if not found:
         # #581's affected-tests printed a --file line for its changed test
         # file, whose diff was parametrize data only, and the refusal below
@@ -1001,6 +1156,8 @@ def listed(args) -> int:
         )
         print("0 listed: none for the diff, so the round is hand mutants")
         return REFUSED
+    if args.jobs > 1:
+        return _in_copies(args, root, found, sum(skipped.values()))
     paths = list(dict.fromkeys(root / m.path for m in found))
     locks, saved = [], {}
     rows: list[tuple[str, object]] = []
@@ -1043,6 +1200,11 @@ def listed(args) -> int:
         with _held():
             for lock in locks:
                 lock.unlink()
+    return _tally(rows, sum(skipped.values()))
+
+
+def _tally(rows: list[tuple[str, object]], left: int) -> int:
+    """Prints the round's tally line and each mutant not KILLED; the exit."""
     tally = {
         w: sum(1 for word, _ in rows if word == w)
         for w in ("KILLED", "SURVIVED", "REFUSED", "ERROR")
@@ -1050,7 +1212,6 @@ def listed(args) -> int:
     # #494's report took the 73 mutants operand_mutants.py listed as the
     # round's total and read "61 of 73 killed", where the round ran 37 and
     # skipped the rest in test functions; the tally names both.
-    left = sum(skipped.values())
     print(
         f"{len(rows)} listed: "
         + ", ".join(f"{n} {w}" for w, n in tally.items())
@@ -1087,6 +1248,11 @@ def main(argv: list[str] | None = None) -> int:
         _guard_folder = None
 
 
+def _shard(text: str) -> tuple[int, int]:
+    j, _, jobs = text.partition("/")
+    return int(j), int(jobs)
+
+
 def paired(arg: str) -> bool:
     """Whether each `]` of `arg` closes an earlier `[` and every `[` closes."""
     depth = 0
@@ -1116,6 +1282,13 @@ def _main(argv: list[str] | None) -> int:
         help="every mutant tools/operand_mutants.py lists",
     )
     parser.add_argument("--base", default="origin/master", help="with --listed")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="with --listed, the copies of the tree whose mutants run at once",
+    )
+    parser.add_argument("--shard", type=_shard, help=argparse.SUPPRESS)
     parser.add_argument("--expect", choices=("fail", "pass"), default="fail")
     parser.add_argument(
         "--timeout", type=float, help="seconds: 900, or 120 per mutant with --listed"
@@ -1130,6 +1303,10 @@ def _main(argv: list[str] | None) -> int:
     if args.listed:
         if args.old is not None or args.new is not None or args.expect != "fail":
             parser.error("--listed takes no --old, --new or --expect")
+        if args.jobs < 1:
+            parser.error("--jobs takes a count of 1 or more")
+    elif args.jobs != 1:
+        parser.error("--jobs is for --listed")
     elif args.old is None or args.new is None or not args.file or len(args.file) > 1:
         parser.error("give one --file, --old and --new, or --listed")
     if any(XDIST.match(arg) for arg in args.pytest_args):

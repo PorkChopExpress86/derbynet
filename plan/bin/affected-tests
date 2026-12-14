@@ -1542,6 +1542,52 @@ def added_php_cites(plan):
     return list(dict.fromkeys(found))
 
 
+# A function at the top of its file; a method, indented, may be named
+# `name()` in a dozen classes.
+PHP_FUNCTION = re.compile(r'^function\s+&?\s*(\w+)\s*\(', re.M)
+# A page's JavaScript, whose functions are no PHP's: replay.php's
+# `on_replay()` (website/replay.php:282) read as one (PR 775 review).
+PAGE_SCRIPT = re.compile(r'<script\b.*?</script>', re.I | re.S)
+NAMED_CALL = re.compile(r'`(\w+)\(\)`')
+
+
+def uncited_php_functions(plan):
+    """(the name with its `()`, `path:line`) for each PHP function, one
+    website/ or templates/ defines, that a run of lines the branch or the
+    working tree adds names in backquotes with no PHP cite among them. A
+    blank line ends a run, as it ends a paragraph or a function's docstring.
+    plan/owner-decisions.md is not read: its rows name what PHP does in a
+    decision's words. #763's fix round cited install.py's ports and missed
+    six docstrings that named PHP's `is_standard_config()`
+    (`website/inc/standard-configs.inc:56`) and its kin, which the lead
+    found by eye (#763 retro)."""
+    names = set()
+    for top in ('website', 'templates'):
+        for path in (plan.root / top).rglob('*'):
+            if path.suffix in ('.php', '.inc') and path.is_file():
+                text = PAGE_SCRIPT.sub('', path.read_text(errors='replace'))
+                names.update(PHP_FUNCTION.findall(text))
+    found = []
+    for rev in (f'{plan.base}...HEAD', 'HEAD'):
+        path, run = None, []
+        for text in git(plan.root, 'diff', '-U0', rev).splitlines() + ['@@ +0 @@']:
+            ends = text.startswith(('+++ ', '@@')) or not text[1:].strip()
+            if ends:
+                if not any(PHP_CITE.search(added) for _, added in run):
+                    found += [(f'{m[1]}()', f'{path}:{at}') for at, added in run
+                              for m in NAMED_CALL.finditer(added) if m[1] in names]
+                run = []
+            if text.startswith('+++ '):
+                path = text[6:]
+            elif text.startswith('@@'):
+                line = int(re.search(r'\+(\d+)', text).group(1))
+            elif text.startswith('+'):
+                if not path.startswith(('website/', 'templates/', 'plan/owner-decisions.md')):
+                    run.append((line, text[1:]))
+                line += 1
+    return list(dict.fromkeys(found))
+
+
 def base_text(plan, rel):
     """`server/rel` as it was where the branch left BASE (the diff is
     BASE...HEAD), or None when it is new on the branch."""
@@ -2947,9 +2993,16 @@ def report(plan, tree):
     claimed = plan.changed_tests + plan.changed_helpers
     base = f' --base {plan.base}' if plan.from_git else ''
     cites = added_php_cites(plan) if plan.from_git else []
-    if claimed or plan.changed_source or cites:
+    uncited = uncited_php_functions(plan) if plan.from_git else []
+    if claimed or plan.changed_source or cites or uncited:
         say('Before the first hand-off run, from server/: settle what these list, '
             'since an edit restarts the runs below (#312 retro):')
+        if uncited:
+            say('  PHP functions the diff names with no PHP cite beside them: cite '
+                'each where it is named (`website/inc/x.inc:N`, plan/AGENT-BRIEF.md), '
+                'or drop the name (#763 retro):')
+            for name, where in uncited:
+                say(f'    {name}  at {where}')
         if cites:
             say('  PHP lines the diff cites: run each claim against PHP with '
                 'testing/docker/php-scratch.sh, one probe step per claim '
@@ -2972,7 +3025,7 @@ def report(plan, tree):
             say(f'  {DEV} uv run python tools/operand_mutants.py{base}')
             # #336 picked its mutants by hand, mostly one way, and 21 of 98
             # survived on branches no test reached (#336 retro).
-            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed{base} -- '
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed --jobs 4{base} -- '
                 '<the node ids of the tests that cover them>')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
@@ -2980,7 +3033,7 @@ def report(plan, tree):
         # browser`, which deselects it: #662's first round refused every mutant.
         for path in plan.changed_tests:
             mark = '-m browser ' if run_kind(tree, path) == 'browser' else ''
-            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed{base} --file {path} -- '
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --listed --jobs 4{base} --file {path} -- '
                 f'{mark}<the node ids of the tests that call its helpers>')
         say('')
 

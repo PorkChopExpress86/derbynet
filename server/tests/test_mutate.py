@@ -1242,6 +1242,137 @@ def test_a_stopped_listed_run_restores_the_file_and_names_what_it_left(project, 
     assert run.returncode == 1, "no lock is left behind: " + run.stderr
 
 
+def worktrees(project):
+    """The work trees git lists for the project, its own first."""
+    listing = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [
+        Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")
+    ]
+
+
+def test_listed_jobs_print_what_one_run_prints_and_leave_no_copy(project):
+    """#763's rounds ran their mutants one after another (#763 retro):
+    three copies split them, and the rows come in the listing's order with
+    the pytest lines under each, as in one run."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    alone = listed(project, "test_mod.py::test_pick")
+    run = listed(project, "test_mod.py::test_pick", tool=("--jobs", "3"))
+    assert run.stdout == alone.stdout, run.stderr
+    assert run.returncode == alone.returncode == 1
+    assert worktrees(project) == [project]
+    assert (project / "mod.py").read_text() == MODULE + PICK
+
+
+def test_listed_jobs_leave_every_other_worktree_linked(project, tmp_path_factory):
+    """Inside tools/dev.sh's container no other worktree's path exists, and
+    the first form's `git worktree prune` unlinked #764's worktree and four
+    more (#763 retro). Here the other worktree's folder is moved away during
+    the run, as it is missing there, and its link stays."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    other = tmp_path_factory.mktemp("other") / "tree"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "--detach", other], cwd=project, check=True
+    )
+    away = other.with_name("away")
+    other.rename(away)
+    run = listed(project, "test_mod.py::test_pick", tool=("--jobs", "2"))
+    away.rename(other)
+    assert "6 listed: 5 KILLED, 1 SURVIVED" in run.stdout, run.stderr
+    assert other in worktrees(project)
+
+
+def test_listed_jobs_make_a_copy_a_mutant_in_the_git_directory(project):
+    """No more copies than mutants. The git directory is where tools/dev.sh
+    mounts it on the host too, so a copy's link names a path both see."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "9"), wait=True)
+    deadline = time.monotonic() + 30
+    while True:
+        copies = worktrees(project)[1:]
+        ran = [c for c in copies if (c / "started").exists()]
+        if len([c for c in ran if (c / "started").read_text()]) == 6:
+            break
+        assert time.monotonic() < deadline, "the copies' tests never started"
+        assert tool.poll() is None
+        time.sleep(0.05)
+    tool.send_signal(signal.SIGTERM)
+    tool.communicate(timeout=60)
+    assert len(copies) == 6
+    assert all(copy.parent.parent == project / ".git" for copy in copies), copies
+    assert all(copy.parent.name.startswith("mutate-jobs-") for copy in copies)
+
+
+def test_listed_jobs_run_the_tree_as_it_is_with_its_changes(project):
+    """Each copy holds the work tree's changes from HEAD, staged or not, and
+    its untracked files: an uncommitted test that reads `pick(1, 0)` from an
+    untracked file kills the survivor, and a run of HEAD would not."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    (project / "case.py").write_text("CASE = (1, 0)\n")
+    with (project / "test_mod.py").open("a") as tests:
+        tests.write("\n\ndef test_b_at_0():\n    from case import CASE\n")
+        tests.write("    from mod import pick\n    assert pick(*CASE) == 0\n")
+    run = listed(
+        project,
+        "test_mod.py::test_pick",
+        "test_mod.py::test_b_at_0",
+        tool=("--jobs", "2"),
+    )
+    assert "6 listed: 6 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR" in run.stdout, (
+        run.stderr
+    )
+    assert run.returncode == 0
+    assert worktrees(project) == [project]
+
+
+def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
+    """A test or a --file named by its path in the tree would run the tree,
+    which holds no mutant: each mutant would read SURVIVED, or the copy
+    would list the other file's mutants too."""
+    (project / "other.py").write_text(
+        "def other(a):\n    if 0 < a:\n        return 1\n    return 0\n"
+    )
+    subprocess.run(["git", "add", "other.py"], cwd=project, check=True)
+    commit(project, MODULE + PICK, PICK_TESTS)
+    run = listed(
+        project,
+        f"{project}/test_mod.py::test_pick",
+        tool=("--jobs", "2", "--file", str(project / "mod.py")),
+    )
+    assert "6 listed: 5 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR" in run.stdout, (
+        run.stderr
+    )
+
+
+def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(project):
+    commit(project, MODULE + PICK, PICK_TESTS)
+    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "2"), wait=True)
+    deadline = time.monotonic() + 30
+    while len(copies := worktrees(project)[1:]) < 2 or not all(
+        (copy / "started").exists() and (copy / "started").read_text()
+        for copy in copies
+    ):
+        assert time.monotonic() < deadline, "the copies' tests never started"
+        assert tool.poll() is None
+        time.sleep(0.05)
+    assert len(copies) == 2
+    # The copies hold the mutants, and the tree is never written.
+    assert (project / "mod.py").read_text() == MODULE + PICK
+    tool.send_signal(signal.SIGTERM)
+    out, _ = tool.communicate(timeout=60)
+    assert tool.returncode == 128 + signal.SIGTERM
+    assert "STOPPED  6 of 6 not run:" in out
+    assert out.count("  NOT RUN  mod.py:10") == 6
+    assert worktrees(project) == [project]
+    assert not any(copy.exists() for copy in copies)
+    assert (project / "mod.py").read_text() == MODULE + PICK
+
+
 @pytest.mark.parametrize(
     ("argv", "why"),
     [
@@ -1252,6 +1383,11 @@ def test_a_stopped_listed_run_restores_the_file_and_names_what_it_left(project, 
         (["--file", "m.py", "--new", "b"], "give one --file"),
         (["--file", "m.py", "--old", "a"], "give one --file"),
         (["--file", "m.py", "--file", "n.py", "--old", "a", "--new", "b"], "give one"),
+        (
+            ["--file", "m.py", "--old", "a", "--new", "b", "--jobs", "2"],
+            "--jobs is for",
+        ),
+        (["--listed", "--jobs", "0"], "--jobs takes a count of 1 or more"),
     ],
 )
 def test_a_mode_given_the_other_modes_arguments_is_a_usage_error(argv, why, capsys):
