@@ -191,15 +191,19 @@ jobs:
         run: |
           run() { docker run -d --name derbynet -v derbynet-data:/var/lib/derbynet \
                     -e DERBYNET_ENABLE_TEST_ENDPOINTS=1 "$@" "$IMAGE"; }
-          compose() { DERBYNET_IMAGE="$IMAGE" docker compose -p derbynet \
-                        -f server/docker/compose.yaml -f server/docker/ci/compose.ci.yaml "$@"; }
+          # HTTPS on 127.0.0.1 alone, which the suite never reaches: some
+          # runners' outbound-proxy holds 127.0.0.2:443, so 0.0.0.0:443 cannot
+          # bind there (#773).
+          compose_up() { DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTPS_PORT=127.0.0.1:443 \
+                           bash server/docker/ci/compose-up.sh docker compose -p derbynet \
+                           -f server/docker/compose.yaml -f server/docker/ci/compose.ci.yaml "$@"; }
           case "$VARIANT" in
             # Plain HTTP alone: the image has no TLS (D107).
             docker-run) run -p 80:80; url=http://localhost ;;
             timeout) run -p 80:80 -e DERBYNET_REQUEST_TIMEOUT=600; url=http://localhost ;;
             url-prefix) run -p 80:80 -e DERBYNET_URL_PREFIX=/derbynet; url=http://localhost/derbynet ;;
-            compose-sqlite) compose up -d --wait; url=http://localhost ;;
-            compose-postgres) compose --profile postgres up -d --wait; url=http://localhost ;;
+            compose-sqlite) compose_up; url=http://localhost ;;
+            compose-postgres) compose_up --profile postgres; url=http://localhost ;;
             # The Docker install doc's setup: the host's own web server
             # proxies a path to the container on 127.0.0.1:8000.
             # server/docker/README.md's location block, read from the README.
@@ -485,8 +489,11 @@ jobs:
         run: |
           lan="$(hostname -I | awk '{print $1}')"
           echo "LAN=$lan" >> "$GITHUB_ENV"
-          DERBYNET_IMAGE="$IMAGE" DERBYNET_ADDRESS="$lan" docker compose -p derbynet \
-            -f server/docker/compose.yaml -f server/docker/ci/compose.ci.yaml up -d --wait
+          # HTTPS on the LAN address alone: some runners' outbound-proxy holds
+          # 127.0.0.2:443, so 0.0.0.0:443 cannot bind there (#773).
+          DERBYNET_IMAGE="$IMAGE" DERBYNET_ADDRESS="$lan" DERBYNET_HTTPS_PORT="$lan:443" \
+            bash server/docker/ci/compose-up.sh docker compose -p derbynet \
+            -f server/docker/compose.yaml -f server/docker/ci/compose.ci.yaml
           for _ in $(seq 120); do
             curl -fsS -o /dev/null "http://$lan/index.php" && break
             sleep 1
