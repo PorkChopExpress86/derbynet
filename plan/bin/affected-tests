@@ -1545,6 +1545,9 @@ def added_php_cites(plan):
 # A function at the top of its file; a method, indented, may be named
 # `name()` in a dozen classes.
 PHP_FUNCTION = re.compile(r'^function\s+&?\s*(\w+)\s*\(', re.M)
+# A page's JavaScript, whose functions are no PHP's: replay.php's
+# `on_replay()` (website/replay.php:282) read as one (PR 775 review).
+SCRIPT = re.compile(r'<script\b.*?</script>', re.I | re.S)
 NAMED_CALL = re.compile(r'`(\w+)\(\)`')
 
 
@@ -1553,15 +1556,17 @@ def uncited_php_functions(plan):
     website/ or templates/ defines, that a run of lines the branch or the
     working tree adds names in backquotes with no PHP cite among them. A
     blank line ends a run, as it ends a paragraph or a function's docstring.
-    #763's fix round
-    cited install.py's ports and missed six docstrings that named PHP's
-    `is_standard_config()` (`website/inc/standard-configs.inc:56`) and its
-    kin, which the lead found by eye (#763 retro)."""
+    plan/owner-decisions.md is not read: its rows name what PHP does in a
+    decision's words. #763's fix round cited install.py's ports and missed
+    six docstrings that named PHP's `is_standard_config()`
+    (`website/inc/standard-configs.inc:56`) and its kin, which the lead
+    found by eye (#763 retro)."""
     names = set()
     for top in ('website', 'templates'):
         for path in (plan.root / top).rglob('*'):
             if path.suffix in ('.php', '.inc') and path.is_file():
-                names.update(PHP_FUNCTION.findall(path.read_text(errors='replace')))
+                text = SCRIPT.sub('', path.read_text(errors='replace'))
+                names.update(PHP_FUNCTION.findall(text))
     found = []
     for rev in (f'{plan.base}...HEAD', 'HEAD'):
         path, run = None, []
@@ -1577,7 +1582,7 @@ def uncited_php_functions(plan):
             elif text.startswith('@@'):
                 line = int(re.search(r'\+(\d+)', text).group(1))
             elif text.startswith('+'):
-                if not path.startswith(('website/', 'templates/')):
+                if not path.startswith(('website/', 'templates/', 'plan/owner-decisions.md')):
                     run.append((line, text[1:]))
                 line += 1
     return list(dict.fromkeys(found))

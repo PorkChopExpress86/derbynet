@@ -1838,13 +1838,16 @@ class PhpCites(unittest.TestCase):
         with no cite, which the lead found by eye (#763 retro). A run of
         added lines with a cite in it, a name PHP defines nowhere and a line
         left as it was are not listed, nor a method, which a dozen PHP classes
-        may name alike; an uncommitted line is."""
+        may name alike, nor a function of a page's script, nor a decision's
+        row; an uncommitted line is."""
         out = self.output(
             {'website/inc/playlist.inc': '<?php\nfunction next_entry($a) {}\n'
                                          'function &first_entry() {}\n'
                                          'class A {\n  function own_helper() {}\n}\n'
                                          '// `next_entry()` is here\n',
-             'website/page.php': '<?php\nfunction page_entry() {}\n',
+             'website/page.php': '<?php\nfunction page_entry() {}\n?>\n<SCRIPT>\n'
+                                 'function on_page() {}\n</script>\n',
+             'plan/owner-decisions.md': '| D1 | PHP\'s `next_entry()` stops. |\n',
              'website/inc/odd.inc/README': 'a folder named like a PHP file\n',
              'website/js/list.js': 'function js_entry() {}\n',
              'server/README.md': 'Old: as `kiosks.inc:27-31` shows.\n\n'
@@ -1852,7 +1855,7 @@ class PhpCites(unittest.TestCase):
                                  '`first_entry()` and `next_entry()`\n'
                                  '(`website/inc/playlist.inc:2`).\n\n'
                                  '`own_helper()` is ours, and so is `js_entry()`.\n\n'
-                                 'And `page_entry()`.\n'},
+                                 'And `page_entry()`, and `on_page()`, its script\'s.\n'},
             {'server/racing/models.py': 'X = 1\n# `first_entry()` returns a ref\n'})
         lines = before_hand_off(out).splitlines()
         start = lines.index('  PHP functions the diff names with no PHP cite beside them: cite '
