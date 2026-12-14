@@ -83,7 +83,8 @@ targets, then:
   that can't be parsed counts, and under `--stdin` every line of a changed
   file is a changed one;
 - before the commands, `tools/docstring_claims.py` on each changed test file
-  and conftest (#347 retro),
+  and conftest (#347 retro), from git with `--base`, so that its table holds
+  the claims the check below asks for (#780 retro),
   then with `--check` on the PR body draft over every one of them, since a
   catch-all row fails (#341 retro); from git, as `plan/bin/pr-evidence N
   --check`, which runs it with `--base origin/master`, so that it asks only
@@ -3010,7 +3011,11 @@ def report(plan, tree):
             for cited, where in cites:
                 say(f'    {cited}  at {where}')
         if claimed:
-            say(f'  {DEV} uv run python tools/docstring_claims.py {" ".join(claimed)}')
+            # With --base the table holds the claims the check asks for, and
+            # names each module-level statement that pulls in every module
+            # claim: #780 ran the table without it and learned of its
+            # constants' 10 module claims after its hand-off runs had begun.
+            say(f'  {DEV} uv run python tools/docstring_claims.py{base} {" ".join(claimed)}')
             # #341 checked two of its four changed test files, and a
             # catch-all row for the rest failed review (#341 retro); --base
             # asks only for the claims the diff adds or changes (D123).
