@@ -683,8 +683,7 @@ def live_replay_page(login, keyed, camera, close_ms=0, **fields):
     camera.start()
     page = login("RaceCoordinator")
     open_replay(page)
-    if close_ms:
-        page.evaluate(SLOW_CLOSE, close_ms)
+    page.evaluate(SLOW_CLOSE, close_ms)
     choose_livestream(page)
     shows_live(page)
     return page
