@@ -258,6 +258,36 @@ def test_the_whole_run_gives_each_plan_test_file_a_run_of_its_own(
     assert result.stdout == ""
 
 
+@pytest.mark.parametrize("block", [100, 100000], ids=["fits", "fills"])
+def test_a_file_that_prints_while_another_prints_waits_for_its_block(tmp_path, block):
+    """Bash writes its stdout a line at a time, so test_a.py's count could
+    land among the lines of a failing file's block: test_b.py's case above
+    failed so in CI (#774). Here test_a.py prints while test_b.py's block
+    waits on a full pipe, or after a block that fits in the pipe."""
+    # test_b.py prints its lines and fails; test_a.py passes once test_b.py
+    # has printed, and the stand-in uv returns once test_a.py has, so the
+    # pipe that holds plan/tests' output fills while a block too big for it
+    # is still being written.
+    wait_for = (
+        'for _ in $(seq 100); do [ -e "$RAN.{}" ] && break; sleep 0.1; done\n'
+        "sleep 0.5\n"
+    )
+    script, stubs = _copy_with_plan_tests(tmp_path, "test_a.py", "test_b.py")
+    (stubs / "python3").write_text(
+        "#! /bin/sh\n"
+        f'case "$*" in *test_b.py) seq {block}; touch "$RAN.b"; exit 5 ;; esac\n'
+        + wait_for.format("b")
+        + 'touch "$RAN.a"\necho "Ran 3 tests in 0.1s" >&2\n'
+    )
+    (stubs / "uv").write_text("#! /bin/sh\n" + wait_for.format("a"))
+    result = _run_with(script, stubs, tmp_path)
+    assert result.returncode == 1, result.stderr
+    lines = result.stderr.splitlines()
+    assert "plan/tests/test_a.py: Ran 3 tests in 0.1s" in lines
+    at = lines.index("plan/tests/test_b.py failed:")
+    assert lines[at + 1 : at + 1 + block] == [str(n) for n in range(1, block + 1)]
+
+
 def test_a_plan_tests_folder_with_no_test_fails_the_whole_run(tmp_path):
     """As `unittest discover` fails a folder where it ran no test."""
     script, stubs = _copy_with_plan_tests(tmp_path, "helper.py")

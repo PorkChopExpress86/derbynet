@@ -101,15 +101,20 @@ fi
 
 cd "$(dirname "$0")/.."
 # One file of plan/tests, in a unittest run of its own: its count on one
-# line, or all it printed when it fails.
+# line, or all it printed when it fails.  Bash writes its stdout a line at a
+# time, and the files share one pipe, so each prints under a lock on
+# plan/tests: a passing file's count landed inside a failing file's block
+# (#774).
 plan_test() {
-  local out
+  local out status=0
   if out="$(python3 -I -m unittest discover -s ../plan/tests -p "$1" 2>&1 </dev/null)"; then
-    echo "plan/tests/$1: $(grep '^Ran ' <<<"$out")"
+    out="plan/tests/$1: $(grep '^Ran ' <<<"$out")"
   else
-    printf '%s\n' "plan/tests/$1 failed:" "$out"
-    return 1
+    out="plan/tests/$1 failed:"$'\n'"$out"
+    status=1
   fi
+  { flock 9; printf '%s\n' "$out"; } 9<../plan/tests
+  return "$status"
 }
 export -f plan_test
 
