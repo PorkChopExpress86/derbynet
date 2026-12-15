@@ -1480,10 +1480,11 @@ HOST_BASELINE = (
     | COREUTILS
     | {"grep", "sed", "awk", "find", "xargs", "tar", "cmp", "hostname"}
 )
-BUILTINS = set(
-    ". : [ [[ break builtin cd command compgen continue declare eval exec exit"
-    " export local printf pwd read readonly return set shift source trap type"
-    " umask unset wait".split()
+# bash's own builtins, mapfile among them (#782 retro), and `[[`.
+BUILTINS = {"[["} | set(
+    subprocess.run(
+        ["bash", "-c", "compgen -b"], capture_output=True, text=True, check=True
+    ).stdout.split()
 )
 # The words after these are a command, but after for and case.
 KEYWORDS = set(
@@ -1814,6 +1815,10 @@ def test_checks_sh_runs_no_host_tool_beyond_the_baseline():
         " -i jq ...`); a tool that must stay on the host goes to the owner"
         " first, since HOST_BASELINE already reaches past D146's list"
     )
+
+
+def test_a_bash_builtin_is_no_host_tool():
+    assert host_tools("mapfile -t a <f\nreadarray -t b <f\nshopt -s nullglob\n") == []
 
 
 DEV_SH = ROOT / "server" / "tools" / "dev.sh"
