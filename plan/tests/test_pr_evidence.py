@@ -839,6 +839,17 @@ class LeadChoice(IssueStandIn, unittest.TestCase):
         self.assertEqual(TOOL.lead_choices(body), [])
 
 
+class OptionLetter(IssueStandIn, unittest.TestCase):
+    def test_782s_option_letter_is_told_to_say_what_was_chosen(self):
+        line = "- [x] Owner decision. The owner chose option A on 2026-12-14, recorded as D167."
+        done = self.check(evidence(KEYS) + '\n' + line + '\n')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[1:], [
+            f"names an option by its letter alone, line 10: {line}: say what was chosen, in the "
+            "decision's words, beside its number (`D10`); a letter means nothing outside the "
+            "ticket, even beside the number (#782 retro)"])
+
+
 class LocalPaths(IssueStandIn, unittest.TestCase):
     """LINE_538 is #538's reproduction line, which cited a log in the drafts folder."""
 

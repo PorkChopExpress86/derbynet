@@ -451,14 +451,14 @@ CI_LOAD_TITLE = re.compile(r"CI load at ([0-9a-f]{40})( \(flake ticket\))?")
 # A choice rested on the lead's message, or a bare option letter (#556
 # module 15 retro). Double-quoted text is blanked first, so a body may quote
 # one.
-LEAD_CHOICE = re.compile(
+LEAD_WORDS = (
     r"(?i:\b(?:the\s+)?lead(?:'s|’s)?\s+(?:chose|chooses|chosen|choice|picked|picks"
     r"|pick|preferred|prefers|preference|approved|approves|approval|decided|decision"
     r"|ruled|ruling)\b"
     r"|\b(?:chosen|picked|preferred|approved|decided|ruled)\s+by\s+the\s+lead\b"
     r"|\bper\s+the\s+lead\b)"
-    r"|\b(?i:option|choice)\s+[A-H]\b"
 )
+LEAD_CHOICE = re.compile(LEAD_WORDS + r"|\b(?i:option|choice)\s+[A-H]\b")
 QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 # The line a hand-off log starts with, as the fork's merged bodies and saved
 # logs write it (`cwd X HEAD S`, `cwd: X  HEAD: S`, `cwd=X head=S`, `# HEAD S`,
@@ -1507,9 +1507,14 @@ def main(argv: list[str]) -> int:
               "under ## Still open")
     credited = lead_choices(body)
     for found in credited:
-        print(f"rests a choice on the lead's message, {found}: cite the decision it rests on "
-              "and the ticket instead (`D10`, `#272`), since a reviewer sees no message from "
-              "the lead (plan/AGENT-BRIEF.md)")
+        if re.search(LEAD_WORDS, QUOTED.sub("\0", found)):
+            print(f"rests a choice on the lead's message, {found}: cite the decision it rests "
+                  "on and the ticket instead (`D10`, `#272`), since a reviewer sees no message "
+                  "from the lead (plan/AGENT-BRIEF.md)")
+        else:
+            print(f"names an option by its letter alone, {found}: say what was chosen, in the "
+                  "decision's words, beside its number (`D10`); a letter means nothing outside "
+                  "the ticket, even beside the number (#782 retro)")
     local = local_paths(body)
     for found in local:
         print(f"a local file no reviewer can open, {found}: paste what it holds in a fence "

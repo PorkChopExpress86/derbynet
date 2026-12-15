@@ -1455,8 +1455,6 @@ def test_every_awk_of_the_repos_scripts_is_read_or_named():
             "server/docker/ci/checks.sh",
             '$(awk "/^[UG]id:/',
         ): "a program in double quotes",
-        ("server/docker/ci/host-ports.sh", "# awk reaches past D146"): "a comment",
-        ("server/docker/ci/host-ports.sh", "no tcp6, and awk"): "a comment",
     }
     found = []
     for path in repo_scripts():
@@ -1464,8 +1462,12 @@ def test_every_awk_of_the_repos_scripts_is_read_or_named():
         read = om.awk_programs(text)
         lines = text.split("\n")
         for m in re.finditer(r"\bawk\b", text):
+            first = text.rfind("\n", 0, m.start()) + 1
+            line = lines[text.count("\n", 0, m.start())]
+            # A comment's awk is no command, as awk_programs() reads it.
+            if m.start() - first >= om.shell_operators(line)[1]:
+                continue
             if m.start() not in read:
-                line = lines[text.count("\n", 0, m.start())]
                 named = [n for p, n in unread if p == path and n in line]
                 found.append((path, named[0] if named else line))
     assert sorted(found) == sorted(unread)
