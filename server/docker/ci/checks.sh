@@ -1016,8 +1016,9 @@ readme_block() {
 }
 
 # The top-level README's Compose example and its commands, run as written
-# (D107): the file, saved as compose.yaml, and the commands that write
-# .env and start it.  Four things come from the run, not the README: the
+# (D107, as amended by D167, which moves HTTPS to the LAN address on a runner
+# holding 443 on another address): the file, saved as compose.yaml, and the
+# commands that write .env and start it.  Four things come from the run, not the README: the
 # project name gets this run's prefix, the image is the one under test,
 # README_HTTP_PORT and README_HTTPS_PORT, when the caller sets them, become
 # DERBYNET_HTTP_PORT and DERBYNET_HTTPS_PORT, to move the ports off 80 and

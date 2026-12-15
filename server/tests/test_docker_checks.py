@@ -967,8 +967,8 @@ def test_on_a_runner_a_readme_https_port_held_on_127_0_0_2_moves_to_the_lan_addr
 ):
     """The forced clash (D167): a listener on 127.0.0.2 on the HTTPS port,
     as the runner's outbound-proxy holds its own.  The README's own `docker
-    compose up -d` and the check's wait both publish HTTPS on the LAN
-    address, which the check reaches, and no RUNNER FAULT stops the run."""
+    compose up -d` and the check's wait both run with DERBYNET_HTTPS_PORT
+    on the LAN address, and no RUNNER FAULT stops the run."""
     lan = subprocess.run(
         ["hostname", "-I"], capture_output=True, text=True, check=True
     ).stdout.split()[0]
@@ -1113,6 +1113,28 @@ def test_named_https_with_no_listener_on_the_port_names_none():
         client.bind(("127.0.0.2", 0))
         client.connect(other.getsockname())
         assert named_https(client.getsockname()[1]) == "failed\n"
+
+
+@pytest.mark.parametrize(
+    ("local", "port", "address", "printed"),
+    [
+        ("0200007F:0E01", 0x0E00, "127.0.0.1", "failed\n"),
+        ("1E000000:01BB", 443, "1.0.0.0", "1.0.0.0:443\n"),
+    ],
+)
+def test_named_https_reads_hex_as_text(tmp_path, local, port, address, printed):
+    """Read as numbers, the hex port 0E00 equals a listener's 0E01, and a
+    listener's hex address 1E000000 equals the word of 1.0.0.0 (#782
+    review): the first named an address with nothing on the port, and the
+    second refused an address that no listener holds."""
+    table = tmp_path / "tcp"
+    table.write_text(
+        "  sl  local_address rem_address   st\n"
+        f"   0: {local} 00000000:0000 0A 00000000:00000000 00:00000000"
+        " 00000000     0        0 31337 1\n"
+    )
+    tables = f"{table} {tmp_path / 'no-tcp6'}"
+    assert named_https(port, address, HOST_TCP_TABLES=tables) == printed
 
 
 def test_the_tcp_tables_are_proc_s_unless_host_tcp_tables_names_others(tmp_path):

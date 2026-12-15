@@ -964,8 +964,7 @@ def on_a_runner(tmp_path, *rows: str) -> subprocess.CompletedProcess:
 
 def test_on_a_runner_443_held_on_127_0_0_2_publishes_https_on_127_0_0_1(tmp_path):
     """The forced clash (D167): with 443 held on 127.0.0.2 alone, the stages
-    run, under DERBYNET_HTTPS_PORT=127.0.0.1:443, which compose.yaml's Caddy
-    publishes and https://localhost/ reaches, and no RUNNER FAULT stops
+    run under DERBYNET_HTTPS_PORT=127.0.0.1:443, and no RUNNER FAULT stops
     them."""
     row = held_row("127.0.0.2", 443)
     done = on_a_runner(tmp_path, row)
