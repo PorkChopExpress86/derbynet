@@ -102,7 +102,8 @@
 #              is served as it is (D107, D119)
 #   readme-compose
 #              the top-level README's Compose example and commands, run as
-#              written, serve HTTPS trusted through Caddy's root (D107);
+#              written, serve HTTPS trusted through Caddy's root (D107), on
+#              the LAN address alone on a runner holding 443 elsewhere (D167);
 #              its media service takes RTMP only on the stream key's path
 #              (#736); docker compose is 2.23.1 or later
 #   acme       with DERBYNET_DOMAIN and DERBYNET_ACME_CA, Caddy gets a
@@ -126,7 +127,7 @@ IMAGE="${IMAGE:-derbynet_server:dev}"
 PREFIX="${DERBYNET_TEST_PREFIX:-derbynet-checks}"
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 TESTING="$ROOT/testing"
-# port_holder and runner_fault.
+# port_holder, named_https and runner_fault.
 . "$ROOT/server/docker/ci/host-ports.sh"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -1015,12 +1016,15 @@ readme_block() {
 }
 
 # The top-level README's Compose example and its commands, run as written
-# (D107): the file, saved as compose.yaml, and the commands that write
-# .env and start it.  Four things come from the run, not the README: the
+# (D107, as amended by D167, which moves HTTPS to the LAN address on a runner
+# holding 443 on another address): the file, saved as compose.yaml, and the
+# commands that write .env and start it.  Four things come from the run, not the README: the
 # project name gets this run's prefix, the image is the one under test,
 # README_HTTP_PORT and README_HTTPS_PORT, when the caller sets them, become
 # DERBYNET_HTTP_PORT and DERBYNET_HTTPS_PORT, to move the ports off 80 and
-# 443 on a computer where those are taken (CI sets neither), and the media
+# 443 on a computer where those are taken (CI sets neither, but
+# readme_ports_free sets README_HTTPS_PORT to the LAN address's 443 on a
+# runner holding 443 on another address, D167), and the media
 # service's ports move off 1935 and 8189, as media_ports moves them, for
 # this check alone, with RTMP on a free port of the LAN address, where
 # readme_media publishes.
@@ -1713,9 +1717,12 @@ check_timer() {
 # when unset; a port another server holds stops it near the end of a full run
 # (about 25 min in), so it is refused before the first check.  #537's and
 # #549's runs here each lost one (#549 retro).  On a CI runner, where the
-# job has started nothing yet, the port is the runner's fault (#715).
+# job has started nothing yet, the port is the runner's fault (#715), but
+# for an HTTPS port named alone that sockets hold only on other IPv4
+# addresses, as outbound-proxy holds 127.0.0.2:443 (#773): the check then
+# publishes HTTPS on the LAN address's port instead (D167).
 readme_ports_free() {
-    local pair name value port holder
+    local pair name value port holder named
     for pair in README_HTTP_PORT=80 README_HTTPS_PORT=443; do
         name="${pair%=*}"
         value="${!name:-${pair#*=}}"
@@ -1724,6 +1731,14 @@ readme_ports_free() {
         holder="$(port_holder "$port")"
         [ -n "$holder" ] || continue
         if [ "${GITHUB_ACTIONS:-}" = true ]; then
+            if [ "$name" = README_HTTPS_PORT ] && [ "$value" = "$port" ] \
+                && named="$(named_https "$port" "$(lan_address)")"; then
+                README_HTTPS_PORT="$named"
+                say "host port $port is held on another address, by $holder:" \
+                    "readme-compose publishes HTTPS on $named, where the README's" \
+                    "compose.yaml publishes it on every address (D167)"
+                continue
+            fi
             runner_fault "$port" "$holder"
             exit 1
         fi

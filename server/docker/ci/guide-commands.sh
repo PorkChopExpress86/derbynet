@@ -55,8 +55,12 @@
 #   or in a throwaway docker:dind container, never on a daemon you use.
 # - On a CI runner (GITHUB_ACTIONS=true) it also refuses to start when a host
 #   socket already listens on port 80 or 443, with a RUNNER FAULT line that
-#   names it (#715).  It logs what listens on the host, and every container,
-#   at the start and before each `docker compose ... up`.
+#   names it (#715), but for 443 held only on IPv4 addresses other than
+#   0.0.0.0 and 127.0.0.1, as a westus2 runner's outbound-proxy holds
+#   127.0.0.2:443 (#773): there it exports DERBYNET_HTTPS_PORT=127.0.0.1:443,
+#   which compose.yaml reads for Caddy's HTTPS port, and runs the commands as
+#   written but for that (D167).  It logs what listens on the host, and
+#   every container, at the start and before each `docker compose ... up`.
 # - The environment: IMAGE (default derbynet_server:dev) is tagged as the
 #   ghcr.io server image the guides name, so `docker run` finds it without
 #   a pull; DERBYNET_IMAGE names the same image in a registry that the script
@@ -94,7 +98,7 @@ DEV_DATA="$SERVER_DIR/var/guide-commands-$(basename "$WORK")"
 fail() { echo "FAILED: $*" >&2; diagnostics; exit 1; }
 say() { echo "== $*"; }
 
-# port_holder and runner_fault.
+# port_holder, named_https and runner_fault.
 . "$SERVER_DIR/docker/ci/host-ports.sh"
 
 # held_by <port>: what listens on host port <port>, with its pid and process
@@ -115,15 +119,25 @@ ports_report() {
 }
 
 # On a CI runner the job has started nothing on the guides' ports yet, so a
-# port taken there is the runner's fault (#715); elsewhere, a dind daemon's
-# ports are not this host's.
+# port taken there is the runner's fault (#715), but for 443 held only on
+# other IPv4 addresses than 127.0.0.1, which it then exports as
+# DERBYNET_HTTPS_PORT's address (D167); elsewhere, a dind daemon's ports are
+# not this host's.
 runner_ports_free() {
-    local port holder taken=""
+    local port holder named taken=""
     [ "${GITHUB_ACTIONS:-}" = true ] || return 0
     # The host ports the guides' commands publish.
     for port in 80 443; do
         holder="$(held_by "$port")"
-        [ -z "$holder" ] || { runner_fault "$port" "$holder"; taken=1; }
+        [ -n "$holder" ] || continue
+        if [ "$port" = 443 ] && named="$(named_https "$port" 127.0.0.1)"; then
+            export DERBYNET_HTTPS_PORT="$named"
+            say "host port $port is held on another address, by $holder:" \
+                "compose.yaml's Caddy publishes HTTPS on $named, not on every address (D167)"
+            continue
+        fi
+        runner_fault "$port" "$holder"
+        taken=1
     done
     [ -z "$taken" ] || exit 1
 }

@@ -43,7 +43,8 @@ on:
       # renders them (#61).
       - docs/*.md
       - docs/img/**
-      # The Compose example checks.sh readme-compose runs as written (D107).
+      # The Compose example checks.sh readme-compose runs as written (D107,
+      # as amended by D167: HTTPS on the LAN address past a runner's proxy).
       - README.md
       # The apt mirror fallback the setup steps run (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
@@ -63,7 +64,8 @@ on:
       # renders them (#61).
       - docs/*.md
       - docs/img/**
-      # The Compose example checks.sh readme-compose runs as written (D107).
+      # The Compose example checks.sh readme-compose runs as written (D107,
+      # as amended by D167: HTTPS on the LAN address past a runner's proxy).
       - README.md
       # The apt mirror fallback the setup steps run (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
@@ -425,7 +427,9 @@ jobs:
   # takes them from the guides through server/docs/guide-commands.tsv, which
   # also lists each command no check can run, with the reason.  The runner is
   # a fresh machine, which the script needs: the guides' names (derbynet,
-  # derbynet_data, port 80) carry no prefix.
+  # derbynet_data, port 80) carry no prefix.  On a runner holding 443 on
+  # another address, the script sets DERBYNET_HTTPS_PORT=127.0.0.1:443, and
+  # the commands are as written but for that (D167).
   guide:
     name: guide commands (amd64)
     needs: build
@@ -448,6 +452,7 @@ jobs:
         with:
           python-version: '3.14'
 
+      # As written, but for DERBYNET_HTTPS_PORT on such a runner (D167).
       - name: The install and database guides' commands, run as written
         run: >-
           server/docker/ci/guide-commands.sh compose-env compose-start
