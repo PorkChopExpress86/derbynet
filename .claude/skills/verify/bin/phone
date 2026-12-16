@@ -1,8 +1,11 @@
 #!/bin/bash
 # Serves this run's django server to a real phone or tablet on the tailnet,
 # at https://<this machine's tailnet name>/, through tailscale serve.  Ready
-# when it prints "phone https://...".  Run it after bin/launch; cleanup turns
-# the serve off.  tailscale serve needs root: VERIFY_SUDO names the command
+# when it prints "phone https://...".  With VERIFY_PHONE_HTTP=1 it serves
+# plain http on port 80 too, which checks the pages a browser shows only over
+# an insecure connection to a name that is not localhost, and prints
+# "phone-http http://...".  Run it after bin/launch; cleanup turns the
+# serve off.  tailscale serve needs root: VERIFY_SUDO names the command
 # that grants it (default sudo).
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -14,6 +17,12 @@ host=$("$tailscale" status --json \
   | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))') \
   || { echo "tailscale is not up" >&2; exit 1; }
 origin="https://$host"
+http_origin=""
+# Also while an earlier run's port 80 is still served, which Django must
+# keep trusting.
+if [ -n "${VERIFY_PHONE_HTTP:-}" ] || [ -f "$HTTP_SERVE_FILE" ]; then
+  http_origin="http://$host"
+fi
 # Serve only when nothing is served, or when this run started what is.
 served=$("$tailscale" serve status 2>&1)
 if [ "$served" = "No serve config" ]; then
@@ -25,7 +34,7 @@ else
   echo "$served" >&2
   exit 1
 fi
-echo "$origin" > "$ORIGIN_FILE"
+echo "$origin${http_origin:+,$http_origin}" > "$ORIGIN_FILE"
 "$BIN/restart" >> "$EVIDENCE/phone.log" 2>&1 \
   || { tail -15 "$EVIDENCE/phone.log" >&2; exit 1; }
 if [ $start = 1 ]; then
@@ -33,13 +42,23 @@ if [ $start = 1 ]; then
     || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
   echo "$origin" > "$SERVE_FILE"
 fi
+# Plain http on port 80, for a run that asks for it, whether this run or an
+# earlier one started https.
+if [ -n "$http_origin" ] && [ ! -f "$HTTP_SERVE_FILE" ]; then
+  "$SUDO" "$tailscale" serve --bg --http=80 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
+    || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
+  echo "$http_origin" > "$HTTP_SERVE_FILE"
+fi
 # A page whose stylesheet and icons 404 shows huge icons and dead links on a
 # phone (the first #42 and #54 phone checks, a runserver with no --insecure).
 # The first request after tailscale serve starts waits for its certificate:
 # 12.8 s on 2026-11-13.
-for path in login/ static/ui/app.css; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$origin/$path" || true)
-  echo "$origin/$path: $code" >> "$EVIDENCE/phone.log"
-  [ "$code" = 200 ] || { echo "FAIL $origin/$path answered $code" >&2; exit 1; }
+for served_at in "$origin" $http_origin; do
+  for path in login/ static/ui/app.css; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$served_at/$path" || true)
+    echo "$served_at/$path: $code" >> "$EVIDENCE/phone.log"
+    [ "$code" = 200 ] || { echo "FAIL $served_at/$path answered $code" >&2; exit 1; }
+  done
 done
 echo phone "$origin/"
+[ -z "$http_origin" ] || echo phone-http "$http_origin/"

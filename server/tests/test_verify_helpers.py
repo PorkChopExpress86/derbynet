@@ -529,6 +529,164 @@ def test_cleanup_keeps_the_serve_record_when_serve_stays_on(repo):
     assert sorted(p.name for p in state(repo).iterdir()) == ["phone-serve"]
 
 
+# --- phone: tailscale serve for a real phone, over HTTPS and, on request, HTTP
+
+# A stand-in `tailscale` and `curl`, recording each call as docker's stub
+# does. `status --json` names the machine h.ts.net, `serve status` prints
+# STUB_SERVED, and `serve` exits STUB_SERVE_STATUS. `curl` answers 200,
+# or STUB_PLAIN_CODE for a plain-HTTP URL.
+TAILSCALE = r"""#! /bin/bash
+{ echo tailscale; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
+case "$1 $2" in
+  "status --json") echo '{"Self": {"DNSName": "h.ts.net."}}' ;;
+  "serve status") echo "${STUB_SERVED:-No serve config}" ;;
+  *) exit "${STUB_SERVE_STATUS:-0}" ;;
+esac
+"""
+CURL = r"""#! /bin/bash
+{ echo curl; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
+case "$*" in
+  *http://h.ts.net*) printf '%s' "${STUB_PLAIN_CODE:-200}" ;;
+  *) printf 200 ;;
+esac
+"""
+# bin/doctor and bin/restart, which bin/phone runs, are stood in for.
+STEP = '#! /bin/bash\n{ echo %s; echo --; } >> "$STUB_CALLS"\n'
+
+
+def phone(repo, env=None, served=None):
+    bin_dir = repo.parent / "bin"
+    for name, text in (("tailscale", TAILSCALE), ("curl", CURL)):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    for name in ("doctor", "restart"):
+        path = repo / ".claude" / "skills" / "verify" / "bin" / name
+        path.write_text(STEP % name)
+    state(repo).mkdir(parents=True, exist_ok=True)
+    return helper(
+        repo,
+        "phone",
+        env={
+            "VERIFY_SUDO": "env",
+            **({"STUB_SERVED": served} if served else {}),
+            **(env or {}),
+        },
+    )
+
+
+def serves(calls):
+    return [
+        c[2:] for c in calls if c[:2] == ["tailscale", "serve"] and c[2] != "status"
+    ]
+
+
+def curled(calls):
+    return [c[-1] for c in calls if c[0] == "curl"]
+
+
+def test_phone_serves_https_only_unless_asked(repo):
+    result, calls = phone(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["phone https://h.ts.net/"]
+    assert serves(calls) == [["--bg", "--https=443", "http://127.0.0.1:8090"]]
+    assert (state(repo) / "phone-origin").read_text() == "https://h.ts.net\n"
+    assert not (state(repo) / "phone-serve-http").exists()
+
+
+def test_phone_serves_plain_http_too_when_asked(repo):
+    result, calls = phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "phone https://h.ts.net/",
+        "phone-http http://h.ts.net/",
+    ]
+    assert serves(calls) == [
+        ["--bg", "--https=443", "http://127.0.0.1:8090"],
+        ["--bg", "--http=80", "http://127.0.0.1:8090"],
+    ]
+    # Django trusts both origins, so a login posted over either passes CSRF.
+    assert (state(repo) / "phone-origin").read_text() == (
+        "https://h.ts.net,http://h.ts.net\n"
+    )
+    assert (state(repo) / "phone-serve-http").read_text() == "http://h.ts.net\n"
+    assert "http://h.ts.net/static/ui/app.css" in curled(calls)
+
+
+def test_phone_adds_plain_http_to_the_serve_it_started(repo):
+    state(repo).mkdir(parents=True, exist_ok=True)
+    (state(repo) / "phone-serve").write_text("https://h.ts.net\n")
+    result, calls = phone(
+        repo,
+        env={"VERIFY_PHONE_HTTP": "1"},
+        served="https://h.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8090",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [["--bg", "--http=80", "http://127.0.0.1:8090"]]
+
+
+def test_phone_leaves_a_serve_it_did_not_start(repo):
+    result, calls = phone(
+        repo,
+        env={"VERIFY_PHONE_HTTP": "1"},
+        served="https://h.ts.net\n|-- / proxy http://127.0.0.1:9999",
+    )
+
+    assert result.returncode == 1
+    assert "leaving it alone" in result.stderr
+    assert serves(calls) == []
+
+
+def test_phone_fails_when_the_plain_http_page_does_not_answer(repo):
+    result, _ = phone(repo, env={"VERIFY_PHONE_HTTP": "1", "STUB_PLAIN_CODE": "502"})
+
+    assert result.returncode == 1
+    assert "FAIL http://h.ts.net/login/ answered 502" in result.stderr
+
+
+def test_phone_keeps_trusting_a_plain_http_serve_it_left_on(repo):
+    phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
+    (repo.parent / "bin" / "calls").write_text("")
+    result, calls = phone(
+        repo, served="https://h.ts.net\n|-- / proxy http://127.0.0.1:8090"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "phone-http http://h.ts.net/"
+    assert serves(calls) == []
+    assert (state(repo) / "phone-origin").read_text() == (
+        "https://h.ts.net,http://h.ts.net\n"
+    )
+
+
+def test_cleanup_turns_off_the_plain_http_serve_too(repo):
+    phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
+    (repo.parent / "bin" / "calls").write_text("")
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [["--https=443", "off"], ["--http=80", "off"]]
+    assert "stopped tailscale serve for http://h.ts.net" in result.stdout
+    assert not state(repo).exists()
+
+
+def test_cleanup_keeps_the_plain_http_record_when_that_serve_stays_on(repo):
+    phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
+    pid(repo, 41)
+    result, _ = helper(
+        repo, "cleanup", env={"VERIFY_SUDO": "env", "STUB_SERVE_STATUS": "1"}
+    )
+
+    assert result.returncode == 1
+    assert "FAIL tailscale serve is still on" in result.stderr
+    assert sorted(p.name for p in state(repo).iterdir()) == [
+        "phone-serve",
+        "phone-serve-http",
+    ]
+
+
 # --- seed and drive hand themselves to the image
 
 

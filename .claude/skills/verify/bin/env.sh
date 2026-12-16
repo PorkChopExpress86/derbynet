@@ -31,10 +31,13 @@ PIDFILE="$DJANGO_STATE/runserver.pid"
 # bin/restart writes it before it stops runserver, and bin/serve starts
 # runserver again only then.
 RESTART_FILE="$DJANGO_STATE/restart"
-# The https origin bin/phone serves this run at; bin/serve trusts it.
+# The origins bin/phone serves this run at, comma-separated: its https origin,
+# and its http origin with VERIFY_PHONE_HTTP=1.  bin/serve trusts them.
 ORIGIN_FILE="$DJANGO_STATE/phone-origin"
-# Written once bin/phone has started tailscale serve; cleanup stops it then.
+# Written once bin/phone has started tailscale serve on https, and on plain
+# http; cleanup stops each then.
 SERVE_FILE="$DJANGO_STATE/phone-serve"
+HTTP_SERVE_FILE="$DJANGO_STATE/phone-serve-http"
 # tailscale serve needs root: VERIFY_SUDO names the command that grants it.
 SUDO="${VERIFY_SUDO:-sudo}"
 # How long launch and restart wait for the django server to answer: a first
