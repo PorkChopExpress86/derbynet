@@ -6,16 +6,19 @@ source "$(dirname "$0")/env.sh"
 if [ "$KIND" = django ]; then
   failed=0
   rm -f "$JAR"
-  if [ -f "$SERVE_FILE" ]; then
-    off=("$SUDO" "$(command -v tailscale)" serve --https=443 off)
+  # Each serve this run started: its record file, and what turns it off.
+  for record in "$SERVE_FILE:--https=443" "$HTTP_SERVE_FILE:--http=80"; do
+    file=${record%%:*}
+    [ -f "$file" ] || continue
+    off=("$SUDO" "$(command -v tailscale)" serve "${record#*:}" off)
     if "${off[@]}"; then
-      echo "stopped tailscale serve for $(cat "$SERVE_FILE")"
-      rm -f "$SERVE_FILE"
+      echo "stopped tailscale serve for $(cat "$file")"
+      rm -f "$file"
     else
       failed=1
       echo "FAIL tailscale serve is still on; run bin/cleanup again, or: ${off[*]}" >&2
     fi
-  fi
+  done
   # The server, and a seed's or driver's dev.sh run that a SIGKILL left:
   # every object of the run carries its label.
   mine=(--filter "label=$LABEL")
@@ -34,7 +37,7 @@ if [ "$KIND" = django ]; then
   fi
   # The next cleanup needs the serve record; launch refuses while it is left.
   if [ $failed = 1 ]; then
-    find "$DJANGO_STATE" -mindepth 1 -maxdepth 1 ! -name phone-serve -exec rm -rf {} + 2>/dev/null
+    find "$DJANGO_STATE" -mindepth 1 -maxdepth 1 ! -name 'phone-serve*' -exec rm -rf {} + 2>/dev/null
     exit 1
   fi
   rm -rf "$DJANGO_STATE"

@@ -42,6 +42,8 @@ VERIFY_RUN=v1 VERIFY_PORT=8090 VERIFY_SERVER=django VERIFY_SUDO=agent-sudo .clau
 
 It restarts the server trusting the tailnet origin, so logins and forms posted from the phone pass Django's CSRF check, starts `tailscale serve` on port 443 (root, through `VERIFY_SUDO`), and fails unless the login page and `static/ui/app.css` answer 200 through that URL. Send the owner the URL it prints. `cleanup` turns the serve off. It refuses to replace a `tailscale serve` config it did not start.
 
+For a page a browser shows only over plain HTTP on a name that is not localhost (the insecure-context camera and timer warnings, #569), add `VERIFY_PHONE_HTTP=1`. `phone` then also runs `tailscale serve --http=80`, trusts the `http://<host>.ts.net` origin beside the https one, checks the same two pages through it, and prints a second line, `phone-http http://<host>.ts.net/`. Without the variable nothing listens on port 80; running `phone` again with it adds port 80 to a serve the run already started, and `cleanup` turns off each port it started.
+
 ## Doctor
 
 ```bash

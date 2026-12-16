@@ -9,24 +9,24 @@ Run from a regular clone with the finished Django pages. `VERIFY_RUN` and `VERIF
 ```bash
 VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django .claude/skills/verify/bin/launch
 VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django .claude/skills/verify/bin/seed
-VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django VERIFY_SUDO=agent-sudo .claude/skills/verify/bin/phone
+VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django VERIFY_SUDO=agent-sudo VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 ```
 
-`phone` prints `https://<host>.ts.net/`. The phone must be on the tailnet. Log in on the phone as RaceCoordinator (`doyourbest`). Clean up afterwards with `bin/cleanup` and the same variables.
+`phone` prints `https://<host>.ts.net/`, and with `VERIFY_PHONE_HTTP=1` a second line for plain HTTP. The phone must be on the tailnet. Log in on the phone as RaceCoordinator (`doyourbest`). Clean up afterwards with `bin/cleanup` and the same variables.
 
 To compare with PHP, run a second run with `VERIFY_SERVER=php` and its own `VERIFY_RUN` and `VERIFY_PORT`. `phone` serves Django only, so ask for a PHP address separately.
 
-### Gap: plain HTTP
+### Plain HTTP
 
-`bin/phone` serves HTTPS only, so paths 1 to 3 below, which need a plain-HTTP page on a name that is not localhost, have no address yet. One way: `tailscale serve --bg --http=80 <the run's base URL>`, and add `http://<host>.ts.net` to the run's trusted CSRF origins. `bin/serve` reads only one origin from `phone-origin`, so that needs a change to the helper. Decide that before the check. Until then paths 1 to 3 cannot run.
+Paths 1 to 3 need a plain-HTTP page on a name that is not localhost. Add `VERIFY_PHONE_HTTP=1` to the `phone` command above. It also serves `http://<host>.ts.net/` on port 80, prints `phone-http http://<host>.ts.net/`, and trusts that origin, so logging in over plain HTTP passes CSRF. `bin/cleanup` turns both serves off.
 
 ## Paths
 
 Each path says what Chromium's test asserts, so the same thing is looked for on Safari.
 
-### Plain HTTP (needs the gap above)
+### Plain HTTP (the `phone-http` address)
 
-1. **Check-in photo over plain HTTP** (`test_checkin.py::test_a_photo_over_plain_http_uploads_crops_and_shows`). Open `http://<host>/` and log in as RaceCrew (`murphy`), open check-in, tap a racer's car photo.
+1. **Check-in photo over plain HTTP** (`test_checkin.py::test_a_photo_over_plain_http_uploads_crops_and_shows`). Open the `phone-http` address and log in as RaceCrew (`murphy`), open check-in, tap a racer's car photo.
    - No live camera is offered (no live view).
    - "Capture and check in" and "Capture only" are disabled until a photo is picked.
    - The sheet fits the screen with no sideways scroll.
