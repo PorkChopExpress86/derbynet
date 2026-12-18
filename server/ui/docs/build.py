@@ -48,6 +48,7 @@ GUIDES: tuple[str, ...] = (
     "roles-and-passwords",
     "database",
     "live-streaming",
+    "release-notes",
     "dev-timer-protocol",
     "dev-replay-protocol",
     "developer-guide",
