@@ -119,7 +119,7 @@ For a data folder of the computer, start the old image on it again, as the old g
 docker run -d -p 80:80 -p 443:443 -v ~/Public/DerbyNet:/var/lib/derbynet -v /etc/localtime:/etc/localtime:ro OLD-IMAGE
 ```
 
-For `OLD-IMAGE`, put the IMAGE ID you wrote down, while `docker image ls` still lists it. Otherwise put the REPOSITORY, an `@` and the DIGEST, which names the same image wherever a registry still holds it. Failing both, put the REPOSITORY, a `:` and LAST-PHP-TAG, a placeholder for the tag the last PHP image is published under, with the last PHP release. Like the old guide, these commands give the old server no `--restart`, so start it again after a reboot.
+For `OLD-IMAGE`, put the IMAGE ID you wrote down, while `docker image ls` still lists it. Otherwise put the REPOSITORY, an `@` and the DIGEST, which names the same image wherever a registry still holds it. Failing both, put the REPOSITORY, a `:` and the TAG you wrote down, which names whatever image the registry holds under that tag now, or LAST-PHP-TAG in place of the TAG, a placeholder for the tag the last PHP image is published under, with the last PHP release. Like the old guide, these commands give the old server no `--restart`, so start it again after a reboot.
 
 When the old data folder is lost, restore the backup into a new volume, and start the old image on that:
 
@@ -278,11 +278,11 @@ A snapshot leaves out the number of trophies of each class and rank, racer notes
 
 ## What was tried
 
-The Docker section, its rollback to a restored volume, the import, and the snapshot's export and import ran as written against a PHP server and the new server in Docker on Linux, with other container and volume names, and other ports (#789). The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. Not tried yet:
+The Docker section, for a data folder of the computer and for a container kept, its rollbacks with the old image's IMAGE ID, the import, and the snapshot's export at the top of the address and import ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789). The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. Not tried yet:
 
 - the `systemctl` and `apt install` commands, which need a Debian computer with the old package, and the `/derbynet/` snapshot address of Debian and the Mac, read from their installers' web server settings;
 - the Docker section's commands on Windows;
 - the Mac section, on a Mac; its `launchctl` commands are read from the installer's scripts, not run;
 - the Windows section, and the commands in PowerShell;
 - the Set-Up snapshot import in a browser, which [the database guide](database.md#a-snapshot) describes;
-- the last PHP image under LAST-PHP-TAG, which is not published yet.
+- the old image named by REPOSITORY@DIGEST, and the last PHP image under LAST-PHP-TAG, which is not published yet.
