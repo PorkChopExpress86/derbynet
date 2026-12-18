@@ -1298,6 +1298,32 @@ class CommentDraft(IssueStandIn, unittest.TestCase):
         (self.tmp / 'comments.json').write_text(json.dumps([text.replace('exit 0', 'exit 1')]))
         self.assertEqual(self.comment(text, '--pr', '421').returncode, 1)
 
+    def test_a_posted_comment_with_a_progress_meter_s_lone_cr_passes(self):
+        text = f'Output at {PR_HEAD[:8]}.\n\n```\n  0     0\r100 25.5M\nexit 0\n```\n'
+        (self.tmp / 'comments.json').write_text(json.dumps([text.replace('\r', '').strip()]))
+        done = self.comment(text, '--pr', '421')
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
+    def test_a_comment_posted_with_crlf_or_lf_line_ends_passes(self):
+        text = f'Output at {PR_HEAD[:8]}.\n\n```\nexit 0\n```\n'
+        for draft in (text, text.replace('\n', '\r\n')):
+            with self.subTest(draft=draft):
+                (self.tmp / 'comments.json').write_text(json.dumps([text.strip()]))
+                done = self.comment(draft, '--pr', '421')
+                self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                                 done.stdout + done.stderr)
+
+    def test_a_lone_cr_above_a_claims_block_keeps_the_block_s_lines(self):
+        logs = self.tmp / 'drafts'
+        logs.mkdir()
+        (logs / 'run.log').write_text(log_at(PR_HEAD, '5 passed in 1.00s'))
+        text = ('0\r1\r2\r3\r4\r<details><summary>Docstring claims</summary>\n'
+                '| test_x | 3 passed in 1.00s |\n</details>\n')
+        done = self.comment(text, '--head', PR_HEAD, '--logs', str(logs))
+        self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
+                         done.stdout + done.stderr)
+
     def test_a_comment_the_container_cannot_see_names_the_drafts_folder(self):
         done = self.check(evidence(KEYS), '--comment', str(self.tmp / 'nowhere.md'))
         self.assertEqual((done.returncode, done.stdout), (1, ''))
