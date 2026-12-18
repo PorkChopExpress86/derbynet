@@ -66,7 +66,7 @@ def test_a_guide_without_its_title_is_refused(tmp_path):
 @pytest.mark.parametrize(
     ("text", "line"),
     [
-        # release-notes.md at d286b986, line 140: `- #52 and #58 stay open`
+        # release-notes.md at d286b986: its `- #52 and #58 stay open` item
         # became a second h1, which the browser docs test caught.
         ("# T\n\n- #52 holds it.\n", 3),
         ("# T\n\n- Push waits on\n#52 for kiosks.\n", 4),
