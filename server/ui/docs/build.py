@@ -90,7 +90,8 @@ def link_target(href: str, page_dir: Path = SOURCE) -> str:
 # as stashed raw HTML, after the tree is built, so the tags are rewritten in
 # the HTML itself.
 SCROLLERS = re.compile(r"<(pre|table)>")
-H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S)
+# A line the renderer makes an h1: `# T`, `#52 holds it`, `- #52 holds it`.
+H1_LINE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?#(?!#)\s*(.*?)[\s#]*$")
 
 
 class _Links(Treeprocessor):
@@ -181,12 +182,23 @@ def render(text: str) -> tuple[str, str]:
             "a fence starts at the start of a line, outside a list item, and "
             "closes on a line that holds the same fence alone"
         )
-    titles = H1.findall(html)
+    titles = re.findall(r"<h1[^>]*>(.*?)</h1>", html, re.S)
     if len(titles) > 1:
+        heading = unescape(re.sub(r"<[^>]+>", "", titles[1]))
+        lines = text.splitlines()
+        start = lines.index(first) + 1
+        number = next(
+            (
+                n
+                for n, line in enumerate(lines[start:], start + 1)
+                if (m := H1_LINE.match(line)) and m[1].replace("`", "") == heading
+            ),
+            "?",
+        )
         raise BuildError(
-            f"{unescape(titles[1])!r} renders as a second `# ` title: a line that "
-            "starts with `#`, as `#52` does, is a heading; start it with a word "
-            "(`ticket #52`)"
+            f"line {number}: {heading!r} renders as a second `# ` title: a line "
+            "that starts with `#`, as `#52` does, is a heading; start it with a "
+            "word (`ticket #52`)"
         )
     html = SCROLLERS.sub(r'<\1 tabindex="0">', html)
     return first[2:].strip(), html

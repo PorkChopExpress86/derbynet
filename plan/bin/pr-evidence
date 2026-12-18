@@ -1178,7 +1178,9 @@ def comment_findings(path: str | None, pr: str | None, head: str | None, chain,
     if not path:
         return []
     with open(path, encoding="utf-8", newline="") as f:
-        text = f.read()
+        raw = f.read()
+    # GitHub drops a lone \r (curl's progress meter); the checks read it as a line end.
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
     found = [f"unfilled placeholder, {f}" for f in placeholders(text)]
     found += [f"a run not ended as a result, {f}" for f in unfinished(text)]
     found += [f"a local file no reviewer can open, {f}" for f in local_paths(text)]
@@ -1189,7 +1191,7 @@ def comment_findings(path: str | None, pr: str | None, head: str | None, chain,
         found += [f"a result no log at the head printed, {f}"
                   for f in unlogged_results(text, read_logs(logs), head, chain)]
     found = [f"in the comment, {line}" for line in found]
-    if pr and text.replace("\r", "").strip() not in pr_comments(pr):
+    if pr and raw.replace("\r", "").strip() not in pr_comments(pr):
         found.append(f"no comment on PR #{pr} holds {path}: post it with `gh pr comment {pr} "
                      f"--repo PorkChopExpress86/derbynet --body-file {path}`")
     return found

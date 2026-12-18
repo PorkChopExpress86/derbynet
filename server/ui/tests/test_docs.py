@@ -64,16 +64,16 @@ def test_a_guide_without_its_title_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "line"),
     [
-        # release-notes.md at d286b986: a list item that starts with a ticket
-        # number became a second h1, and only the browser test saw it.
-        "# T\n\n- #52 holds it.\n",
-        "# T\n\n- Push waits on\n#52 for kiosks.\n",
+        # release-notes.md at d286b986, line 140: `- #52 and #58 stay open`
+        # became a second h1, which the browser docs test caught.
+        ("# T\n\n- #52 holds it.\n", 3),
+        ("# T\n\n- Push waits on\n#52 for kiosks.\n", 4),
     ],
 )
-def test_a_line_that_starts_with_a_ticket_number_is_refused(text):
-    with pytest.raises(build.BuildError, match="'52 .*' renders as a second `# `"):
+def test_a_line_that_starts_with_a_ticket_number_is_refused(text, line):
+    with pytest.raises(build.BuildError, match=rf"line {line}: '52 .*' renders as"):
         build.render(text)
 
 
