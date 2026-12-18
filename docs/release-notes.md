@@ -27,7 +27,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 - An old Docker volume's certificate files are served unchanged, so phones that trusted the old server need not trust it again (D107, D119).
 - Behind a proxy of your own, set `DERBYNET_TRUSTED_PROXIES` to the address the proxy reaches the container from, so kiosks and ballots record each client's address rather than the proxy's (D118).
 - The container runs as the host user that owns the data folder, so the files stay yours. `DERBYNET_UID` and `DERBYNET_GID` set it by hand, both or neither, from 1 to 2147483647 (D106, D108, D152).
-- A data folder whose group is 0, as `sudo mkdir` followed by `sudo chown $USER` leaves it, gets the image's own group, not yours (D109).
+- With `DERBYNET_UID` and `DERBYNET_GID` unset, a data folder whose group is 0, as `sudo mkdir` followed by `sudo chown $USER` leaves it, gets the image's own group, not yours (D109).
 - With both unset, the container stops at start with one line naming that range when the data folder's owner, which it would take, has an id above 2147483647 (D162, D164).
 - The server's time zone comes from the `DERBYNET_TIME_ZONE` or `TZ` environment variable, and no page sets it (D56).
 - An upload can be up to 100M by default, so the server takes a 20 to 30 MB phone photo from the photo stand. `MAX_UPLOAD_SIZE` changes it (D90).
@@ -39,7 +39,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 
 - `manage.py migrate_from_php` moves a PHP install's events, roles and photos into the new server, and its dry run shows what it would do first. The move is one way: changes made in the new server do not go back to PHP (ADR-04).
 - An event folder that links reach twice is imported once (D166).
-- The `settings.lock` file is replaced by the `DERBYNET_LOCK_SETTINGS` setting, which `migrate_from_php` names when it finds the file. With it set, the photo and video folders cannot be changed, and event management and snapshot import are refused, and the set-up wizard's event step shows a locked note in place of its forms (D163, D165).
+- The `settings.lock` file is replaced by the `DERBYNET_LOCK_SETTINGS` setting, which `migrate_from_php` names when it finds the file (D163). With it set, the photo and video folders cannot be changed, and event management and snapshot import are hidden and refused, with a locked note in the set-up wizard's event step (D163, D165).
 - New events keep their folders under `events/<slug>` in the data folder, not under a year and a name (D57).
 - Loading a snapshot replaces the event of the same name with a new copy, so its ids change (D57). The snapshot leaves out videos, lane closures, allowed racers, the timer audit, racer notes, check-in times and trophy counts, and the restore page says so (D65).
 - Before a purge, a Re-Initialize or a snapshot import, the server saves a snapshot of the event first, and keeps every one (D78).
@@ -57,7 +57,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 
 - Role passwords are stored hashed in the database (ADR-07). A race coordinator changes any role's password on [the roles page](roles-and-passwords.md), and the change applies to every event (D79).
 - Every page warns while a role keeps its default password (D16).
-- Most pages now need a login. The kiosk pages, standings, results by racer, the vote page and these guides stay open, as [the default roles](roles-and-passwords.md#the-default-roles) list in full (D5, D70, D86, D92).
+- The replay page, the remote camera and the timer test page, which PHP left open to anyone, now need a login (D5, #15). The kiosk pages, standings, results by racer, the vote page and these guides stay open, as [the default roles](roles-and-passwords.md#the-default-roles) list in full (D5, D70, D86, D92).
 - Standings no longer check a permission at all, so a pack can no longer hide them by taking the results permission from the anonymous role (D5, D24).
 - The replay page, the remote camera, replay upload and the race dashboard need a login with racing control, as RaceCoordinator has (D9, D16).
 - The security holes in the PHP server are closed: permission checks on every action, protection against forged requests from other sites, and no passwords in the server logs (#15).
@@ -138,7 +138,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 ## Events, settings and voting
 
 - Events have their own management page, and a past event stays read-only until it is reopened (D81). A new event can copy settings, classes, awards, kiosk names and scenes from another, but never racers, results or photos (D14).
-- Copying award definitions to a new event needs its classes and ranks copied too, and the events page says so (D81). Under `DERBYNET_LOCK_SETTINGS` the page refuses to create, switch, archive or reopen an event, and a new event is refused for the lock before its copy choices are checked (D81, D163).
+- Copying award definitions to a new event needs its classes and ranks copied too, and the events page says so (D81). Under `DERBYNET_LOCK_SETTINGS` the page hides the controls that create, switch, archive and reopen an event, and the server refuses them (D81, D163).
 - The set-up wizard replaces the old set-up status list, and the settings page refuses a number outside its field's range (D80).
 - Voting works through a voting code for each racer, shown as a QR code at check-in, and every phone that opens the same code edits the same one ballot (D86, D87, D93). The ballot password no longer gates voting; see [balloting](balloting.md).
 - The vote page swaps between open and closed within its 5 s poll without reloading, and a refused vote shows a message that names the reason (D77).
@@ -147,10 +147,10 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 
 These answers on the legacy contract differ from the PHP server's.
 
-- `stats` needs a login, where PHP answered anyone (D16).
+- `stats` needs a login, where PHP answered anyone, and gives `race_info` only to a role with set-up rights, with its secrets left out (D16).
 - A car number that is not a whole number, such as `A12`, is refused with `invalid-carnumber` (D60). When every car number range is full, check-in gets `range-full` with the partition id (D48).
 - On a read-only event, every action a person takes answers `event-read-only`, and an event switch while racing answers `racing` (D81).
-- For a racer id that names no racer, `racer.edit` answers `noracer` and `racer.pass` answers `notunique`, where PHP answered success. With no current heat, `classid` and `heat` read null, not -1 (D51).
+- For a racer id that names no racer, `racer.edit`, `photo.assign` and `photo.upload` answer `noracer` and `racer.pass` answers `notunique`, where PHP answered success. With no current heat, `classid` and `heat` read null, not -1 (D51).
 - A failed `result.write` answers as JSON, and `poll.results` has no leading space and no numbered columns (D51).
 - A pack-wide award lists `classid` and `rankid` as 0, never null, and `award.edit` refuses a `class_and_rank` that names no group or subgroup of the event (D58). Deleting a scene clears the playlist step and racing scene that named it (D58).
 - A photo asked for at a size outside the allowed list gets the nearest allowed size, and an unknown photo repository fails (D61). `settings.list` reports `db-connection` as an empty string (D67).
@@ -162,9 +162,10 @@ These answers on the legacy contract differ from the PHP server's.
 
 This section lists the work still open as these notes are written. The owner removes it at release.
 
-- Push updates, so kiosks switch scenes together within a second (D21, ADR-15), wait on ticket #56. Until then each kiosk polls the server, and ticket #62 deletes the old websocket server, extras/websocket/ws-server.js.
+- Push updates, so kiosks switch scenes together within a second (D21, ADR-15), wait on ticket #56. Until then each kiosk polls the server.
 - The upgrade guide for PHP users, with its snapshot path: ticket #789.
 - Apple's browsers: the iPhone check in ticket #299 (D88, D147), and the paths Playwright's WebKit run skips, on a real Safari, in ticket #569.
-- Checks on real hardware: recordings of every kiosk page on a kiosk laptop (D63) for ticket #52, and `derby-timer.jar` racing a heat against the container for ticket #58.
-- Owner checks in other tickets: the browser timer racing three heats with a real serial timer (ticket #50, D147), the install guide followed on a clean Linux machine, Mac and Windows machine (ticket #61), and the 30-minute load run and the hardware checklist run once (tickets #37 and #791).
-- In ticket #62: the rehearsal on five past-event databases, the rollback check with the tagged PHP release, and the release candidate's hardware checks: the browser timer over Web Serial racing a full round (D3), `derby-timer.jar` with a real timer, a kiosk laptop showing now racing (D63), the photo stand, replay from a phone camera, and a race day run from the playlist with an intermission (D12).
+- In ticket #52, recordings of every kiosk page on a kiosk laptop (D63). In ticket #58, `derby-timer.jar` racing a heat against the container, a `GUNICORN_WORKERS` setting sized from the load run, and the developer set-up followed on a clean machine.
+- Owner checks in other tickets: the browser timer racing three heats with a real serial timer (ticket #50, D147), and the install guide followed on a clean Linux machine, Mac and Windows machine (ticket #61). Ticket #37 holds the 30-minute load run and one run of the hardware checklist in `plan/notes/37-hardware-checklist.md`.
+- In ticket #62: tagging the last PHP release and publishing its image, then deleting the PHP server, its installers, build targets and CI job, and the old websocket server. Before that come the rehearsal on five past-event databases, the rollback check with the tagged release, a Debian install that keeps its custom role passwords after the move, and each section of the upgrade guide followed by someone other than its author.
+- The release candidate's final checks in ticket #62, among them these on real hardware: the browser timer over Web Serial racing a full round (D3), `derby-timer.jar` with a real timer, a kiosk laptop showing now racing (D63), the photo stand, replay from a phone camera, and a race day run from the playlist with an intermission (D12).
