@@ -339,6 +339,8 @@ docker run -d --name derbynet --restart unless-stopped -p 80:80 -v derbynet:/var
 
 An install from before the server ran as your user keeps its files under the image's own user. The first start with `DERBYNET_UID` gives them to you, once, and logs one line naming both users.
 
+To move from the PHP server of earlier DerbyNet versions, see [Upgrade from the PHP server](upgrading-from-php.md).
+
 ### HTTPS after an upgrade from an older image
 
 Images from before Caddy (D107) served HTTPS themselves, from a certificate in the `tls` folder of the data volume. The new image serves plain HTTP only, so a `docker run` install loses HTTPS when it upgrades. To keep HTTPS, move to Compose, and bring the old volume along. Caddy then serves the old certificate as it is, so no phone has to accept a new one (D119).

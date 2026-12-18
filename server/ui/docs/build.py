@@ -47,6 +47,7 @@ GUIDES: tuple[str, ...] = (
     "secure-contexts",
     "roles-and-passwords",
     "database",
+    "upgrading-from-php",
     "live-streaming",
     "release-notes",
     "dev-timer-protocol",
