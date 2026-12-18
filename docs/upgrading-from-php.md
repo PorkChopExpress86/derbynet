@@ -206,4 +206,14 @@ docker compose cp pack42.xml server:/tmp/pack42.xml
 docker compose exec -u derbynet server python manage.py import_derbynet /tmp/pack42.xml --event "Pack 42 2025"
 ```
 
-A snapshot leaves out the number of trophies of each class and rank, racer notes, check-in times, and videos (D65). The old server's roles stay behind too: set the new server's passwords, as [Roles and passwords](roles-and-passwords.md) says.
+A snapshot leaves out the number of trophies of each class and rank, racer notes, check-in times, videos (D65), and the photos no racer points at. The old server's roles stay behind too: set the new server's passwords, as [Roles and passwords](roles-and-passwords.md) says.
+
+## What was tried
+
+The Docker section, the import, and the snapshot's export and import ran as written against a PHP server and the new server in Docker on Linux, with other container and volume names (#789). The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. Not tried yet:
+
+- the `systemctl` commands, which need a Debian computer running nginx;
+- the Mac section, on a Mac;
+- the Windows section, and the commands in PowerShell;
+- the Set-Up snapshot import in a browser, which [the database guide](database.md#a-snapshot) describes;
+- a rollback to the last PHP release, which is not tagged yet.
