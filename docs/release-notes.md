@@ -137,4 +137,4 @@ These changes show on the legacy contract. The decision named on each line gives
 ## Still to come before release
 
 - Kiosks that switch scenes together within a second, through push updates (D21, ADR-15), wait on #56. Until then each kiosk polls the server. #62 deletes the old websocket server, extras/websocket/ws-server.js.
-- #52 and #58 stay open for their checks on real hardware: recordings of every kiosk page on a kiosk laptop (D63), and `derby-timer.jar` racing a heat against the container.
+- Two checks on real hardware stay open: recordings of every kiosk page on a kiosk laptop (D63), for #52, and `derby-timer.jar` racing a heat against the container, for #58.
