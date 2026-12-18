@@ -329,8 +329,6 @@ A snapshot from Set-Up is not a full backup. It leaves out videos and some race 
 
 With Compose: `docker compose pull`, then `docker compose up -d`. The new server updates the database when it starts. Take a backup first. An install from before Caddy (D107) first needs the new Compose file: see [HTTPS after an upgrade from an older image](#https-after-an-upgrade-from-an-older-image).
 
-To move from the PHP server of earlier DerbyNet versions, see [Upgrade from the PHP server](upgrading-from-php.md).
-
 With `docker run`, pull the new image, and start a new container on the same volume:
 
 ```sh
@@ -340,6 +338,8 @@ docker run -d --name derbynet --restart unless-stopped -p 80:80 -v derbynet:/var
 ```
 
 An install from before the server ran as your user keeps its files under the image's own user. The first start with `DERBYNET_UID` gives them to you, once, and logs one line naming both users.
+
+To move from the PHP server of earlier DerbyNet versions, see [Upgrade from the PHP server](upgrading-from-php.md).
 
 ### HTTPS after an upgrade from an older image
 
