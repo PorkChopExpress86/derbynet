@@ -35,7 +35,7 @@ One database holds every event: each pack's race, each year's race, and other ev
 
 ## Bring in an older DerbyNet race
 
-Races from older versions of DerbyNet come in two ways.
+Races from older versions of DerbyNet come in two ways. To move a whole PHP server, with every event, its roles and its photos, see [Upgrade from the PHP server](upgrading-from-php.md).
 
 ### A snapshot
 
