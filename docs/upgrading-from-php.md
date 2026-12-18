@@ -29,7 +29,7 @@ The move has the same five steps on every install: back up the old server's fold
 
 The new server starts on a copy of the old server's data folder, never on the folder itself. Keep the old container, stopped, until the import is checked and the new server has run a race, and do not delete it with `docker rm`: older images keep the roles inside the container, and a Docker volume left with no container goes with the next `docker volume prune`.
 
-On Windows, run the commands below that write `derbynet-php.tgz` with `>`, or read it with `<`, in WSL, as [Back up and restore](install-docker.md#back-up-and-restore) says; there a folder such as C:\Users\pat\DerbyNet is /mnt/c/Users/pat/DerbyNet. In PowerShell, a `>` keeps the file byte for byte only in version 7.4 or later, and there is no `<`: restore with the `-v "${PWD}:/backup:ro"` form that section gives instead. Until the first full release, the new image has no `latest` tag: put the tag of the newest test release, such as `:v0.1.0-rc3`, after its name in these commands, as [Start DerbyNet](install-docker.md#start-derbynet) says.
+On Windows, run every command of this section in WSL, from the first one, as [Back up and restore](install-docker.md#back-up-and-restore) says: the parentheses, `chmod`, `ls`, `tar` and `<` are WSL's, and PowerShell fails on them. There a folder such as C:\Users\pat\DerbyNet is /mnt/c/Users/pat/DerbyNet. Until the first full release, the new image has no `latest` tag: put the tag of the newest test release, such as `:v0.1.0-rc3`, after its name in these commands, as [Start DerbyNet](install-docker.md#start-derbynet) says.
 
 The old guide's other setup, a container published on 127.0.0.1:8000, the computer's own address only, behind your own web site, is not covered here. Its steps are the same, but its snapshot address is your site's path for DerbyNet, and its rollback publishes `-p 127.0.0.1:8000:80` again, as it did, in place of `-p 80:80 -p 443:443`, so the old server stays off the network.
 
@@ -41,33 +41,28 @@ List every container, running or stopped, newest first. The old server's shows t
 docker ps -a
 ```
 
-The old guide's `docker run` makes a new container each time, so the list may show several. Use the newest one the old server ran in, and leave the others stopped: do not delete them until the import is checked. With an image older than 2022-05-29, each container kept its own roles, and the newest holds the ones you set last.
+The old guide's `docker run` makes a new container each time, so the list may show several. Do not delete any of them until the import is checked. Which ones you need depends on where each kept its data, which its mounts, below, show:
 
-When the list has none, the container was deleted, as the old guide's way of stopping it does. The data is in the folder its `docker run` named with `-v`, such as `-v ~/Public/DerbyNet:/var/lib/derbynet`. Write down the old image, with `docker image ls --digests` below, and skip the rest of this step. Then follow [Back up a data folder of the computer](#back-up-a-data-folder-of-the-computer), without its `docker stop`. With an image older than 2022-05-29, the roles went with the container, and the import brings the events without them.
+- Containers started with the same `-v` folder of the computer share that one data folder: use the newest. With an image older than 2022-05-29, each container also kept its own roles, and the newest holds the ones you set last.
+- Containers started with no `-v` each have a Docker volume of their own, holding only the events run in that container. Back up and import each one, as [Several volumes](#several-volumes) says.
 
-A `docker run` with no `-v` kept the data in a Docker volume of its own, which deleting the container left behind with no name but a long number. List such volumes, and do not run `docker volume prune` until the import is checked, since it deletes them:
+When the list has none, the container was deleted, as the old guide's way of stopping it does. Write down the old image, with `docker image ls --digests` below, and skip the rest of this step. With an image older than 2022-05-29, the roles went with the container, and the import brings the events without them.
+
+- With a `-v` folder, such as `-v ~/Public/DerbyNet:/var/lib/derbynet`, the data is in that folder: follow [Back up a data folder of the computer](#back-up-a-data-folder-of-the-computer), without its `docker stop`.
+- With no `-v`, each deleted container left its Docker volume behind, with no name but a long number, and `docker volume prune` deletes such volumes: do not run it until every volume you need is imported and checked. List them, and follow [Several volumes](#several-volumes) for each one that holds DerbyNet's folders:
 
 ```sh
 docker volume ls -f dangling=true
 ```
 
-The old server's volume holds its event folders, one for each year, and, with an image built since 2022-05-29, its database settings and roles. See what one holds, then back it up into a file, `derbynet-php.tgz`, with the volume's number in place of `VOLUME`. The `umask 077` keeps the file to you, since it holds the roles' passwords, and stays inside the parentheses:
-
-```sh
-docker run --rm -v VOLUME:/data:ro --entrypoint ls ghcr.io/porkchopexpress86/derbynet_server /data
-( umask 077; docker run --rm -v VOLUME:/data:ro --entrypoint tar ghcr.io/porkchopexpress86/derbynet_server -C /data -czf - . > derbynet-php.tgz )
-```
-
-Write down the old image the same way, then go on to [Start the new server on the copy](#start-the-new-server-on-the-copy).
-
-When the list shows the old container, give it a name these steps use, with your container's own name in place of `OLD-CONTAINER`, and print its mounts:
+When the list shows the old container, give the newest one a name these steps use, with its own name in place of `OLD-CONTAINER`, and print its mounts. Print the others' mounts too, with their names in place of `php-derbynet`:
 
 ```sh
 docker rename OLD-CONTAINER php-derbynet
 docker inspect -f '{{json .Mounts}}' php-derbynet
 ```
 
-The mount whose Destination is /var/lib/derbynet is the data folder. With `"Type":"bind"`, its Source is a folder of the computer, and your backup is [Back up a data folder of the computer](#back-up-a-data-folder-of-the-computer). With `"Type":"volume"`, it is a Docker volume, and your backup is [Back up a container you kept](#back-up-a-container-you-kept). Before either, do the next two steps.
+The mount whose Destination is /var/lib/derbynet is the data folder. With `"Type":"bind"`, its Source is a folder of the computer, and your backup is [Back up a data folder of the computer](#back-up-a-data-folder-of-the-computer). With `"Type":"volume"`, its Name is a Docker volume: for one container, your backup is [Back up a container you kept](#back-up-a-container-you-kept); for several containers with different volumes, it is [Several volumes](#several-volumes). Before any of them, do the next two steps.
 
 Write down the old image's line in this list, its REPOSITORY, TAG, DIGEST and IMAGE ID, for a rollback:
 
@@ -87,7 +82,7 @@ The `ls` shows whether the folder holds config-database.inc, which picks the imp
 
 ### Back up a data folder of the computer
 
-Stop the old container, if there is one, and keep it. Then back up the folder into a file, `derbynet-php.tgz`, with your folder in place of ~/Public/DerbyNet. The `umask 077` keeps the file to you, since it holds the roles' passwords, and stays inside the parentheses, so the commands after it make files as usual:
+Stop the old container, if there is one, and keep it. When a backup command fails, start it again with `docker start php-derbynet` until you have fixed the failure. Then back up the folder into a file, `derbynet-php.tgz`, with your folder in place of ~/Public/DerbyNet. The `umask 077` keeps the file to you, since it holds the roles' passwords, and stays inside the parentheses, so the commands after it make files as usual:
 
 ```sh
 docker stop php-derbynet
@@ -98,12 +93,23 @@ Then go on to [Start the new server on the copy](#start-the-new-server-on-the-co
 
 ### Back up a container you kept
 
-Stop the old container, and back up its data folder into a file, `derbynet-php.tgz`. The command reads the folder through the old container, so it works the same for a folder on the computer and for a Docker volume. The `umask 077` works as in the section before:
+Stop the old container, and back up its data folder into a file, `derbynet-php.tgz`. When the backup command fails, start the container again with `docker start php-derbynet` until you have fixed the failure. The command reads the folder through the old container, so it works the same for a folder on the computer and for a Docker volume. The `umask 077` works as in the section before:
 
 ```sh
 docker stop php-derbynet
 ( umask 077; docker run --rm --volumes-from php-derbynet:ro --entrypoint tar ghcr.io/porkchopexpress86/derbynet_server -C /var/lib/derbynet -czf - . > derbynet-php.tgz )
 ```
+
+### Several volumes
+
+Do this for each volume, from the oldest container's to the newest's, with the volume's Name, or its number from `docker volume ls`, in place of `VOLUME`. Stop each container first that `docker ps` shows running. See what the volume holds: the old server's holds its event folders, one for each year, and, with an image built since 2022-05-29, its database settings and roles. Then back it up into a file of its own, numbered from 1 for the oldest, in place of `derbynet-php-1.tgz`. The `umask 077` works as in [Back up a data folder of the computer](#back-up-a-data-folder-of-the-computer):
+
+```sh
+docker run --rm -v VOLUME:/data:ro --entrypoint ls ghcr.io/porkchopexpress86/derbynet_server /data
+( umask 077; docker run --rm -v VOLUME:/data:ro --entrypoint tar ghcr.io/porkchopexpress86/derbynet_server -C /data -czf - . > derbynet-php-1.tgz )
+```
+
+Then import the first file as [Start the new server on the copy](#start-the-new-server-on-the-copy) says, and each later one, in order, as [If the new server already has events](#if-the-new-server-already-has-events) says, each with its own file in place of `derbynet-php.tgz` and a new folder, such as `php2`, in place of `php`. Each import replaces the roles with its own and makes its open event the active one, so the newest goes last. The new server keeps the shared imagery and server address of the first. An event of the same name as one imported before is skipped, as its dry run says.
 
 ### Start the new server on the copy
 
@@ -117,7 +123,7 @@ docker run --rm -i -v derbynet_data:/data --entrypoint tar ghcr.io/porkchopexpre
 docker compose up -d
 ```
 
-Then import, in one of two ways, by whether `derbynet-local` holds config-database.inc. Run only the one that fits: a first import of the events makes a second one leave the roles, and every event, as the first left them.
+Then import, in one of two ways, by whether `derbynet-local` holds config-database.inc. Run only the one that fits: a first import of the events makes a second one leave the roles, and every event, as the first left them. Before the real import, read the dry run's roles line, as [Check the roles before the import](#check-the-roles-before-the-import) says.
 
 When `derbynet-local` holds config-database.inc, copy it into the server's container, give it to the server's user, see what the import will do with it as the settings folder, import, and remove the copy:
 
@@ -138,6 +144,20 @@ docker compose exec -u derbynet server python manage.py migrate_from_php /var/li
 
 The old event folders stay in the volume beside the imported events. Then [check the import](#check-the-import).
 
+### Check the roles before the import
+
+The dry run says what happens to the roles, in one line:
+
+- "roles from", then the old roles, one a line: the import replaces the new server's roles with these.
+- "keeping the roles this server has": the import found no roles file. When you expect the old roles, check that the `chown` before the dry run ran and printed no error, run it again, and run the dry run again. The import reads a folder it cannot open as one with no roles, and says only this.
+- "roles left as they are", with an event's name: the new server has an event of that name, and keeps its own roles.
+
+When an import has run without the roles after all, set the new server's passwords on its roles page, as [Roles and passwords](roles-and-passwords.md) says, or start again. For a server that had never started, `docker compose down --volumes` deletes the new server's data volume, with the import; the backup files and the old container stay. Then go back to `docker compose create`. For a server that already had events, restore the backup you made before the import, as [Back up and restore](install-docker.md#back-up-and-restore) says, then import again.
+
+```sh
+docker compose down --volumes
+```
+
 ### If the new server already has events
 
 Back the new server up first, as [Back up and restore](install-docker.md#back-up-and-restore) says. Then unpack the old server's backup into a new folder named `php`, beside the new server's `compose.yaml`, copy it into the server's container, and give the copy to the server's user. The import keeps the new server's own imagery, slides and server address where the old server has the same ones:
@@ -149,7 +169,7 @@ docker compose cp php server:/tmp/php
 docker compose exec server chown -R derbynet /tmp/php
 ```
 
-Then import, in one of two ways, by whether `derbynet-local` holds config-database.inc, and run only the one that fits, as in the section before. When it does, import with it as the settings folder, then remove both copies:
+Then import, in one of two ways, by whether `derbynet-local` holds config-database.inc, and run only the one that fits, as in [Start the new server on the copy](#start-the-new-server-on-the-copy), reading the dry run's roles line first. When it does, import with it as the settings folder, then remove both copies:
 
 ```sh
 docker compose cp derbynet-local server:/tmp/derbynet-local
@@ -178,6 +198,13 @@ docker compose stop
 docker start php-derbynet
 ```
 
+A kept container with a folder of the computer serves that folder as it is now. When the folder was lost, put it back from the backup first, with your folder in place of ~/Public/DerbyNet, then start the container. The `tar` runs as root in the container, so the files come back with the owners and modes they had:
+
+```sh
+mkdir -p ~/Public/DerbyNet
+docker run --rm -i -v ~/Public/DerbyNet:/data --entrypoint tar ghcr.io/porkchopexpress86/derbynet_server -C /data -xzf - < derbynet-php.tgz
+```
+
 When the old container had been deleted before the move, start the old image on its folder again, as the old guide did, with your folder in place of ~/Public/DerbyNet, and the image you wrote down in place of `OLD-IMAGE`:
 
 ```sh
@@ -186,18 +213,26 @@ docker run -d -p 80:80 -p 443:443 -v ~/Public/DerbyNet:/var/lib/derbynet -v /etc
 
 For `OLD-IMAGE`, put the IMAGE ID you wrote down, while `docker image ls` still lists it. Otherwise put the REPOSITORY, an `@` and the DIGEST, which names the same image wherever a registry still holds it. Failing both, put the REPOSITORY, a `:` and the TAG you wrote down, which names whatever image the registry holds under that tag now, or LAST-PHP-TAG in place of the TAG, a placeholder for the tag the last PHP image is published under, with the last PHP release. For a volume a deleted container left, put the volume's number in place of ~/Public/DerbyNet. Like the old guide, these commands give the old server no `--restart`, so start it again after a reboot.
 
-When the old data folder is lost, and the kept container with it, restore the backup into a new volume, and start the old image on that, under a new name, `php-derbynet-restored`:
+With an image older than 2022-05-29, the settings went with the deleted container, so this new one opens on PHP's setup page, as the old server did on its first start. Set the database up there again, with the event's folder in the data folder. This was not tried.
+
+When the old data folder is lost, and the kept container with it, restore the backup into a new volume, and make a container of the old image on that, under a new name, `php-derbynet-restored`:
 
 ```sh
 docker volume create php-derbynet-restored
 docker run --rm -i -v php-derbynet-restored:/data --entrypoint tar ghcr.io/porkchopexpress86/derbynet_server -C /data -xzf - < derbynet-php.tgz
-docker run -d --name php-derbynet-restored -p 80:80 -p 443:443 -v php-derbynet-restored:/var/lib/derbynet -v /etc/localtime:/etc/localtime:ro OLD-IMAGE
+docker create --name php-derbynet-restored -p 80:80 -p 443:443 -v php-derbynet-restored:/var/lib/derbynet -v /etc/localtime:/etc/localtime:ro OLD-IMAGE
 ```
 
-A new container of an image older than 2022-05-29 starts with an empty settings folder. When `derbynet-local` holds config-database.inc, copy its files back in, and open them to the old web server's user again, as that image made the folder:
+A new container of an image older than 2022-05-29 has an empty settings folder. When `derbynet-local` holds config-database.inc, copy its files in before the container starts:
 
 ```sh
 docker cp derbynet-local/. php-derbynet-restored:/var/www/html/local
+```
+
+Then start the container. For an image older than 2022-05-29, open the copied files to the old web server's user right after, as that image made the folder: until the `chmod`, it cannot read them and shows its setup page. The `chmod` makes the files readable by every user inside the container, as the image's own folder, made with `mkdir -m 777`, had them; nothing outside the container reaches them, since the folder is not a volume:
+
+```sh
+docker start php-derbynet-restored
 docker exec php-derbynet-restored chmod -R a+rwX /var/www/html/local
 ```
 
@@ -209,6 +244,12 @@ Write down the old package's name and version, which this prints:
 
 ```sh
 dpkg-query -W -f '${Package} ${Version}\n' | grep -i derbynet
+```
+
+Hold the package, so that no upgrade, an automatic one included, runs its removal script, with its name, the first word that line printed, in place of `PACKAGE`. This is read from the package's scripts, not run:
+
+```sh
+sudo apt-mark hold PACKAGE
 ```
 
 Stop the old server, which runs in nginx, and keep it from starting again after a reboot. Any other web site on that nginx stops too:
@@ -249,6 +290,12 @@ When the package itself is gone, install the version you wrote down again, with 
 
 ```sh
 sudo apt install PACKAGE=VERSION
+```
+
+Once the import is checked, the new server has run a race, and you will not roll back, release the hold, so the package can be removed or upgraded again:
+
+```sh
+sudo apt-mark unhold PACKAGE
 ```
 
 ## Mac
@@ -330,7 +377,7 @@ docker compose exec -u derbynet server python manage.py migrate_from_php /tmp/ph
 docker compose exec server rm -r /tmp/php
 ```
 
-The `chown` gives the copy to the server's own user, which `-u derbynet` runs the import as (D103): `docker compose cp` keeps the computer's owner, which on a Mac or Windows is not the server's. The dry run lists each event folder, the event that will be active, the roles, and each photo, video and log folder with the count of its files, and writes nothing. A photo folder it lists as not found was outside the old data folder, such as on a USB drive: copy it into the event's folder in the data folder of `php`, as `racers` for racer photos or `cars` for car photos, and copy the `php` folder in again. A second run imports only the events the first did not.
+Before the real import, read the dry run's roles line, as [Check the roles before the import](#check-the-roles-before-the-import) says. The `chown` gives the copy to the server's own user, which `-u derbynet` runs the import as (D103): `docker compose cp` keeps the computer's owner, which on a Mac or Windows is not the server's. The dry run lists each event folder, the event that will be active, the roles, and each photo, video and log folder with the count of its files, and writes nothing. A photo folder it lists as not found was outside the old data folder, such as on a USB drive: copy it into the event's folder in the data folder of `php`, as `racers` for racer photos or `cars` for car photos, and copy the `php` folder in again. A second run imports only the events the first did not.
 
 Then [check the import](#check-the-import).
 
@@ -364,6 +411,7 @@ On Windows, type `curl.exe` in PowerShell. With the wrong address, `-f` makes cu
 
 ```sh
 docker compose cp pack42.xml server:/tmp/pack42.xml
+docker compose exec server chown derbynet /tmp/pack42.xml
 docker compose exec -u derbynet server python manage.py import_derbynet /tmp/pack42.xml --event "Pack 42 2025"
 ```
 
@@ -371,9 +419,10 @@ A snapshot leaves out the number of trophies of each class and rank, racer notes
 
 ## What was tried
 
-Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for a volume a deleted container left, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the rollbacks, by `docker start`, with the old image's IMAGE ID, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. An old image with its settings in the container was stood in for by moving the settings of a current one there. Not tried yet:
+Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
 
-- the `systemctl` and `apt install` commands, which need a Debian computer with the old package;
+- the `systemctl`, `apt-mark` and `apt install` commands, which need a Debian computer with the old package;
+- an old image's setup page after its deleted container is started again, and setting its database up there;
 - the `/derbynet/` snapshot address on Debian and a Mac, and the top one on MAMP, read from their installers' web server settings;
 - the Docker section's commands on Windows, and the old guide's setup on 127.0.0.1:8000;
 - the Mac section, on a Mac: its commands are read from the installer's scripts, not run;
