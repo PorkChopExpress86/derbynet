@@ -1177,7 +1177,7 @@ def comment_findings(path: str | None, pr: str | None, head: str | None, chain,
     and with `pr`, a line when no comment on that PR holds its text."""
     if not path:
         return []
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
     found = [f"unfilled placeholder, {f}" for f in placeholders(text)]
     found += [f"a run not ended as a result, {f}" for f in unfinished(text)]

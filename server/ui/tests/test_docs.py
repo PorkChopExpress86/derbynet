@@ -64,6 +64,20 @@ def test_a_guide_without_its_title_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        # release-notes.md at d286b986: a list item that starts with a ticket
+        # number became a second h1, and only the browser test saw it.
+        "# T\n\n- #52 holds it.\n",
+        "# T\n\n- Push waits on\n#52 for kiosks.\n",
+    ],
+)
+def test_a_line_that_starts_with_a_ticket_number_is_refused(text):
+    with pytest.raises(build.BuildError, match="'52 .*' renders as a second `# `"):
+        build.render(text)
+
+
+@pytest.mark.parametrize(
     ("href", "target"),
     [
         ("install-docker.md", "../install-docker/"),

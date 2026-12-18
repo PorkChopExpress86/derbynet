@@ -90,6 +90,7 @@ def link_target(href: str, page_dir: Path = SOURCE) -> str:
 # as stashed raw HTML, after the tree is built, so the tags are rewritten in
 # the HTML itself.
 SCROLLERS = re.compile(r"<(pre|table)>")
+H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S)
 
 
 class _Links(Treeprocessor):
@@ -179,6 +180,13 @@ def render(text: str) -> tuple[str, str]:
             f"line {slip[0]}: {slip[1].strip()!r} is not a fence to the renderer: "
             "a fence starts at the start of a line, outside a list item, and "
             "closes on a line that holds the same fence alone"
+        )
+    titles = H1.findall(html)
+    if len(titles) > 1:
+        raise BuildError(
+            f"{unescape(titles[1])!r} renders as a second `# ` title: a line that "
+            "starts with `#`, as `#52` does, is a heading; start it with a word "
+            "(`ticket #52`)"
         )
     html = SCROLLERS.sub(r'<\1 tabindex="0">', html)
     return first[2:].strip(), html
