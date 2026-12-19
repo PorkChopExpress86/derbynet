@@ -550,6 +550,24 @@ def test_a_config_folder_it_cannot_read_stops_and_writes_nothing(
 
 @not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_config_folder_under_one_it_cannot_search_names_that_one(
+    tmp_path, settings, args
+):
+    """`_found` names the folder that cannot be searched, here the config
+    folder's parent, where it named the config folder (#805)."""
+    install = php_install(tmp_path, "debian")
+    before = written_state(settings)
+    top = install.config_dir.parent
+
+    with locked(top, 0o644):
+        message = refused(install, *args)
+
+    assert message == cannot_read(install.config_dir / "config-database.inc", top)
+    assert written_state(settings) == before
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
 @pytest.mark.parametrize("name", ["config-roles.inc", "config-url", "settings.lock"])
 def test_each_config_file_it_cannot_read_stops_and_writes_nothing(
     tmp_path, settings, name, args
@@ -890,11 +908,17 @@ def raceinfo_folder(install, key, place, *below):
         written = install.written("2023", "Pack 1", "old", *below, key)
     folder.mkdir(parents=True)
     (folder / "only-here.jpg").write_bytes(b"only here")
-    with sqlite3.connect(pack / "derbynet.sqlite3") as connection:
+    write_raceinfo(install, key, written)
+    return folder
+
+
+def write_raceinfo(install, key, written):
+    """Pack 1's `RaceInfo` value of `key`."""
+    database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
+    with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE RaceInfo SET itemvalue = ? WHERE itemkey = ?", (written, key)
         )
-    return folder
 
 
 @not_as_root
@@ -920,17 +944,19 @@ def test_a_raceinfo_folder_under_one_it_cannot_search_stops_and_writes_nothing(
 
 @not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("parent", [0o755, 0o644], ids=oct)
 @pytest.mark.parametrize("place", ["outside", "under"])
 def test_the_stop_names_the_folder_above_that_it_cannot_search(
-    tmp_path, migrated, place, args
+    tmp_path, migrated, place, parent, args
 ):
     """Where the folder above the parent cannot be searched, the line
-    names that folder, not the parent (#805)."""
+    names that folder, the first on the way that cannot be searched, with
+    the parent at 0o755 or at 0o644 too (#805)."""
     install = php_install(tmp_path, "debian")
     folder = raceinfo_folder(install, "logs-directory", place, "deep")
     top = folder.parent.parent
 
-    with locked(top, 0o644):
+    with locked(folder.parent, parent), locked(top, 0o644):
         stops_and_writes_nothing(
             tmp_path, migrated, install, args, cannot_read(folder, top)
         )
@@ -962,25 +988,49 @@ def test_a_raceinfo_folder_under_one_it_can_search_imports_as_it_does_unlocked(
 
 @not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
-def test_a_path_as_written_it_cannot_reach_is_read_under_the_data_dir(
+def test_a_path_as_written_it_cannot_reach_stops_though_the_data_dir_has_it(
     tmp_path, migrated, monkeypatch, args
 ):
     """PHP's old data dir is on this machine under a folder this server's
-    user cannot search: each `RaceInfo` folder is read under the data dir,
-    as when the old data dir is gone (#805)."""
+    user cannot search, and the data dir holds the folder too: the run
+    stops on the path as written, and does not read the data dir's (#805)."""
     old = tmp_path / "old-server"
     monkeypatch.setitem(LAYOUTS, "elsewhere", Layout(str(old / "derbynet"), "/", False))
     install = php_install(tmp_path, "elsewhere")
-    gone = run_on_a_server(tmp_path, migrated, install, args, "gone")
+    assert (install.data_dir / "2023" / "Pack 1" / "racers").is_dir()
     old.mkdir()
+    written = Path(install.written("2023", "Pack 1", "racers"))
 
     with locked(old):
-        unreachable = run_on_a_server(tmp_path, migrated, install, args, "unreachable")
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(written, old)
+        )
 
-    assert unreachable == gone
-    assert gone[0] == 0
-    pack = install.data_dir / "2023" / "Pack 1"
-    assert f": under the data dir: {pack / 'racers'}, 3 files" in gone[1]
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("link", ["above", "folder"])
+def test_the_stop_names_the_folder_a_link_leads_into(tmp_path, migrated, link, args):
+    """A link in the path leads into a folder this server's user cannot
+    search: the line names that folder, not a folder above the link
+    (#805). `above`: a link stands for a folder above the `RaceInfo`
+    folder; `folder`: the `RaceInfo` folder is the link."""
+    install = php_install(tmp_path, "debian")
+    unsearchable = tmp_path / "locked"
+    (unsearchable / "inner" / "photo-directory").mkdir(parents=True)
+    if link == "above":
+        (tmp_path / "link").symlink_to(unsearchable / "inner")
+        written = tmp_path / "link" / "photo-directory"
+    else:
+        (tmp_path / "usb").mkdir()
+        written = tmp_path / "usb" / "photo-directory"
+        written.symlink_to(unsearchable / "inner" / "photo-directory")
+    write_raceinfo(install, "photo-directory", str(written))
+
+    with locked(unsearchable):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(written, unsearchable)
+        )
 
 
 @not_as_root
