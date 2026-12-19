@@ -448,9 +448,9 @@ def _car_photo_folder_unset(rows):
 
 
 def _found(path: Path) -> bool:
-    """Whether `path`, in the config dir, is found, or cannot be told apart
-    from absent. `Path.exists()` answers False for a path in a folder this
-    server's user cannot open too, which stops the run here instead (#796)."""
+    """True when `path.stat()` succeeds; False for any other OSError,
+    including not found; raises CommandError on PermissionError, for which
+    `Path.exists()` answers False (#796)."""
     try:
         path.stat()
     except PermissionError:
