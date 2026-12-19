@@ -1,6 +1,7 @@
 """`manage.py migrate_from_php` (#763): a PHP install's events, roles and
 files, from each installer's layout (`php_layouts`)."""
 
+import contextlib
 import io
 import json
 import os
@@ -65,6 +66,30 @@ def written_state(settings):
         list(Role.objects.values_list("name", "password_hash", "permissions")),
         files(settings.DATA_DIR),
         files(settings.CONFIG_DIR),
+    )
+
+
+not_as_root = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a folder whatever its mode"
+)
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """The folder with every mode bit taken off, its mode given back after so
+    that `tmp_path` can be removed."""
+    mode = folder.stat().st_mode & 0o7777
+    folder.chmod(0)
+    try:
+        yield
+    finally:
+        folder.chmod(mode)
+
+
+def cannot_read(path, folder):
+    return (
+        f"this server's user cannot read {path}: check the owner and mode of"
+        f" {folder} and of the folders above it"
     )
 
 
@@ -478,6 +503,63 @@ def test_without_config_roles_the_roles_stay(tmp_path):
         " server has"
     ) in out.splitlines()
     assert list(Role.objects.values_list("name", "password_hash")) == before
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_a_config_folder_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, settings, layout, args
+):
+    """`Path.exists()` answers False in a folder the server's user cannot
+    open (#796). The first file looked for there is `config-database.inc`."""
+    install = php_install(tmp_path, layout)
+    before = written_state(settings)
+
+    with locked(install.config_dir):
+        message = refused(install, *args)
+
+    assert message == cannot_read(
+        install.config_dir / "config-database.inc", install.config_dir
+    )
+    assert written_state(settings) == before
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("name", ["config-roles.inc", "config-url", "settings.lock"])
+def test_each_config_file_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, settings, name, args
+):
+    """Each other file of the config folder the run looks for, as a link
+    into a folder the server's user cannot open, which `Path.exists()` and
+    `Path.is_file()` answer as no file (#796)."""
+    install = php_install(tmp_path, "debian")
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    link = install.config_dir / name
+    if link.exists():
+        link.rename(folder / name)
+    else:
+        (folder / name).write_text("")
+    link.symlink_to(folder / name)
+    before = written_state(settings)
+
+    with locked(folder):
+        message = refused(install, *args)
+
+    assert message == cannot_read(link, folder)
+    assert written_state(settings) == before
+
+
+def test_a_config_url_folder_is_not_read(tmp_path, django_config_dir):
+    install = php_install(tmp_path, "debian")
+    (install.config_dir / "config-url").mkdir()
+
+    out = migrate(install)
+
+    assert not [line for line in out.splitlines() if line.startswith("config-url")]
+    assert not (django_config_dir / "config-url").exists()
 
 
 def test_config_url_is_copied_and_a_settings_lock_is_named(tmp_path, django_config_dir):
