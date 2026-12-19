@@ -71,7 +71,14 @@ def _stored_secret_key(config_dir):
     if not path.exists():
         # Two processes can start at once, as runserver's reloader does. Each
         # writes a complete key to its own file, and only the first link wins.
-        fd, temp = tempfile.mkstemp(dir=config_dir)
+        # A folder the server's user cannot search reads as one with no key.
+        try:
+            fd, temp = tempfile.mkstemp(dir=config_dir)
+        except PermissionError:
+            raise ImproperlyConfigured(
+                f"this server's user cannot write to {config_dir}: check the"
+                f" owner and mode of {config_dir} and of the folders above it"
+            ) from None
         try:
             with os.fdopen(fd, "w") as f:
                 f.write(get_random_secret_key())

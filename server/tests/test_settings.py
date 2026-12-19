@@ -2,6 +2,8 @@ import os
 import re
 import runpy
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -9,6 +11,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 import derbynet.settings
+from tests.file_modes import locked, not_as_root
 
 
 def test_secret_key_is_generated_once_with_mode_0600(load_settings, tmp_path):
@@ -273,6 +276,69 @@ def test_empty_stored_secret_key_is_rejected(load_settings, tmp_path):
 
     with pytest.raises(ImproperlyConfigured, match="secret_key.*empty"):
         load_settings()
+
+
+def manage_py_check(tmp_path, config_dir):
+    """`manage.py check` in a subprocess, as a user runs a command, with no
+    `DJANGO_SECRET_KEY`: settings.py is read afresh there, where this
+    process has it read once."""
+    return subprocess.run(
+        [sys.executable, "manage.py", "check"],
+        cwd=Path(derbynet.settings.__file__).resolve().parents[1],
+        # Only these, so that a Postgres run's DATABASE_URL stays out.
+        env={
+            "DERBYNET_DATA_DIR": str(tmp_path / "data"),
+            "DERBYNET_CONFIG_DIR": str(config_dir),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@not_as_root
+@pytest.mark.parametrize(
+    "mode, key",
+    [
+        # Read and searched, not written, with no key yet.
+        (0o500, False),
+        # Not searched, so that a key there reads as none.
+        (0, True),
+    ],
+)
+def test_a_config_dir_it_cannot_write_a_key_to_is_named(tmp_path, mode, key):
+    """The traceback's last line, an `ImproperlyConfigured`, names the
+    folder, in place of the `PermissionError` from `tempfile.mkstemp`
+    (#799), and nothing is written."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    if key:
+        (config_dir / "secret_key").write_text("an earlier key")
+
+    with locked(config_dir, mode):
+        done = manage_py_check(tmp_path, config_dir)
+
+    assert done.stderr.splitlines()[-1:] == [
+        "django.core.exceptions.ImproperlyConfigured: this server's user"
+        f" cannot write to {config_dir}: check the owner and mode of"
+        f" {config_dir} and of the folders above it"
+    ], done.stderr
+    assert done.returncode == 1
+    assert "PermissionError" not in done.stderr
+    assert [p.name for p in config_dir.iterdir()] == (["secret_key"] if key else [])
+
+
+@not_as_root
+def test_a_config_dir_it_cannot_write_keeps_the_key_it_holds(tmp_path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "secret_key").write_text("an earlier key")
+
+    with locked(config_dir, 0o500):
+        done = manage_py_check(tmp_path, config_dir)
+
+    assert done.returncode == 0, done.stderr
+    assert [p.name for p in config_dir.iterdir()] == ["secret_key"]
 
 
 def test_static_root_comes_from_the_environment(load_settings, tmp_path):

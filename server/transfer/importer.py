@@ -227,14 +227,21 @@ def _unpack(path: Path, into: Path) -> Path:
 
 def tree_files(source: Path) -> list[Path]:
     """The regular files under `source`, reached through no link, that
-    `copy_tree` copies."""
+    `copy_tree` copies. Raises PermissionError for a folder under `source`
+    that this server's user cannot open, which `os.walk` skips unless told
+    to raise (#799); a missing `source` holds none."""
     files = []
-    for parent, _dirs, names in os.walk(source):
+    for parent, _dirs, names in os.walk(source, onerror=_raise_denied):
         for name in names:
             path = Path(parent) / name
             if not path.is_symlink() and path.is_file():
                 files.append(path)
     return files
+
+
+def _raise_denied(error: OSError):
+    if isinstance(error, PermissionError):
+        raise error
 
 
 def copy_tree(source: Path, target: Path, *, keep: bool = False) -> int:

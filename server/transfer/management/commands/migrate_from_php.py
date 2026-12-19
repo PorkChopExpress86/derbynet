@@ -216,7 +216,11 @@ class Command(BaseCommand):
         folder = self.config_dir / "kiosks"
         if not folder.is_dir():
             return []
-        return sorted(p.name for p in folder.iterdir() if p.name.endswith(".kiosk"))
+        try:
+            names = [p.name for p in folder.iterdir()]
+        except PermissionError:
+            raise _cannot_read(folder, folder) from None
+        return sorted(name for name in names if name.endswith(".kiosk"))
 
     def _show_event(self, plan):
         action = (
@@ -230,7 +234,7 @@ class Command(BaseCommand):
         )
         for folder in plan.folders.values():
             where = (
-                f"{folder.path}, {len(tree_files(folder.path))} files"
+                f"{folder.path}, {_count_files(folder.path)} files"
                 if folder.path
                 else "nothing to copy"
             )
@@ -241,9 +245,7 @@ class Command(BaseCommand):
         for media in (*own_photos, *EVENT_MEDIA):
             source = plan.found.folder / media
             if source.is_dir():
-                self.stdout.write(
-                    f"  {media}/: {source}, {len(tree_files(source))} files"
-                )
+                self.stdout.write(f"  {media}/: {source}, {_count_files(source)} files")
         for scene in plan.custom_scenes:
             self.stdout.write(f"  {scene}")
 
@@ -273,11 +275,15 @@ class Command(BaseCommand):
             source = self.config_dir / media
             if source.is_dir():
                 self.stdout.write(
-                    f"shared {media}/: {source}, {len(tree_files(source))} files"
+                    f"shared {media}/: {source}, {_count_files(source)} files"
                 )
         url = self.config_dir / "config-url"
         if _found(url) and url.is_file():
-            self.stdout.write(f"config-url: {url.read_text().strip()!r}")
+            try:
+                text = url.read_text()
+            except PermissionError:
+                raise _cannot_read(url, url) from None
+            self.stdout.write(f"config-url: {text.strip()!r}")
         if _found(self.config_dir / "settings.lock"):
             self.stdout.write(
                 "settings.lock: found. Set DERBYNET_LOCK_SETTINGS=1 in this"
@@ -382,7 +388,7 @@ class Command(BaseCommand):
             target = settings.CONFIG_DIR / media
             copied = copy_tree(source, target, keep=True)
             if source.is_dir():
-                kept = len(tree_files(source)) - copied
+                kept = _count_files(source) - copied
                 self.stdout.write(
                     f"shared {media}/: {copied} files to {target}, {kept} kept"
                     " as this server has them"
@@ -454,13 +460,27 @@ def _found(path: Path) -> bool:
     try:
         path.stat()
     except PermissionError:
-        raise CommandError(
-            f"this server's user cannot read {path}: check the owner and mode"
-            f" of {path.resolve().parent} and of the folders above it"
-        ) from None
+        raise _cannot_read(path, path.resolve().parent) from None
     except OSError:
         return False
     return True
+
+
+def _count_files(source: Path) -> int:
+    """`tree_files(source)`'s count; CommandError for a folder under
+    `source` that this server's user cannot open (#799)."""
+    try:
+        return len(tree_files(source))
+    except PermissionError as error:
+        folder = Path(error.filename)
+        raise _cannot_read(folder, folder) from None
+
+
+def _cannot_read(path: Path, folder: Path) -> CommandError:
+    return CommandError(
+        f"this server's user cannot read {path}: check the owner and mode"
+        f" of {folder} and of the folders above it"
+    )
 
 
 def _same_folder(a: Path, b: Path) -> bool:

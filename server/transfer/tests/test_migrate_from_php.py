@@ -1,12 +1,13 @@
 """`manage.py migrate_from_php` (#763): a PHP install's events, roles and
 files, from each installer's layout (`php_layouts`)."""
 
-import contextlib
 import io
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ from accounts.services import change_password
 from core.models import Event, RaceSettings, RaceState, SiteState
 from core.services import event_dir, new_event
 from roster.models import Racer
+from tests.file_modes import locked, not_as_root
+from transfer.importer import copy_tree, tree_files
 
 from .php_layouts import LAYOUTS, config_database, php_install
 
@@ -69,28 +72,67 @@ def written_state(settings):
     )
 
 
-not_as_root = pytest.mark.skipif(
-    os.geteuid() == 0, reason="root reads a folder whatever its mode"
-)
-
-
-@contextlib.contextmanager
-def locked(folder):
-    """The folder with every mode bit taken off, its mode given back after so
-    that `tmp_path` can be removed."""
-    mode = folder.stat().st_mode & 0o7777
-    folder.chmod(0)
-    try:
-        yield
-    finally:
-        folder.chmod(mode)
-
-
 def cannot_read(path, folder):
     return (
         f"this server's user cannot read {path}: check the owner and mode of"
         f" {folder} and of the folders above it"
     )
+
+
+def manage_py(data_dir, config_dir, *args):
+    """`manage.py` in a subprocess, as a user runs it, on a SQLite server
+    whose folders are `data_dir` and `config_dir`."""
+    return subprocess.run(
+        [sys.executable, "manage.py", *args],
+        cwd=Path(__file__).resolve().parents[2],
+        # Only these, so that a Postgres run's DATABASE_URL stays out.
+        env={
+            "DJANGO_SECRET_KEY": "test",
+            "DERBYNET_DATA_DIR": str(data_dir),
+            "DERBYNET_CONFIG_DIR": str(config_dir),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@pytest.fixture(scope="module")
+def migrated(tmp_path_factory):
+    """A migrated SQLite file, made once, for the `manage.py` runs."""
+    folder = tmp_path_factory.mktemp("migrated")
+    done = manage_py(folder, folder, "migrate", "-v", "0")
+    assert done.returncode == 0, done.stderr
+    return folder / "derbynet.sqlite3"
+
+
+def stops_and_writes_nothing(tmp_path, migrated, install, args, message):
+    """`manage.py migrate_from_php` on `install` exits 1, its stderr
+    `CommandError: ` and `message` in one line after the warnings for v10's
+    custom kiosk page, and its server's files, the database's among them,
+    stay as they were."""
+    data_dir = tmp_path / "django-data"
+    data_dir.mkdir()
+    shutil.copyfile(migrated, data_dir / "derbynet.sqlite3")
+    config_dir = tmp_path / "django-config"
+    before_data, before_config = files(data_dir), files(config_dir)
+
+    done = manage_py(
+        data_dir,
+        config_dir,
+        "migrate_from_php",
+        str(install.config_dir),
+        "--data-dir",
+        str(install.data_dir),
+        *args,
+    )
+
+    warning = "Kiosk page 'local/kiosks/feedback.kiosk' is not a built-in page;"
+    lines = [line for line in done.stderr.splitlines() if not line.startswith(warning)]
+    assert lines == [f"CommandError: {message}"], done.stdout + done.stderr
+    assert done.returncode == 1
+    assert files(data_dir) == before_data
+    assert files(config_dir) == before_config
 
 
 def logs_in(client, name, password):
@@ -560,6 +602,103 @@ def test_a_config_url_folder_is_not_read(tmp_path, django_config_dir):
 
     assert not [line for line in out.splitlines() if line.startswith("config-url")]
     assert not (django_config_dir / "config-url").exists()
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_config_url_it_cannot_read_stops_and_writes_nothing(tmp_path, migrated, args):
+    """The file, with no mode bits, in a config folder the server's user
+    reads, so that `stat` finds it and only its read fails (#799)."""
+    install = php_install(tmp_path, "debian")
+    url = install.config_dir / "config-url"
+    url.write_text("https://derby.example.org/\n")
+
+    with locked(url):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(url, url)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_kiosks_folder_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, args
+):
+    """`kiosks/`, with no mode bits, in a config folder the server's user
+    reads (#799)."""
+    install = php_install(tmp_path, "debian")
+    kiosks = install.config_dir / "kiosks"
+    kiosks.mkdir()
+    (kiosks / "fireworks.kiosk").write_text("")
+
+    with locked(kiosks):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(kiosks, kiosks)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_shared_imagery_folder_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, args
+):
+    """The config folder's `imagery/`, with no mode bits, which `os.walk`
+    skips unless told to raise (#799)."""
+    install = php_install(tmp_path, "debian")
+    imagery = install.config_dir / "imagery"
+
+    with locked(imagery):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(imagery, imagery)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "folder",
+    [
+        # `_show_event`'s count of a `RaceInfo` folder.
+        ("data", "videos", "2023", "Pack 1"),
+        # `_show_event`'s count of the event folder's own.
+        ("data", "2023", "Pack 1", "imagery"),
+        # A folder `os.walk` reaches below the shared `imagery/`.
+        ("local", "imagery", "old"),
+    ],
+)
+def test_each_folder_of_files_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, folder, args
+):
+    """Each other count of `tree_files` (#799)."""
+    install = php_install(tmp_path, "debian")
+    path = install.config_dir.parent.joinpath(*folder)
+    path.mkdir(exist_ok=True)
+
+    with locked(path):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(path, path)
+        )
+
+
+@not_as_root
+def test_tree_files_and_copy_tree_stop_at_a_folder_they_cannot_open(tmp_path):
+    """A missing folder holds no files, as `os.walk` gives none for it; a
+    folder below that cannot be opened raises before `copy_tree` copies a
+    file (#799)."""
+    source = tmp_path / "source"
+    (source / "locked").mkdir(parents=True)
+    (source / "a.png").write_bytes(b"a")
+    target = tmp_path / "target"
+
+    assert tree_files(tmp_path / "missing") == []
+    assert copy_tree(tmp_path / "missing", target) == 0
+    with locked(source / "locked"):
+        with pytest.raises(PermissionError) as raised:
+            tree_files(source)
+        assert raised.value.filename == str(source / "locked")
+        with pytest.raises(PermissionError):
+            copy_tree(source, target)
+    assert not target.exists()
 
 
 def test_config_url_is_copied_and_a_settings_lock_is_named(tmp_path, django_config_dir):
