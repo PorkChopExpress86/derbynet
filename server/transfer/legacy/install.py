@@ -188,16 +188,18 @@ def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
 def find_events(data_dir: Path) -> list[FoundEvent]:
     """`list_standard_configs()` (`website/inc/standard-configs.inc:77-109`):
     each event folder under `data_dir`, at any depth, below which nothing
-    more is looked for, in `compare_by_relpath()` order. A folder it walks
-    that this server's user cannot list, or can list but not search,
-    raises a `PermissionError` that names it, where PHP leaves it out
-    (D168). So does a database file that is there and cannot be read, in a
-    folder with `racers` and `cars` and no database it can read (#802). A
-    folder with no `racers` or `cars` folder it can read, or whose database
-    names are missing or a link to nothing, is no event and is walked on
-    with no line, as PHP's is. A folder is walked once, so an event that
-    links reach twice is found once and a link loop ends, where PHP follows
-    links with no such guard (D166).
+    more is looked for, in `compare_by_relpath()` order. A folder it walks,
+    which is `data_dir` and every folder under it except those inside an
+    event folder, that this server's user cannot list, or can list but not
+    search, raises a `PermissionError` that names it, where PHP leaves it
+    out (D168). So does a database file that is there and cannot be read,
+    in a folder with `racers` and `cars` and no database it can read
+    (#802). A folder with no `racers` or `cars` folder it can read, or whose
+    database names are missing or a link to nothing, is no event and is
+    walked on, as PHP's is, with no line for the folder itself: a `racers`
+    folder it cannot read is walked in turn and raises, naming `racers`. A
+    folder is walked once, so an event that links reach twice is found once
+    and a link loop ends, where PHP follows links with no such guard (D166).
     """
     found, seen = [], set()
 
