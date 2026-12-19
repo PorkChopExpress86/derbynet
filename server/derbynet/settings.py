@@ -89,7 +89,14 @@ def _stored_secret_key(config_dir):
             pass
         finally:
             os.unlink(temp)
-    key = path.read_text().strip()
+    try:
+        key = path.read_text().strip()
+    except PermissionError:
+        # #802: a key the user finds and cannot read.
+        raise ImproperlyConfigured(
+            f"this server's user cannot read {path}: check the owner and mode"
+            f" of {path} and of the folders above it"
+        ) from None
     if not key:
         raise ImproperlyConfigured(
             f"{path} is empty. Delete it to generate a new key, "

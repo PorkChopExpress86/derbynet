@@ -309,6 +309,32 @@ def test_a_config_dir_it_cannot_write_a_key_to_is_named(tmp_path, mode, key):
 
 
 @not_as_root
+def test_a_secret_key_it_cannot_read_is_named(tmp_path):
+    """`manage.py check`, with no `DJANGO_SECRET_KEY`, in a subprocess, on a
+    key file with no mode bits in a config folder the server's user reads:
+    the traceback's last line, an `ImproperlyConfigured`, names the file, in
+    place of the `PermissionError` from `read_text`, and the key stays as it
+    was (#802)."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    key = config_dir / "secret_key"
+    key.write_text("an earlier key")
+
+    with locked(key):
+        done = manage_py(tmp_path / "data", config_dir, "check", secret_key=False)
+
+    assert done.stderr.splitlines()[-1:] == [
+        "django.core.exceptions.ImproperlyConfigured: this server's user cannot"
+        f" read {key}: check the owner and mode of {key} and of the folders"
+        " above it"
+    ], done.stderr
+    assert done.returncode == 1
+    assert "PermissionError" not in done.stderr
+    assert [p.name for p in config_dir.iterdir()] == ["secret_key"]
+    assert key.read_text() == "an earlier key"
+
+
+@not_as_root
 def test_a_config_dir_it_cannot_write_keeps_the_key_it_holds(tmp_path):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
