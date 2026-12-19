@@ -8,6 +8,7 @@ caller accepts violations. The event's files go into a new folder, which the
 commit switches the event to (`legacy.folders`).
 """
 
+import errno
 import os
 import shutil
 import stat
@@ -231,7 +232,8 @@ def tree_files(source: Path) -> list[Path]:
     `copy_tree` copies. Raises PermissionError for a folder under `source`
     that this server's user cannot list, which `os.walk` skips unless told
     to raise, or can list but not search, where `Path.is_file` reads each
-    file as none (#799); a missing `source` holds none."""
+    file as none (#799), and for a file it cannot read, before `copy_tree`
+    copies one (#802); a missing `source` holds none."""
     files = []
     for parent, _dirs, names in os.walk(source, onerror=_raise_denied):
         for name in names:
@@ -244,6 +246,10 @@ def tree_files(source: Path) -> list[Path]:
                 # Gone since `os.walk` listed it.
                 continue
             if stat.S_ISREG(mode):
+                if not os.access(path, os.R_OK):
+                    raise PermissionError(
+                        errno.EACCES, os.strerror(errno.EACCES), str(path)
+                    )
                 files.append(path)
     return files
 

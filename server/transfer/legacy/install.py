@@ -7,6 +7,7 @@ server had open by the tail of the path PHP wrote, and `OldRoot` moves a
 folder PHP named under the old data dir to the same place under the new one.
 """
 
+import errno
 import functools
 import os
 import re
@@ -183,10 +184,13 @@ def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
 def find_events(data_dir: Path) -> list[FoundEvent]:
     """`list_standard_configs()` (`website/inc/standard-configs.inc:77-109`):
     each event folder under `data_dir`, at any depth, below which nothing
-    more is looked for, in `compare_by_relpath()` order. A folder that cannot
-    be read is left out. A folder is walked once, so an event that links
-    reach twice is found once and a link loop ends, where PHP follows links
-    with no such guard (D166).
+    more is looked for, in `compare_by_relpath()`
+    (`website/inc/standard-configs.inc:35-50`) order. A folder that this
+    server's user cannot list, or can list but not search, raises a
+    `PermissionError` that names it, where PHP leaves it out (#802): an
+    import is meant to bring every event over. A folder is walked once, so
+    an event that links reach twice is found once and a link loop ends,
+    where PHP follows links with no such guard (D166).
     """
     found, seen = [], set()
 
@@ -207,8 +211,15 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
                 return
             seen.add(real)
             entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+        except PermissionError:
+            # #802, where `website/inc/standard-configs.inc:82` tests
+            # `is_readable()`.
+            raise
         except OSError:
             return
+        if not os.access(folder, os.X_OK):
+            # #802: listed, but no name in it can be read.
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
         for entry in entries:
             # A file's scandir fails, so it is walked no further.
             walk(Path(entry.path), (*relpath, entry.name))
