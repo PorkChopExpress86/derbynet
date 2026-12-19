@@ -330,7 +330,8 @@ def test_find_events_raises_for_a_folder_or_database_it_cannot_read(
     tmp_path, folder, mode
 ):
     """Where `list_standard_configs()` leaves it out
-    (`website/inc/standard-configs.inc:77-109`, D168)."""
+    (`website/inc/standard-configs.inc:77-109`): D168 for a folder, #802 for
+    a database."""
     _event(tmp_path, "2022", "Pack 1")
     _event(tmp_path, "2023", "Pack 2")
     path = tmp_path.joinpath(*folder)
@@ -360,7 +361,7 @@ def test_find_events_reads_an_event_folder_it_can_search_but_not_list(tmp_path):
 def test_find_events_raises_for_a_folder_s_own_name_database_it_cannot_read(tmp_path):
     """`<folder name>.sqlite3`, the name `has_database_file()` tries second
     (`website/inc/standard-configs.inc:6-19`), with no `derbynet.sqlite3`
-    beside it (D168)."""
+    beside it (#802)."""
     folder = _event(tmp_path, "2023", "Pack 2", database="Pack 2.sqlite3")
 
     with locked(folder / "Pack 2.sqlite3"):
@@ -374,7 +375,7 @@ def test_find_events_raises_for_a_folder_s_own_name_database_it_cannot_read(tmp_
 def test_find_events_takes_the_database_it_can_read_of_the_two(tmp_path):
     """`has_database_file()` passes over a `derbynet.sqlite3` it cannot read
     to `<folder name>.sqlite3` (`website/inc/standard-configs.inc:6-19`), so
-    nothing stops (D168)."""
+    nothing stops (#802)."""
     folder = _event(tmp_path, "2023", "Pack 2")
     (folder / "Pack 2.sqlite3").write_bytes(b"")
 
@@ -382,6 +383,16 @@ def test_find_events_takes_the_database_it_can_read_of_the_two(tmp_path):
         [event] = find_events(tmp_path)
 
     assert event.database == folder / "Pack 2.sqlite3"
+
+
+def test_find_events_reads_a_database_link_to_nothing_as_no_event(tmp_path):
+    """`has_database_file()`'s `file_exists()` is false for a link to
+    nothing (`website/inc/standard-configs.inc:6-19`), so the folder is no
+    event and nothing stops (#802 leaves it out)."""
+    folder = _event(tmp_path, "2023", "Pack 2", database=None)
+    (folder / "derbynet.sqlite3").symlink_to(tmp_path / "gone.sqlite3")
+
+    assert find_events(tmp_path) == []
 
 
 def test_the_path_as_written_names_its_event(tmp_path):

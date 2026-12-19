@@ -188,14 +188,16 @@ def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
 def find_events(data_dir: Path) -> list[FoundEvent]:
     """`list_standard_configs()` (`website/inc/standard-configs.inc:77-109`):
     each event folder under `data_dir`, at any depth, below which nothing
-    more is looked for, in `compare_by_relpath()` order. A folder that cannot
-    be listed, or can be listed but not searched, by this server's user
-    raises a `PermissionError` that names it, and so does a database file
-    that is there and cannot be read, in a folder with `racers` and `cars`
-    and no database it can read: PHP leaves both out, and no event is
-    dropped without a word (D168, #802). A folder is walked once, so an
-    event that links reach twice is found once and a link loop ends, where
-    PHP follows links with no such guard (D166).
+    more is looked for, in `compare_by_relpath()` order. A folder it walks
+    that this server's user cannot list, or can list but not search,
+    raises a `PermissionError` that names it, where PHP leaves it out
+    (D168). So does a database file that is there and cannot be read, in a
+    folder with `racers` and `cars` and no database it can read (#802). A
+    folder with no `racers` or `cars` folder it can read, or whose database
+    names are missing or a link to nothing, is no event and is walked on
+    with no line, as PHP's is. A folder is walked once, so an event that
+    links reach twice is found once and a link loop ends, where PHP follows
+    links with no such guard (D166).
     """
     found, seen = [], set()
 
@@ -211,7 +213,7 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
                 return
             there = [path for path in _database_names(folder) if path.exists()]
             if there:
-                # D168, where `has_database_file()` reads it as no event.
+                # #802, where `has_database_file()` reads it as no event.
                 raise PermissionError(
                     errno.EACCES, os.strerror(errno.EACCES), str(there[0])
                 )
@@ -223,8 +225,10 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
             seen.add(real)
             entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
         except PermissionError:
-            # D168, where `website/inc/standard-configs.inc:82` tests
-            # `is_readable()`; raised ahead of the OSError a file gives.
+            # D168, where PHP tests `is_readable()`: for the data dir at
+            # `website/inc/standard-configs.inc:98`, below it at
+            # `website/inc/standard-configs.inc:82`. Raised ahead of the
+            # OSError a file gives.
             raise
         except OSError:
             return

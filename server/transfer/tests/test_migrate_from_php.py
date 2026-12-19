@@ -826,7 +826,7 @@ def test_each_path_it_can_read_imports_as_it_does_unlocked(
     tmp_path, migrated, path, mode, config_database, args
 ):
     """The run prints and writes what it does with the path at its own mode
-    (D168)."""
+    (#802)."""
     install = install_for(tmp_path, config_database)
     (install.config_dir / "kiosks").mkdir()
     (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
@@ -890,7 +890,7 @@ def test_a_kiosks_folder_it_cannot_search_in_the_data_folder_stops_and_writes_no
         ("data", "2023", "Pack 1", "imagery", "emblem.png"),
         ("data", "2023", "Pack 1", "slides", "01-welcome.jpg"),
         # `find_events`' read of an event's only database, the past event's
-        # and the active one's (D168).
+        # and the active one's (#802).
         ("data", "2022", "Webelos", "derbynet.sqlite3"),
         ("data", "2023", "Pack 1", "derbynet.sqlite3"),
     ],
@@ -901,8 +901,8 @@ def test_each_file_it_cannot_read_stops_and_writes_nothing(
 ):
     """A file with no mode bits in a folder the server's user reads: one
     `tree_files` counted, and `copy_tree` then failed to copy in a
-    traceback after the events were written (#802), or an event's only
-    database, which `find_events` left out (D168)."""
+    traceback after the events were written, or an event's only database,
+    which `find_events` left out (#802)."""
     install = install_for(tmp_path, config_database)
     path = install.config_dir.parent.joinpath(*file)
     path.touch()
@@ -910,6 +910,31 @@ def test_each_file_it_cannot_read_stops_and_writes_nothing(
     with locked(path):
         stops_and_writes_nothing(
             tmp_path, migrated, install, args, cannot_read(path, path)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+def test_an_event_s_own_name_database_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, config_database, args
+):
+    """`<folder name>.sqlite3`, the name `has_database_file()` tries second
+    (`website/inc/standard-configs.inc:6-19`), in the past event's folder
+    with no `derbynet.sqlite3`, which `find_events` left out (#802)."""
+    install = install_for(tmp_path, config_database)
+    webelos = install.data_dir / "2022" / "Webelos"
+    (webelos / "derbynet.sqlite3").rename(webelos / "Webelos.sqlite3")
+
+    with locked(webelos / "Webelos.sqlite3"):
+        stops_and_writes_nothing(
+            tmp_path,
+            migrated,
+            install,
+            args,
+            cannot_read(webelos / "Webelos.sqlite3", webelos / "Webelos.sqlite3"),
         )
 
 
