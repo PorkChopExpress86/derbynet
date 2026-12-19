@@ -144,7 +144,7 @@ class Command(BaseCommand):
         )
         config = self.config_dir / "config-database.inc"
         old_root = active = None
-        if config.exists():
+        if _present(config):
             sqlite_path = read_sqlite_path(config)
             match = match_active(sqlite_path, found)
             active, old_root = match.event, match.old_root
@@ -249,7 +249,7 @@ class Command(BaseCommand):
 
     def _show_roles(self, plans, dry_run):
         roles = self.config_dir / "config-roles.inc"
-        if not roles.exists():
+        if not _present(roles):
             self.stdout.write(f"no {roles}: keeping the roles this server has")
             return
         earlier = next((plan.name for plan in plans if plan.exists), None)
@@ -276,9 +276,9 @@ class Command(BaseCommand):
                     f"shared {media}/: {source}, {len(tree_files(source))} files"
                 )
         url = self.config_dir / "config-url"
-        if url.is_file():
+        if _present(url) and url.is_file():
             self.stdout.write(f"config-url: {url.read_text().strip()!r}")
-        if (self.config_dir / "settings.lock").exists():
+        if _present(self.config_dir / "settings.lock"):
             self.stdout.write(
                 "settings.lock: found. Set DERBYNET_LOCK_SETTINGS=1 in this"
                 " server's environment to lock the settings, as it did."
@@ -301,7 +301,7 @@ class Command(BaseCommand):
 
     def _import_roles(self, plans):
         roles = self.config_dir / "config-roles.inc"
-        if roles.exists() and not any(plan.exists for plan in plans):
+        if _present(roles) and not any(plan.exists for plan in plans):
             self.stdout.write(f"roles from {roles}:")
             call_command("import_roles", str(roles), stdout=self.stdout)
 
@@ -443,6 +443,22 @@ def _car_photo_folder_unset(rows):
         max(found, key=lambda row: values.id_order(row["raceinfoid"]))["itemvalue"]
         is None
     )
+
+
+def _present(path: Path) -> bool:
+    """Whether the config dir's file `path` is there. `Path.exists()` answers
+    False for a file in a folder this server's user cannot open too, which
+    stops the run here instead (#796)."""
+    try:
+        path.stat()
+    except PermissionError:
+        raise CommandError(
+            f"this server's user cannot read {path}: check the owner and mode"
+            f" of {path.resolve().parent} and of the folders above it"
+        ) from None
+    except OSError:
+        return False
+    return True
 
 
 def _same_folder(a: Path, b: Path) -> bool:
