@@ -328,8 +328,10 @@ printed. With `--pr N` it also refuses the file when no comment on PR N
 holds its text, line ends and the blanks at either end aside. #764's
 acceptance output went in such a comment, which no tool read, and had the
 lead not posted it, the body's quotes would have cited output no reviewer
-could see (#764 retro). The limit left: nothing checks that the body's
-quotes appear in the comment.
+could see (#764 retro). It refuses a file over the 65536 characters a
+GitHub comment holds, so longer output goes in several files, each checked
+and posted: #789's first draft held 89218. The limit left: nothing checks
+that the body's quotes appear in the comment.
 
 Given #556 (RANKING_ISSUE), `--check` also refuses a body that leaves out a
 module whose rank in plan/notes/deslop.md's top table, or whose row of
@@ -373,6 +375,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 MAX_LINES = 40
+MAX_COMMENT = 65536
 ASKS = re.compile(
     r"\b(?:in|to) (?:the|each|every) PR\b|\bthe PR (?:lists|names|says|records|shows|explains)\b"
     r"|\bPR (?:description|body)\b|\battach|\blink the run\b|\bevidence is the PR's\b",
@@ -1191,6 +1194,10 @@ def comment_findings(path: str | None, pr: str | None, head: str | None, chain,
         found += [f"a result no log at the head printed, {f}"
                   for f in unlogged_results(text, read_logs(logs), head, chain)]
     found = [f"in the comment, {line}" for line in found]
+    if len(raw) > MAX_COMMENT:
+        found.append(f"the comment runs {len(raw)} characters, over the {MAX_COMMENT} a GitHub "
+                     "comment holds: split it into several comment files, each checked with "
+                     "--comment and posted (#802 retro)")
     if pr and raw.replace("\r", "").strip() not in pr_comments(pr):
         found.append(f"no comment on PR #{pr} holds {path}: post it with `gh pr comment {pr} "
                      f"--repo PorkChopExpress86/derbynet --body-file {path}`")
