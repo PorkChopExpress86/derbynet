@@ -4,6 +4,7 @@ files, from each installer's layout (`php_layouts`)."""
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -704,6 +705,256 @@ def test_a_shared_imagery_subfolder_it_cannot_search_stops_and_writes_nothing(
         stops_and_writes_nothing(
             tmp_path, migrated, install, args, cannot_read(old, old)
         )
+
+
+def install_for(tmp_path, config_database, layout="debian"):
+    """`php_install`'s `layout`, without its `config-database.inc` when
+    `config_database` is false."""
+    install = php_install(tmp_path, layout)
+    if not config_database:
+        (install.config_dir / "config-database.inc").unlink()
+    return install
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+@pytest.mark.parametrize(
+    "folder, mode",
+    [
+        # The data dir and a year folder: not listed at 0o000 or 0o300,
+        # listed and not searched at 0o444 or 0o644; the past event's year
+        # and the active one's.
+        *(
+            pytest.param(folder, mode, id=f"{name}-{mode:#o}")
+            for folder, name in [("", "data dir"), ("2022", "2022"), ("2023", "2023")]
+            for mode in [0, 0o300, 0o444, 0o644]
+        ),
+        # The event folder itself, where `_database_file` reads no name; at
+        # 0o300 it does, and the run imports as at 0o700 (the test below).
+        *(
+            pytest.param(event, mode, id=f"{event}-{mode:#o}")
+            for event in ["2022/Webelos", "2023/Pack 1"]
+            for mode in [0, 0o444, 0o644]
+        ),
+    ],
+)
+def test_an_event_folder_or_one_above_it_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, folder, mode, config_database, args
+):
+    """`find_events` stops on the folder, where it left it out and the run
+    went on without the events below it, or stopped, when they held the
+    active event, on a line that did not name the folder (D168)."""
+    install = install_for(tmp_path, config_database)
+    path = install.data_dir / folder
+
+    with locked(path, mode):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(path, path)
+        )
+
+
+def run_on_a_server(tmp_path, migrated, install, args, server):
+    """`manage.py migrate_from_php` on `install`, for a server of its own in
+    `tmp_path / server`: its exit code, its stdout with that folder named
+    SERVER, and the files the run wrote there, the SQLite database's left
+    out; the token of each import folder's name is TOKEN in both."""
+    data_dir, config_dir = tmp_path / server / "data", tmp_path / server / "config"
+    data_dir.mkdir(parents=True)
+    config_dir.mkdir()
+    shutil.copyfile(migrated, data_dir / "derbynet.sqlite3")
+    done = manage_py(
+        data_dir,
+        config_dir,
+        "migrate_from_php",
+        str(install.config_dir),
+        "--data-dir",
+        str(install.data_dir),
+        *args,
+    )
+
+    def tokens_out(text):
+        return re.sub(r"\.import-\w+", ".import-TOKEN", text)
+
+    written = {
+        tokens_out(name): content
+        for name, content in files(data_dir).items()
+        if not name.startswith("derbynet.sqlite3")
+    }
+    stdout = tokens_out(done.stdout.replace(str(tmp_path / server), "SERVER"))
+    return done.returncode, stdout, written, files(config_dir)
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+@pytest.mark.parametrize(
+    "path, mode",
+    [
+        # An event folder it can search but not list: `_database_file` and
+        # `_has_subdirectory` reach each name they test by its path, and
+        # nothing lists an event folder.
+        *(
+            pytest.param(("data", *event), 0o300, id=f"{'/'.join(event)}-0o300")
+            for event in [("2022", "Webelos"), ("2023", "Pack 1")]
+        ),
+        # Folders and files it can read and not write.
+        *(
+            pytest.param(("data", *folder), 0o555, id=f"{'/'.join(folder)}-0o555")
+            for folder in [("2022",), ("2023", "Pack 1"), ("2023", "Pack 1", "racers")]
+        ),
+        *(
+            pytest.param(("data", *file), 0o444, id=f"{'/'.join(file)}-0o444")
+            for file in [
+                ("2023", "Pack 1", "racers", "head-101.jpg"),
+                ("2023", "Pack 1", "imagery", "emblem.png"),
+            ]
+        ),
+        # A `kiosks/` it can list but not search, in a config folder that is
+        # not the data folder: `_custom_pages` reads only its names.
+        *(
+            pytest.param(("local", "kiosks"), mode, id=f"local/kiosks-{mode:#o}")
+            for mode in [0o444, 0o644]
+        ),
+    ],
+)
+def test_each_path_it_can_read_imports_as_it_does_unlocked(
+    tmp_path, migrated, path, mode, config_database, args
+):
+    """The run prints and writes what it does with the path at its own mode
+    (#802)."""
+    install = install_for(tmp_path, config_database)
+    (install.config_dir / "kiosks").mkdir()
+    (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
+    readable = run_on_a_server(tmp_path, migrated, install, args, "readable")
+
+    with locked(install.config_dir.parent.joinpath(*path), mode):
+        unlisted = run_on_a_server(tmp_path, migrated, install, args, "locked")
+
+    assert unlisted[1].splitlines() == readable[1].splitlines()
+    assert unlisted == readable
+    assert readable[0] == 0
+    assert ": 2 event folders" in readable[1]
+    assert ("\nactive event: " in readable[1]) == config_database
+    assert bool(readable[2]) == (args == ())
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+@pytest.mark.parametrize("mode", [0o444, 0o644], ids=oct)
+def test_a_kiosks_folder_it_cannot_search_in_the_data_folder_stops_and_writes_nothing(
+    tmp_path, migrated, mode, config_database, args
+):
+    """In the Docker layout the config folder is the data folder, so
+    `find_events` walks its `kiosks/` too, which stops it where
+    `_custom_pages` alone would read the names
+    (`test_each_path_it_can_read_imports_as_it_does_unlocked`, D168)."""
+    install = install_for(tmp_path, config_database, "docker")
+    kiosks = install.config_dir / "kiosks"
+    kiosks.mkdir()
+    (kiosks / "fireworks.kiosk").write_text("")
+
+    with locked(kiosks, mode):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(kiosks, kiosks)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+@pytest.mark.parametrize(
+    "file",
+    [
+        # `_show_shared`'s counts of the shared folders.
+        ("local", "imagery", "shared.png"),
+        ("local", "slides", "shared-01.jpg"),
+        # `_show_event`'s count of a `RaceInfo` folder: the logs one, found
+        # nowhere, falls back to the event folder's own with or without
+        # config-database.inc.
+        ("data", "2023", "Pack 1", "logs", "timer.log"),
+        # A photo the import's photo step reads, and one only
+        # `_copy_photo_folders` copies, which the test makes.
+        ("data", "2023", "Pack 1", "racers", "head-101.jpg"),
+        ("data", "2023", "Pack 1", "racers", "unnamed.jpg"),
+        # `_show_event`'s counts of the event folder's own.
+        ("data", "2023", "Pack 1", "imagery", "emblem.png"),
+        ("data", "2023", "Pack 1", "slides", "01-welcome.jpg"),
+        # `find_events`' read of an event's only database, the past event's
+        # and the active one's (#802).
+        ("data", "2022", "Webelos", "derbynet.sqlite3"),
+        ("data", "2023", "Pack 1", "derbynet.sqlite3"),
+    ],
+    ids=lambda parts: "/".join(parts),
+)
+def test_each_file_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, file, config_database, args
+):
+    """A file with no mode bits in a folder the server's user reads: one
+    `tree_files` counted, and `copy_tree` then failed to copy in a
+    traceback after the events were written, or an event's only database,
+    which `find_events` left out (#802)."""
+    install = install_for(tmp_path, config_database)
+    path = install.config_dir.parent.joinpath(*file)
+    path.touch()
+
+    with locked(path):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(path, path)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+def test_an_event_s_own_name_database_it_cannot_read_stops_and_writes_nothing(
+    tmp_path, migrated, config_database, args
+):
+    """`<folder name>.sqlite3`, the name `has_database_file()` tries second
+    (`website/inc/standard-configs.inc:6-19`), in the past event's folder
+    with no `derbynet.sqlite3`, which `find_events` left out (#802)."""
+    install = install_for(tmp_path, config_database)
+    webelos = install.data_dir / "2022" / "Webelos"
+    (webelos / "derbynet.sqlite3").rename(webelos / "Webelos.sqlite3")
+
+    with locked(webelos / "Webelos.sqlite3"):
+        stops_and_writes_nothing(
+            tmp_path,
+            migrated,
+            install,
+            args,
+            cannot_read(webelos / "Webelos.sqlite3", webelos / "Webelos.sqlite3"),
+        )
+
+
+@not_as_root
+def test_tree_files_and_copy_tree_stop_at_a_file_they_cannot_read(tmp_path):
+    """A `PermissionError` that names the file, before `copy_tree` copies
+    a file (#802)."""
+    source = tmp_path / "source"
+    (source / "old").mkdir(parents=True)
+    (source / "a.png").write_bytes(b"a")
+    (source / "old" / "b.png").write_bytes(b"b")
+    target = tmp_path / "target"
+
+    with locked(source / "old" / "b.png"):
+        with pytest.raises(PermissionError) as raised:
+            tree_files(source)
+        assert raised.value.filename == str(source / "old" / "b.png")
+        with pytest.raises(PermissionError):
+            copy_tree(source, target)
+    assert not target.exists()
 
 
 def test_tree_files_and_copy_tree_find_no_files_in_a_missing_folder(tmp_path):

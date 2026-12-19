@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.file_modes import locked, not_as_root
 from transfer.legacy.install import (
     InstallError,
     OldRoot,
@@ -273,24 +274,15 @@ def test_find_events_sorts_as_compare_by_relpath(tmp_path):
     ]
 
 
-def test_an_unreadable_database_or_photo_folder_is_no_event(tmp_path):
-    """`has_database_file()` and `has_subdirectory()` take only what they can
-    read, and a `racers` that is a file is no folder
-    (`website/inc/standard-configs.inc:6-31`)."""
-    unreadable_db = _event(tmp_path, "2023", "Pack 1")
-    (unreadable_db / "derbynet.sqlite3").chmod(0)
-    unreadable_racers = _event(tmp_path, "2023", "Pack 2")
-    (unreadable_racers / "racers").chmod(0)
+def test_a_racers_or_cars_that_is_a_file_is_no_event(tmp_path):
+    """`has_subdirectory()` takes only a folder
+    (`website/inc/standard-configs.inc:23-31`)."""
     racers_file = _event(tmp_path, "2023", "Pack 3", racers=None)
     (racers_file / "racers").write_bytes(b"")
     cars_file = _event(tmp_path, "2023", "Pack 4", cars=None)
     (cars_file / "cars").write_bytes(b"")
     _event(tmp_path, "2023", "Pack 5")
-    try:
-        assert _relpaths(find_events(tmp_path)) == [("2023", "Pack 5")]
-    finally:
-        (unreadable_db / "derbynet.sqlite3").chmod(0o644)
-        (unreadable_racers / "racers").chmod(0o755)
+    assert _relpaths(find_events(tmp_path)) == [("2023", "Pack 5")]
 
 
 def test_find_events_follows_a_link_once(tmp_path):
@@ -307,15 +299,100 @@ def test_find_events_follows_a_link_once(tmp_path):
     assert _relpaths(find_events(data)) == [("2023", "Pack 1")]
 
 
-def test_an_unreadable_folder_is_left_out(tmp_path):
-    _event(tmp_path, "2023", "Pack 1")
-    hidden = tmp_path / "hidden"
-    _event(hidden, "Pack 2")
-    hidden.chmod(0)
-    try:
-        assert _relpaths(find_events(tmp_path)) == [("2023", "Pack 1")]
-    finally:
-        hidden.chmod(0o755)
+@not_as_root
+@pytest.mark.parametrize(
+    "folder, mode",
+    [
+        *(
+            pytest.param((), mode, id=f"data dir-{mode:#o}")
+            for mode in [0, 0o300, 0o444, 0o644]
+        ),
+        *(
+            pytest.param(("2023",), mode, id=f"2023-{mode:#o}")
+            for mode in [0, 0o300, 0o444, 0o644]
+        ),
+        *(
+            pytest.param(("2023", "Pack 2"), mode, id=f"2023/Pack 2-{mode:#o}")
+            for mode in [0, 0o444, 0o644]
+        ),
+        # No event, as `has_subdirectory()` reads it
+        # (`website/inc/standard-configs.inc:23-31`), so it is walked.
+        pytest.param(("2023", "Pack 2", "racers"), 0, id="2023/Pack 2/racers-0o0"),
+        # The database of a folder with `racers` and `cars`.
+        pytest.param(
+            ("2023", "Pack 2", "derbynet.sqlite3"),
+            0,
+            id="2023/Pack 2/derbynet.sqlite3-0o0",
+        ),
+    ],
+)
+def test_find_events_raises_for_a_folder_or_database_it_cannot_read(
+    tmp_path, folder, mode
+):
+    """Where `list_standard_configs()` leaves it out
+    (`website/inc/standard-configs.inc:77-109`): D168 for a folder, #802 for
+    a database."""
+    _event(tmp_path, "2022", "Pack 1")
+    _event(tmp_path, "2023", "Pack 2")
+    path = tmp_path.joinpath(*folder)
+
+    with locked(path, mode):
+        with pytest.raises(PermissionError) as raised:
+            find_events(tmp_path)
+
+    assert raised.value.filename == str(path)
+
+
+@not_as_root
+def test_find_events_reads_an_event_folder_it_can_search_but_not_list(tmp_path):
+    """`has_database_file()` and `has_subdirectory()` read names in it, and
+    nothing below an event is listed (`website/inc/standard-configs.inc:6-31`
+    and `website/inc/standard-configs.inc:77-80`, #802)."""
+    _event(tmp_path, "2022", "Pack 1")
+    folder = _event(tmp_path, "2023", "Pack 2")
+
+    with locked(folder, 0o300):
+        found = find_events(tmp_path)
+
+    assert _relpaths(found) == [("2023", "Pack 2"), ("2022", "Pack 1")]
+
+
+@not_as_root
+def test_find_events_raises_for_a_folder_s_own_name_database_it_cannot_read(tmp_path):
+    """`<folder name>.sqlite3`, the name `has_database_file()` tries second
+    (`website/inc/standard-configs.inc:6-19`), with no `derbynet.sqlite3`
+    beside it (#802)."""
+    folder = _event(tmp_path, "2023", "Pack 2", database="Pack 2.sqlite3")
+
+    with locked(folder / "Pack 2.sqlite3"):
+        with pytest.raises(PermissionError) as raised:
+            find_events(tmp_path)
+
+    assert raised.value.filename == str(folder / "Pack 2.sqlite3")
+
+
+@not_as_root
+def test_find_events_takes_the_database_it_can_read_of_the_two(tmp_path):
+    """`has_database_file()` passes over a `derbynet.sqlite3` it cannot read
+    to `<folder name>.sqlite3` (`website/inc/standard-configs.inc:6-19`), so
+    nothing stops (#802)."""
+    folder = _event(tmp_path, "2023", "Pack 2")
+    (folder / "Pack 2.sqlite3").write_bytes(b"")
+
+    with locked(folder / "derbynet.sqlite3"):
+        [event] = find_events(tmp_path)
+
+    assert event.database == folder / "Pack 2.sqlite3"
+
+
+def test_find_events_reads_a_database_link_to_nothing_as_no_event(tmp_path):
+    """`has_database_file()`'s `file_exists()` is false for a link to
+    nothing (`website/inc/standard-configs.inc:6-19`), so the folder is no
+    event and nothing stops (#802 leaves it out)."""
+    folder = _event(tmp_path, "2023", "Pack 2", database=None)
+    (folder / "derbynet.sqlite3").symlink_to(tmp_path / "gone.sqlite3")
+
+    assert find_events(tmp_path) == []
 
 
 def test_the_path_as_written_names_its_event(tmp_path):

@@ -137,14 +137,20 @@ class Command(BaseCommand):
     # What is there ------------------------------------------------------
 
     def _survey(self):
-        found = find_events(self.data_dir)
+        config = self.config_dir / "config-database.inc"
+        # Before find_events: where the config dir is the data dir and its
+        # user cannot search it, the stop names config-database.inc (#796).
+        has_config = _found(config)
+        try:
+            found = find_events(self.data_dir)
+        except PermissionError as error:
+            raise _cannot_open(error) from None
         self.stdout.write(
             f"PHP config dir {self.config_dir}, data dir {self.data_dir}:"
             f" {len(found)} event folders"
         )
-        config = self.config_dir / "config-database.inc"
         old_root = active = None
-        if _found(config):
+        if has_config:
             sqlite_path = read_sqlite_path(config)
             match = match_active(sqlite_path, found)
             active, old_root = match.event, match.old_root
@@ -468,12 +474,18 @@ def _found(path: Path) -> bool:
 
 def _count_files(source: Path) -> int:
     """`tree_files(source)`'s count; CommandError for a folder under
-    `source` that this server's user cannot open (#799)."""
+    `source` that this server's user cannot open (#799), or a file there
+    it cannot read (#802)."""
     try:
         return len(tree_files(source))
     except PermissionError as error:
-        folder = Path(error.filename)
-        raise _cannot_read(folder, folder) from None
+        raise _cannot_open(error) from None
+
+
+def _cannot_open(error: PermissionError) -> CommandError:
+    """`_cannot_read` for the folder or file `error` names."""
+    path = Path(error.filename)
+    return _cannot_read(path, path)
 
 
 def _cannot_read(path: Path, folder: Path) -> CommandError:
