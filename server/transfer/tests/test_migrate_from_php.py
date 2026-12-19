@@ -827,6 +827,10 @@ def test_an_event_folder_it_can_search_but_not_list_imports_as_at_700(
         # nowhere, falls back to the event folder's own with or without
         # config-database.inc.
         ("data", "2023", "Pack 1", "logs", "timer.log"),
+        # A photo the import's photo step reads, and one only
+        # `_copy_photo_folders` copies, which the test makes.
+        ("data", "2023", "Pack 1", "racers", "head-101.jpg"),
+        ("data", "2023", "Pack 1", "racers", "unnamed.jpg"),
         # `_show_event`'s counts of the event folder's own.
         ("data", "2023", "Pack 1", "imagery", "emblem.png"),
         ("data", "2023", "Pack 1", "slides", "01-welcome.jpg"),
@@ -841,6 +845,7 @@ def test_each_file_it_cannot_read_stops_and_writes_nothing(
     traceback after the events were written (#802)."""
     install = install_for(tmp_path, config_database)
     path = install.config_dir.parent.joinpath(*file)
+    path.touch()
 
     with locked(path):
         stops_and_writes_nothing(
