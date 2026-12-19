@@ -10,6 +10,7 @@ commit switches the event to (`legacy.folders`).
 
 import os
 import shutil
+import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -228,13 +229,21 @@ def _unpack(path: Path, into: Path) -> Path:
 def tree_files(source: Path) -> list[Path]:
     """The regular files under `source`, reached through no link, that
     `copy_tree` copies. Raises PermissionError for a folder under `source`
-    that this server's user cannot open, which `os.walk` skips unless told
-    to raise (#799); a missing `source` holds none."""
+    that this server's user cannot list, which `os.walk` skips unless told
+    to raise, or can list but not search, where `Path.is_file` reads each
+    file as none (#799); a missing `source` holds none."""
     files = []
     for parent, _dirs, names in os.walk(source, onerror=_raise_denied):
         for name in names:
             path = Path(parent) / name
-            if not path.is_symlink() and path.is_file():
+            try:
+                mode = path.lstat().st_mode
+            except PermissionError as error:
+                raise PermissionError(error.errno, error.strerror, parent) from None
+            except OSError:
+                # Gone since `os.walk` listed it.
+                continue
+            if stat.S_ISREG(mode):
                 files.append(path)
     return files
 
