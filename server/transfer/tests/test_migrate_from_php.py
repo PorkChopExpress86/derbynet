@@ -21,7 +21,7 @@ from roster.models import Racer
 from tests.file_modes import locked, manage_py, not_as_root
 from transfer.importer import copy_tree, tree_files
 
-from .php_layouts import LAYOUTS, config_database, php_install
+from .php_layouts import LAYOUTS, Layout, config_database, php_install
 
 pytestmark = pytest.mark.django_db
 
@@ -867,6 +867,122 @@ def test_a_kiosks_folder_it_cannot_search_in_the_data_folder_stops_and_writes_no
         )
 
 
+RACEINFO_KEYS = [
+    "photo-directory",
+    "car-photo-directory",
+    "video-directory",
+    "logs-directory",
+]
+
+
+def raceinfo_folder(install, key, place, *below):
+    """Pack 1's `key` folder, holding a file no other folder has: an
+    absolute path `outside` the data dir, or a path `under` it as the Debian
+    PHP wrote it, in `old/` of the event folder, which `find_events` does
+    not walk; `below` puts folders between `usb/` or `old/` and the
+    folder."""
+    pack = install.data_dir / "2023" / "Pack 1"
+    if place == "outside":
+        folder = install.tmp_path.joinpath("usb", *below, key)
+        written = str(folder)
+    else:
+        folder = pack.joinpath("old", *below, key)
+        written = install.written("2023", "Pack 1", "old", *below, key)
+    folder.mkdir(parents=True)
+    (folder / "only-here.jpg").write_bytes(b"only here")
+    with sqlite3.connect(pack / "derbynet.sqlite3") as connection:
+        connection.execute(
+            "UPDATE RaceInfo SET itemvalue = ? WHERE itemkey = ?", (written, key)
+        )
+    return folder
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("mode", [0, 0o444, 0o644], ids=oct)
+@pytest.mark.parametrize("place", ["outside", "under"])
+@pytest.mark.parametrize("key", RACEINFO_KEYS)
+def test_a_raceinfo_folder_under_one_it_cannot_search_stops_and_writes_nothing(
+    tmp_path, migrated, key, place, mode, args
+):
+    """`_locate` stops on a `RaceInfo` folder whose parent this server's
+    user cannot search, found as written or under the data dir, where it
+    read as not found and the run went on without the folder's files
+    (#805, D168)."""
+    install = php_install(tmp_path, "debian")
+    folder = raceinfo_folder(install, key, place)
+
+    with locked(folder.parent, mode):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(folder, folder.parent)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("place", ["outside", "under"])
+def test_the_stop_names_the_folder_above_that_it_cannot_search(
+    tmp_path, migrated, place, args
+):
+    """Where the folder above the parent cannot be searched, the line
+    names that folder, not the parent (#805)."""
+    install = php_install(tmp_path, "debian")
+    folder = raceinfo_folder(install, "logs-directory", place, "deep")
+    top = folder.parent.parent
+
+    with locked(top, 0o644):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(folder, top)
+        )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("place", ["outside", "under"])
+@pytest.mark.parametrize("key", RACEINFO_KEYS)
+def test_a_raceinfo_folder_under_one_it_can_search_imports_as_it_does_unlocked(
+    tmp_path, migrated, key, place, args
+):
+    """A parent at 0o300 can be searched and not listed: the folder is found
+    and its file imported, as at the parent's own mode (#805)."""
+    install = php_install(tmp_path, "debian")
+    folder = raceinfo_folder(install, key, place)
+    readable = run_on_a_server(tmp_path, migrated, install, args, "readable")
+
+    with locked(folder.parent, 0o300):
+        unlisted = run_on_a_server(tmp_path, migrated, install, args, "locked")
+
+    assert unlisted == readable
+    assert readable[0] == 0
+    how = "as written" if place == "outside" else "under the data dir"
+    assert f"': {how}: {folder}, 1 files\n" in readable[1]
+    copied = [name for name in readable[2] if name.endswith("/only-here.jpg")]
+    assert len(copied) == (args == ())
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_path_as_written_it_cannot_reach_is_read_under_the_data_dir(
+    tmp_path, migrated, monkeypatch, args
+):
+    """PHP's old data dir is on this machine under a folder this server's
+    user cannot search: each `RaceInfo` folder is read under the data dir,
+    as when the old data dir is gone (#805)."""
+    old = tmp_path / "old-server"
+    monkeypatch.setitem(LAYOUTS, "elsewhere", Layout(str(old / "derbynet"), "/", False))
+    install = php_install(tmp_path, "elsewhere")
+    gone = run_on_a_server(tmp_path, migrated, install, args, "gone")
+    old.mkdir()
+
+    with locked(old):
+        unreachable = run_on_a_server(tmp_path, migrated, install, args, "unreachable")
+
+    assert unreachable == gone
+    assert gone[0] == 0
+    pack = install.data_dir / "2023" / "Pack 1"
+    assert f": under the data dir: {pack / 'racers'}, 3 files" in gone[1]
+
+
 @not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
 @pytest.mark.parametrize(
@@ -1250,6 +1366,35 @@ def test_an_unset_or_relative_folder_is_not_read(tmp_path, monkeypatch):
     assert (
         f"  logs-directory 'logs': not found; the event folder's own: {pack / 'logs'},"
         " 1 files"
+    ) in lines
+
+
+def test_a_raceinfo_path_that_is_a_file_or_below_one_is_not_found(tmp_path):
+    """A `RaceInfo` path that names a file, or a path below a file, is no
+    folder: not found, and the run goes on (#805)."""
+    install = php_install(tmp_path, "debian")
+    pack = install.data_dir / "2023" / "Pack 1"
+    a_file = tmp_path / "a-file"
+    a_file.write_text("")
+    with sqlite3.connect(pack / "derbynet.sqlite3") as connection:
+        for key, written in [
+            ("video-directory", str(a_file)),
+            ("logs-directory", str(a_file / "logs")),
+        ]:
+            connection.execute(
+                "UPDATE RaceInfo SET itemvalue = ? WHERE itemkey = ?", (written, key)
+            )
+
+    out = migrate(install, "--dry-run")
+
+    lines = out.splitlines()
+    assert (
+        f"  video-directory {str(a_file)!r}: not found; the event folder's own:"
+        f" {pack / 'videos'}, 1 files"
+    ) in lines
+    assert (
+        f"  logs-directory {str(a_file / 'logs')!r}: not found; the event folder's"
+        f" own: {pack / 'logs'}, 1 files"
     ) in lines
 
 

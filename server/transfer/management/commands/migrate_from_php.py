@@ -11,6 +11,7 @@ guard (D166).
 """
 
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -206,14 +207,29 @@ class Command(BaseCommand):
             plan.folders[key] = folder
 
     def _locate(self, key, written, old_root: OldRoot | None) -> Folder:
+        """The folder as written, else under the data dir. A place that a
+        folder above it keeps this server's user from searching stops the
+        run when the other place holds no folder either (#805,
+        `test_a_raceinfo_folder_under_one_it_cannot_search_stops_and_writes_nothing`,
+        `test_a_path_as_written_it_cannot_reach_is_read_under_the_data_dir`)."""
         if not written:
             return Folder(key, written, None, "not set")
         path = Path(written)
-        if path.is_absolute() and path.is_dir():
-            return Folder(key, written, path, "as written")
+        places = [(path, "as written")] if path.is_absolute() else []
         moved = old_root.relocate(written, self.data_dir) if old_root else None
-        if moved is not None and moved.is_dir():
-            return Folder(key, written, moved, "under the data dir")
+        if moved is not None:
+            places.append((moved, "under the data dir"))
+        refused = None
+        for place, how in places:
+            try:
+                if stat.S_ISDIR(place.stat().st_mode):
+                    return Folder(key, written, place, how)
+            except PermissionError:
+                refused = place
+            except OSError:
+                pass
+        if refused is not None:
+            raise _cannot_read(refused, _unsearchable(refused))
         return Folder(key, written, None, "not found")
 
     def _custom_pages(self):
@@ -470,6 +486,18 @@ def _found(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def _unsearchable(path: Path) -> Path:
+    """The folder above `path`, whose `stat()` raised PermissionError, that
+    this server's user cannot search: the nearest one it can `stat()`
+    (`test_the_stop_names_the_folder_above_that_it_cannot_search`)."""
+    for folder in path.parents:
+        try:
+            folder.stat()
+        except PermissionError:
+            continue
+        return folder
 
 
 def _count_files(source: Path) -> int:
