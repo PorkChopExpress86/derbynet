@@ -69,6 +69,30 @@ def written_state(settings):
     )
 
 
+not_as_root = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a folder whatever its mode"
+)
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """The folder with every mode bit taken off, its mode given back after so
+    that `tmp_path` can be removed."""
+    mode = folder.stat().st_mode & 0o7777
+    folder.chmod(0)
+    try:
+        yield
+    finally:
+        folder.chmod(mode)
+
+
+def cannot_read(path, folder):
+    return (
+        f"this server's user cannot read {path}: check the owner and mode of"
+        f" {folder} and of the folders above it"
+    )
+
+
 def logs_in(client, name, password):
     reply = client.post(
         "/action.php", {"action": "role.login", "name": name, "password": password}
@@ -481,25 +505,7 @@ def test_without_config_roles_the_roles_stay(tmp_path):
     assert list(Role.objects.values_list("name", "password_hash")) == before
 
 
-@contextlib.contextmanager
-def locked(folder):
-    """The folder with every mode bit taken off, given back after so that
-    `tmp_path` can be removed."""
-    folder.chmod(0)
-    try:
-        yield
-    finally:
-        folder.chmod(0o700)
-
-
-def cannot_read(path, folder):
-    return (
-        f"this server's user cannot read {path}: check the owner and mode of"
-        f" {folder} and of the folders above it"
-    )
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a folder whatever its mode")
+@not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
 @pytest.mark.parametrize("layout", sorted(LAYOUTS))
 def test_a_config_folder_it_cannot_read_stops_and_writes_nothing(
@@ -519,7 +525,7 @@ def test_a_config_folder_it_cannot_read_stops_and_writes_nothing(
     assert written_state(settings) == before
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a folder whatever its mode")
+@not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
 @pytest.mark.parametrize("name", ["config-roles.inc", "config-url", "settings.lock"])
 def test_each_config_file_it_cannot_read_stops_and_writes_nothing(

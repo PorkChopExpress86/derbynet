@@ -170,8 +170,10 @@ The old event folders stay in the volume beside the imported events. Then [check
 The dry run says what happens to the roles, in one line:
 
 - "roles from", then the old roles, one a line: the import replaces the new server's roles with these.
-- "keeping the roles this server has": the import found no roles file. When you expect the old roles, check that the `chown` before the dry run ran and printed no error, run it again, and run the dry run again. A folder the server cannot open stops the dry run instead, with a line that starts "this server's user cannot read".
+- "keeping the roles this server has": the folder holds no roles file, and the import keeps the new server's roles.
 - "roles left as they are", with an event's name: the new server has an event of that name, and keeps its own roles.
+
+When the server's user cannot read the folder, the dry run stops with exit code 1 and a line that starts "CommandError: this server's user cannot read", and the import stops the same way, before it writes anything. The line names the first file the import tried, which the folder may not hold, then the folder to fix. Run the `chown` before the dry run again, which gives the copy that holds that folder to the server's user, check that it printed no error, and run the dry run again.
 
 When an import has run without the roles after all, set the new server's passwords on its roles page, as [Roles and passwords](roles-and-passwords.md) says, or start again. For a server with nothing on it but this import, `docker compose down --volumes` deletes all of the new server's volumes: `data`, with the import, `caddy`, with Caddy's certificate authority, and, with `--profile postgres`, `postgres`, its database. The new server then makes a new authority, so each phone and laptop that installed the old one must install the new one, as [HTTPS and the certificate](install-docker.md#https-and-the-certificate) says. The backup files and the old container stay, so the import can run again: go back to `docker compose create`. For a server that already had events, restore the backup you made before the import, as [Back up and restore](install-docker.md#back-up-and-restore) says, then import again.
 

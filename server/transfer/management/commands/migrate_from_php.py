@@ -144,7 +144,7 @@ class Command(BaseCommand):
         )
         config = self.config_dir / "config-database.inc"
         old_root = active = None
-        if _present(config):
+        if _found(config):
             sqlite_path = read_sqlite_path(config)
             match = match_active(sqlite_path, found)
             active, old_root = match.event, match.old_root
@@ -249,7 +249,7 @@ class Command(BaseCommand):
 
     def _show_roles(self, plans, dry_run):
         roles = self.config_dir / "config-roles.inc"
-        if not _present(roles):
+        if not _found(roles):
             self.stdout.write(f"no {roles}: keeping the roles this server has")
             return
         earlier = next((plan.name for plan in plans if plan.exists), None)
@@ -276,9 +276,9 @@ class Command(BaseCommand):
                     f"shared {media}/: {source}, {len(tree_files(source))} files"
                 )
         url = self.config_dir / "config-url"
-        if _present(url) and url.is_file():
+        if _found(url) and url.is_file():
             self.stdout.write(f"config-url: {url.read_text().strip()!r}")
-        if _present(self.config_dir / "settings.lock"):
+        if _found(self.config_dir / "settings.lock"):
             self.stdout.write(
                 "settings.lock: found. Set DERBYNET_LOCK_SETTINGS=1 in this"
                 " server's environment to lock the settings, as it did."
@@ -301,7 +301,7 @@ class Command(BaseCommand):
 
     def _import_roles(self, plans):
         roles = self.config_dir / "config-roles.inc"
-        if _present(roles) and not any(plan.exists for plan in plans):
+        if _found(roles) and not any(plan.exists for plan in plans):
             self.stdout.write(f"roles from {roles}:")
             call_command("import_roles", str(roles), stdout=self.stdout)
 
@@ -388,6 +388,8 @@ class Command(BaseCommand):
                     " as this server has them"
                 )
         url, target = self.config_dir / "config-url", settings.CONFIG_DIR / "config-url"
+        # No _found here: _show_shared's probe of this file has already stopped
+        # the run if it cannot be read.
         if not url.is_file():
             return
         if target.exists():
@@ -445,10 +447,10 @@ def _car_photo_folder_unset(rows):
     )
 
 
-def _present(path: Path) -> bool:
-    """Whether the config dir's file `path` is there. `Path.exists()` answers
-    False for a file in a folder this server's user cannot open too, which
-    stops the run here instead (#796)."""
+def _found(path: Path) -> bool:
+    """Whether `path`, in the config dir, is found, or cannot be told apart
+    from absent. `Path.exists()` answers False for a path in a folder this
+    server's user cannot open too, which stops the run here instead (#796)."""
     try:
         path.stat()
     except PermissionError:
