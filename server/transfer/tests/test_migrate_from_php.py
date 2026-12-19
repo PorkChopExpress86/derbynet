@@ -707,10 +707,10 @@ def test_a_shared_imagery_subfolder_it_cannot_search_stops_and_writes_nothing(
         )
 
 
-def install_for(tmp_path, config_database):
-    """`php_install`'s debian layout, without its `config-database.inc`
-    when `config_database` is false."""
-    install = php_install(tmp_path, "debian")
+def install_for(tmp_path, config_database, layout="debian"):
+    """`php_install`'s `layout`, without its `config-database.inc` when
+    `config_database` is false."""
+    install = php_install(tmp_path, layout)
     if not config_database:
         (install.config_dir / "config-database.inc").unlink()
     return install
@@ -724,11 +724,12 @@ def install_for(tmp_path, config_database):
 @pytest.mark.parametrize(
     "folder, mode",
     [
-        # A year folder: not listed at 0o000 or 0o300, listed and not
-        # searched at 0o444 or 0o644; the past event's and the active one's.
+        # The data dir and a year folder: not listed at 0o000 or 0o300,
+        # listed and not searched at 0o444 or 0o644; the past event's year
+        # and the active one's.
         *(
-            pytest.param(year, mode, id=f"{year}-{mode:#o}")
-            for year in ["2022", "2023"]
+            pytest.param(folder, mode, id=f"{name}-{mode:#o}")
+            for folder, name in [("", "data dir"), ("2022", "2022"), ("2023", "2023")]
             for mode in [0, 0o300, 0o444, 0o644]
         ),
         # The event folder itself, where `_database_file` reads no name; at
@@ -744,8 +745,8 @@ def test_an_event_folder_or_one_above_it_it_cannot_read_stops_and_writes_nothing
     tmp_path, migrated, folder, mode, config_database, args
 ):
     """`find_events` stops on the folder, where it left it out and the run
-    imported the other event, or stopped, when the folder held the active
-    event, on a line that did not name the folder (#802)."""
+    went on without the events below it, or stopped, when they held the
+    active event, on a line that did not name the folder (D168)."""
     install = install_for(tmp_path, config_database)
     path = install.data_dir / folder
 
@@ -791,18 +792,48 @@ def run_on_a_server(tmp_path, migrated, install, args, server):
 @pytest.mark.parametrize(
     "config_database", [True, False], ids=["config-database", "no-config-database"]
 )
-@pytest.mark.parametrize("event", ["2022/Webelos", "2023/Pack 1"])
-def test_an_event_folder_it_can_search_but_not_list_imports_as_at_700(
-    tmp_path, migrated, event, config_database, args
+@pytest.mark.parametrize(
+    "path, mode",
+    [
+        # An event folder it can search but not list: `_database_file` and
+        # `_has_subdirectory` reach each name they test by its path, and
+        # nothing lists an event folder.
+        *(
+            pytest.param(("data", *event), 0o300, id=f"{'/'.join(event)}-0o300")
+            for event in [("2022", "Webelos"), ("2023", "Pack 1")]
+        ),
+        # Folders and files it can read and not write.
+        *(
+            pytest.param(("data", *folder), 0o555, id=f"{'/'.join(folder)}-0o555")
+            for folder in [("2022",), ("2023", "Pack 1"), ("2023", "Pack 1", "racers")]
+        ),
+        *(
+            pytest.param(("data", *file), 0o444, id=f"{'/'.join(file)}-0o444")
+            for file in [
+                ("2023", "Pack 1", "racers", "head-101.jpg"),
+                ("2023", "Pack 1", "imagery", "emblem.png"),
+            ]
+        ),
+        # A `kiosks/` it can list but not search, in a config folder that is
+        # not the data folder: `_custom_pages` reads only its names.
+        *(
+            pytest.param(("local", "kiosks"), mode, id=f"local/kiosks-{mode:#o}")
+            for mode in [0o444, 0o644]
+        ),
+    ],
+)
+def test_each_path_it_can_read_imports_as_it_does_unlocked(
+    tmp_path, migrated, path, mode, config_database, args
 ):
-    """`_database_file` and `_has_subdirectory` reach each name they test,
-    and nothing lists an event folder, so the run prints and writes what it
-    does with the folder readable (#802)."""
+    """The run prints and writes what it does with the path at its own mode
+    (D168)."""
     install = install_for(tmp_path, config_database)
+    (install.config_dir / "kiosks").mkdir()
+    (install.config_dir / "kiosks" / "fireworks.kiosk").write_text("")
     readable = run_on_a_server(tmp_path, migrated, install, args, "readable")
 
-    with locked(install.data_dir / event, 0o300):
-        unlisted = run_on_a_server(tmp_path, migrated, install, args, "unlisted")
+    with locked(install.config_dir.parent.joinpath(*path), mode):
+        unlisted = run_on_a_server(tmp_path, migrated, install, args, "locked")
 
     assert unlisted[1].splitlines() == readable[1].splitlines()
     assert unlisted == readable
@@ -810,6 +841,30 @@ def test_an_event_folder_it_can_search_but_not_list_imports_as_at_700(
     assert ": 2 event folders" in readable[1]
     assert ("\nactive event: " in readable[1]) == config_database
     assert bool(readable[2]) == (args == ())
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize(
+    "config_database", [True, False], ids=["config-database", "no-config-database"]
+)
+@pytest.mark.parametrize("mode", [0o444, 0o644], ids=oct)
+def test_a_kiosks_folder_it_cannot_search_in_the_data_folder_stops_and_writes_nothing(
+    tmp_path, migrated, mode, config_database, args
+):
+    """In the Docker layout the config folder is the data folder, so
+    `find_events` walks its `kiosks/` too, which stops it where
+    `_custom_pages` alone would read the names
+    (`test_each_path_it_can_read_imports_as_it_does_unlocked`, D168)."""
+    install = install_for(tmp_path, config_database, "docker")
+    kiosks = install.config_dir / "kiosks"
+    kiosks.mkdir()
+    (kiosks / "fireworks.kiosk").write_text("")
+
+    with locked(kiosks, mode):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(kiosks, kiosks)
+        )
 
 
 @not_as_root
@@ -834,15 +889,20 @@ def test_an_event_folder_it_can_search_but_not_list_imports_as_at_700(
         # `_show_event`'s counts of the event folder's own.
         ("data", "2023", "Pack 1", "imagery", "emblem.png"),
         ("data", "2023", "Pack 1", "slides", "01-welcome.jpg"),
+        # `find_events`' read of an event's only database, the past event's
+        # and the active one's (D168).
+        ("data", "2022", "Webelos", "derbynet.sqlite3"),
+        ("data", "2023", "Pack 1", "derbynet.sqlite3"),
     ],
     ids=lambda parts: "/".join(parts),
 )
 def test_each_file_it_cannot_read_stops_and_writes_nothing(
     tmp_path, migrated, file, config_database, args
 ):
-    """A file with no mode bits in a folder the server's user reads, which
+    """A file with no mode bits in a folder the server's user reads: one
     `tree_files` counted, and `copy_tree` then failed to copy in a
-    traceback after the events were written (#802)."""
+    traceback after the events were written (#802), or an event's only
+    database, which `find_events` left out (D168)."""
     install = install_for(tmp_path, config_database)
     path = install.config_dir.parent.joinpath(*file)
     path.touch()

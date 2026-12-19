@@ -150,12 +150,16 @@ class FoundEvent:
         return (*self.relpath, self.database.name)
 
 
+def _database_names(folder: Path) -> list[Path]:
+    return [folder / "derbynet.sqlite3", folder / f"{folder.name}.sqlite3"]
+
+
 def _database_file(folder: Path) -> Path | None:
     """`has_database_file()` (`website/inc/standard-configs.inc:6-19`): a
     readable `derbynet.sqlite3`, or else `<folder name>.sqlite3`."""
-    for name in ("derbynet.sqlite3", f"{folder.name}.sqlite3"):
-        if os.access(folder / name, os.R_OK):
-            return folder / name
+    for path in _database_names(folder):
+        if os.access(path, os.R_OK):
+            return path
     return None
 
 
@@ -184,26 +188,33 @@ def _compare_by_relpath(lhs: FoundEvent, rhs: FoundEvent) -> int:
 def find_events(data_dir: Path) -> list[FoundEvent]:
     """`list_standard_configs()` (`website/inc/standard-configs.inc:77-109`):
     each event folder under `data_dir`, at any depth, below which nothing
-    more is looked for, in `compare_by_relpath()`
-    (`website/inc/standard-configs.inc:35-50`) order. A folder that this
-    server's user cannot list, or can list but not search, raises a
-    `PermissionError` that names it, where PHP leaves it out (#802): an
-    import is meant to bring every event over. A folder is walked once, so
-    an event that links reach twice is found once and a link loop ends,
-    where PHP follows links with no such guard (D166).
+    more is looked for, in `compare_by_relpath()` order. A folder that cannot
+    be listed, or can be listed but not searched, by this server's user
+    raises a `PermissionError` that names it, and so does a database file
+    that is there and cannot be read, in a folder with `racers` and `cars`
+    and no database it can read: PHP leaves both out, and no event is
+    dropped without a word (D168, #802). A folder is walked once, so an
+    event that links reach twice is found once and a link loop ends, where
+    PHP follows links with no such guard (D166).
     """
     found, seen = [], set()
 
     def walk(folder: Path, relpath):
-        if relpath:
+        if (
+            relpath
+            and _has_subdirectory(folder, ("Racers", "racers"))
+            and _has_subdirectory(folder, ("Cars", "cars"))
+        ):
             database = _database_file(folder)
-            if (
-                database
-                and _has_subdirectory(folder, ("Racers", "racers"))
-                and _has_subdirectory(folder, ("Cars", "cars"))
-            ):
+            if database:
                 found.append(FoundEvent(relpath, database))
                 return
+            there = [path for path in _database_names(folder) if path.exists()]
+            if there:
+                # D168, where `has_database_file()` reads it as no event.
+                raise PermissionError(
+                    errno.EACCES, os.strerror(errno.EACCES), str(there[0])
+                )
         try:
             # D166: each folder once.
             real = folder.resolve()
@@ -212,13 +223,13 @@ def find_events(data_dir: Path) -> list[FoundEvent]:
             seen.add(real)
             entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
         except PermissionError:
-            # #802, where `website/inc/standard-configs.inc:82` tests
-            # `is_readable()`.
+            # D168, where `website/inc/standard-configs.inc:82` tests
+            # `is_readable()`; raised ahead of the OSError a file gives.
             raise
         except OSError:
             return
         if not os.access(folder, os.X_OK):
-            # #802: listed, but no name in it can be read.
+            # D168: listed, but no name in it can be read.
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
         for entry in entries:
             # A file's scandir fails, so it is walked no further.
