@@ -1254,6 +1254,16 @@ class CommentDraft(IssueStandIn, unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout.splitlines()[1:]), (0, []),
                          done.stdout + done.stderr)
 
+    def test_a_comment_over_github_s_65536_characters_is_refused(self):
+        for size, said in ((65536, []), (65537, [
+                'the comment runs 65537 characters, over the 65536 a GitHub comment holds: '
+                'split it into several comment files, each checked with --comment and posted '
+                '(#802 retro)'])):
+            with self.subTest(size=size):
+                done = self.comment('a' * (size - 1) + '\n', '--head', PR_HEAD)
+                self.assertEqual((done.returncode, done.stdout.splitlines()[1:]),
+                                 (1 if said else 0, said), done.stdout + done.stderr)
+
     def test_each_check_the_body_gets_refuses_its_shape_in_the_comment(self):
         logs = self.tmp / 'drafts'
         logs.mkdir()

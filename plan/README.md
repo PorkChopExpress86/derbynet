@@ -62,7 +62,7 @@ The lint counts a PR as merged when GitHub says so, or when GitHub shows it clos
 
 ## Record a decision
 
-A decision is a row of `owner-decisions.md`: the next `D` number, the date the owner decided, the decision, and the issues or retro that record it. Add it in the same change that edits the issues it touches. A row that amends one says so first ("Amends D112.").
+A decision is a row of `owner-decisions.md`: the next `D` number, the date the owner decided, the decision, and the issues or retro that record it. Add it in the same change that edits the issues it touches. A row that amends one says so first ("Amends D112."). A row holds only what the owner's own words decided, and its last column quotes them; a call the lead made, such as a carve-out or an added stop, goes in the ticket's Scope and the PR's Tradeoffs: D168's first row credited the owner's "File the ticket" with the lead's mode-300 carve-out and unreadable-database stop until a delta review sent it back (#802 retro).
 
 A row that cites another decision names which part of it applies (D130). D123's "counted as D101 counts them" fit both D101's helper reach and its whole-file fallback, and Q32 came back to the owner after the build, settled as D124.
 
