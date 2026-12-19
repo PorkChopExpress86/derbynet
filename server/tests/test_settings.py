@@ -9,6 +9,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 import derbynet.settings
+from tests.file_modes import locked, manage_py, not_as_root
 
 
 def test_secret_key_is_generated_once_with_mode_0600(load_settings, tmp_path):
@@ -273,6 +274,51 @@ def test_empty_stored_secret_key_is_rejected(load_settings, tmp_path):
 
     with pytest.raises(ImproperlyConfigured, match="secret_key.*empty"):
         load_settings()
+
+
+@not_as_root
+@pytest.mark.parametrize(
+    "mode, key",
+    [(0o500, False), (0, True)],
+    ids=["unwritable-without-a-key", "unsearchable-with-a-key"],
+)
+def test_a_config_dir_it_cannot_write_a_key_to_is_named(tmp_path, mode, key):
+    """`manage.py check`, with no `DJANGO_SECRET_KEY`, in a subprocess, where
+    settings.py is read afresh: the traceback's last line, an
+    `ImproperlyConfigured`, names the folder, in place of the
+    `PermissionError` from `tempfile.mkstemp` (#799), and nothing is
+    written. A folder it can read but not write holds no key yet; one it
+    cannot search holds a key it cannot reach."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    if key:
+        (config_dir / "secret_key").write_text("an earlier key")
+
+    with locked(config_dir, mode):
+        done = manage_py(tmp_path / "data", config_dir, "check", secret_key=False)
+
+    assert done.stderr.splitlines()[-1:] == [
+        "django.core.exceptions.ImproperlyConfigured: this server's user finds"
+        f" no secret_key it can read in {config_dir} and cannot write one"
+        f" there: check the owner and mode of {config_dir} and of the folders"
+        " above it"
+    ], done.stderr
+    assert done.returncode == 1
+    assert "PermissionError" not in done.stderr
+    assert [p.name for p in config_dir.iterdir()] == (["secret_key"] if key else [])
+
+
+@not_as_root
+def test_a_config_dir_it_cannot_write_keeps_the_key_it_holds(tmp_path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "secret_key").write_text("an earlier key")
+
+    with locked(config_dir, 0o500):
+        done = manage_py(tmp_path / "data", config_dir, "check", secret_key=False)
+
+    assert done.returncode == 0, done.stderr
+    assert [p.name for p in config_dir.iterdir()] == ["secret_key"]
 
 
 def test_static_root_comes_from_the_environment(load_settings, tmp_path):
