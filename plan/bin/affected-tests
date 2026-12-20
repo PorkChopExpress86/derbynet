@@ -92,10 +92,13 @@ targets, then:
   read a helper it adds or changes (D123, D151; #574 retro), and
   `tools/operand_mutants.py` when a changed hand-written source file can
   hold a condition (not a migration or vendored code), plan/'s Python
-  tools and tests among them, with `tools/mutate.py --listed`, which runs
-  every mutant it lists (#336 retro),
+  tools and tests among them, and a shell script anywhere in the repo, as
+  operand_mutants.py reads one (#808 retro), with `tools/mutate.py
+  --listed`, which runs every mutant it lists (#336 retro),
   and `--listed --file` on each changed test file and conftest for its
-  helpers (#345 retro), and each PHP line a line the diff adds cites
+  helpers (#345 retro), printed only when operand_mutants.py lists a mutant
+  of the file outside its test functions, else a note that it takes no
+  `--file` round, since mutate.py refuses one (#808 retro), and each PHP line a line the diff adds cites
   outside website/ and templates/, to run against PHP with
   testing/docker/php-scratch.sh (not under `--stdin`; #500 retro): run them
   before the first hand-off run,
