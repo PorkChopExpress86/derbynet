@@ -488,9 +488,10 @@ def _unsearchable(path: Path) -> Path:
     `lstat()`, which can be several folders up
     (`test_the_stop_names_the_folder_above_that_it_cannot_search`,
     `test_the_stop_names_the_folder_a_link_leads_into`,
-    `test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take`). After
-    40 links, as many as `stat()` follows, the folder reached
-    (`test_unsearchable_ends_on_links_that_lead_on_forever`)."""
+    `test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take`,
+    `test_a_dot_dot_it_can_take_is_taken_where_stat_takes_it`). After 40
+    links, as many as `stat()` follows, the folder reached
+    (`test_unsearchable_follows_the_links_stat_follows_and_then_ends`)."""
     folder = Path("/")
     names = list(Path.cwd().joinpath(path).parts[1:])
     links = 0

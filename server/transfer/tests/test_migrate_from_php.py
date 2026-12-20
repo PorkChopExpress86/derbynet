@@ -1067,14 +1067,47 @@ def test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take(
         )
 
 
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_dot_dot_it_can_take_is_taken_where_stat_takes_it(tmp_path, migrated, args):
+    """A `..` in a folder this server's user can search leads to the folder
+    above it, as `stat()` takes it: the line names the folder it cannot
+    search past the `..` (#805)."""
+    install = php_install(tmp_path, "debian")
+    unsearchable = tmp_path / "locked"
+    (unsearchable / "photos").mkdir(parents=True)
+    (tmp_path / "usb").mkdir()
+    written = tmp_path / "usb" / ".." / "locked" / "photos"
+    write_raceinfo(install, "photo-directory", str(written))
+
+    with locked(unsearchable):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(written, unsearchable)
+        )
+
+
+@not_as_root
 @pytest.mark.timeout(10)
-def test_unsearchable_ends_on_links_that_lead_on_forever(tmp_path):
-    """`stat()` refuses a link to itself as a loop, not as a folder it
-    cannot search, so the command never asks; asked, `_unsearchable` still
-    ends, naming the folder that holds the link (#805)."""
+def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
+    """`stat()` follows a chain of 40 links into a folder it cannot search,
+    and `_unsearchable` names that folder. On links that lead on forever,
+    which `stat()` refuses as a loop, so the command never asks, it still
+    ends, naming the folder that holds the link; on a path it can reach, it
+    ends at the path (#805)."""
+    unsearchable = tmp_path / "locked"
+    (unsearchable / "inner").mkdir(parents=True)
+    chain = [tmp_path / f"link-{n}" for n in range(40)]
+    for link, target in zip(chain, [*chain[1:], unsearchable / "inner"], strict=True):
+        link.symlink_to(target)
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
 
+    with locked(unsearchable):
+        with pytest.raises(PermissionError):
+            (chain[0] / "photos").stat()
+        assert _unsearchable(chain[0] / "photos") == unsearchable
+
     assert _unsearchable(tmp_path / "loop" / "photos") == tmp_path
+    assert _unsearchable(unsearchable / "inner") == unsearchable / "inner"
 
 
 @not_as_root
