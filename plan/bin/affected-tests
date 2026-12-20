@@ -92,10 +92,13 @@ targets, then:
   read a helper it adds or changes (D123, D151; #574 retro), and
   `tools/operand_mutants.py` when a changed hand-written source file can
   hold a condition (not a migration or vendored code), plan/'s Python
-  tools and tests among them, with `tools/mutate.py --listed`, which runs
-  every mutant it lists (#336 retro),
+  tools and tests among them, and a shell script anywhere in the repo, as
+  operand_mutants.py reads one (#808 retro), with `tools/mutate.py
+  --listed`, which runs every mutant it lists (#336 retro),
   and `--listed --file` on each changed test file and conftest for its
-  helpers (#345 retro), and each PHP line a line the diff adds cites
+  helpers (#345 retro), printed only when operand_mutants.py lists a mutant
+  of the file outside its test functions, else a note that it takes no
+  `--file` round, since mutate.py refuses one (#808 retro), and each PHP line a line the diff adds cites
   outside website/ and templates/, to run against PHP with
   testing/docker/php-scratch.sh (not under `--stdin`; #500 retro): run them
   before the first hand-off run,
@@ -765,6 +768,24 @@ def python_script(tree, path):
     except OSError:
         return False
     return first.startswith(b'#!') and b'python' in first
+
+
+SH_SHEBANG = re.compile(rb'^#!\s*\S*/(?:env\s+)?(?:ba|da|k|z)?sh\b')
+
+
+def shell_script(tree, path):
+    """A `.sh` file, or a script with no extension whose shebang names a
+    shell, as tools/operand_mutants.py reads them (its SH_SHEBANG)."""
+    if path.endswith('.sh'):
+        return (tree.root / path).is_file()
+    if Path(path).suffix:
+        return False
+    try:
+        with open(tree.root / path, 'rb') as f:
+            first = f.readline()
+    except OSError:
+        return False
+    return bool(SH_SHEBANG.match(first))
 
 
 def cover_plan_tools(plan, tree, path):
@@ -1465,6 +1486,12 @@ def map_file(plan, tree, path):
     if rel and not in_tests(rel) and Path(rel).suffix in MUTANT_SOURCES \
             and not NOT_HAND_WRITTEN & set(Path(rel).parts) and tree.exists(rel):
         plan.changed_source.append(rel)
+    # operand_mutants.py lists a shell script's mutants anywhere in the repo
+    # (#549 retro); #808's check-paths.sh got no operand_mutants line, and a
+    # mutant of it survived into the first --listed round (#808 retro).
+    elif not Path(path).name.startswith('test_') \
+            and not NOT_HAND_WRITTEN & set(Path(path).parts) and shell_script(tree, path):
+        plan.changed_source.append(path)
     for _name, matches, cover in RULES:
         if matches(path):
             cover(plan, tree, path)
@@ -1598,6 +1625,40 @@ def base_text(plan, rel):
         return git(plan.root, 'show', f'{plan.merge_base}:{SERVER}/{rel}')
     except subprocess.CalledProcessError:
         return None
+
+
+def lists_helper_mutants(plan, tree, rel):
+    """Whether tools/operand_mutants.py lists a mutant of test file
+    `server/rel` outside its test functions, by tools/mutate.py's _test_lines
+    rule (a top-level `test*` function, or such a method of a top-level
+    class, from its first decorator): the mutants `mutate.py --listed --file`
+    runs. It refuses a round with none, and #796, #799, #802, #805 and #808
+    each ran one (#808 retro). True with --stdin, which has no BASE."""
+    if not plan.from_git:
+        return True
+    try:
+        module = ast.parse(tree.text(rel))
+    except SyntaxError:
+        return False  # mutate.py counts every line of it a test line
+    tests = set()
+    for node in module.body:
+        for f in node.body if isinstance(node, ast.ClassDef) else [node]:
+            if isinstance(f, FUNCTIONS) and f.name.startswith('test'):
+                start = f.decorator_list[0].lineno if f.decorator_list else f.lineno
+                tests |= set(range(start, f.end_lineno + 1))
+    diff = git(plan.root, 'diff', '-U0', '--merge-base', plan.base, '--',
+               os.path.normpath(f'{SERVER}/{rel}'))
+    return any(m.line not in tests for m in operand_mutants().mutants(diff, plan.root))
+
+
+def operand_mutants():
+    """This checkout's tools/operand_mutants.py, as mutate.py reads it. A
+    dataclass's module must be in sys.modules."""
+    path = Path(__file__).resolve().parents[2] / SERVER / 'tools/operand_mutants.py'
+    spec = importlib.util.spec_from_file_location('_operand_mutants', path)
+    module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 # --- D97: an import-only move ----------------------------------------------
@@ -3037,6 +3098,10 @@ def report(plan, tree):
         # mutate.py refuses a browser test's node id run without `-m
         # browser`, which deselects it: #662's first round refused every mutant.
         for path in plan.changed_tests:
+            if not lists_helper_mutants(plan, tree, path):
+                say(f'  {path}: operand_mutants.py lists no mutant outside its test '
+                    'functions, so it takes no --file round (mutate.py refuses one)')
+                continue
             mark = '-m browser ' if run_kind(tree, path) == 'browser' else ''
             say(f'  {DEV} --git-write uv run python tools/mutate.py --listed --jobs 4{base} --file {path} -- '
                 f'{mark}<the node ids of the tests that call its helpers>')
