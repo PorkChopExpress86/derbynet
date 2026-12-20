@@ -3,7 +3,9 @@
 Each rule gets a guide that breaks only it and must fail, beside a clean guide
 that must pass: a broken relative link, a missing image, a backticked path
 that names no file, an anchor no heading makes, a remote image, a long dash,
-and each instruction from a PHP install (`FORBIDDEN`). An anchor is checked
+and each instruction from a PHP install (`FORBIDDEN`). The upgrade guide and
+the release notes, whose subject is the PHP install, pass that last rule and
+fail every other. An anchor is checked
 against the ids the docs build itself gives the headings (`ui.docs.build`),
 which differ from GitHub's for a dash between words and a repeated heading.
 The last test runs the check on the repository's own `docs/`.
@@ -116,27 +118,72 @@ def test_each_rule_fails_a_guide_that_breaks_it(fixture, old, new, report):
     assert "1 failures" in result.stdout
 
 
-@pytest.mark.parametrize(
-    "words",
-    [
-        "Edit local/config-roles.inc.",
-        "Raise the limit in php.ini.",
-        "Make an odbc data source.",
-        "Install the derbynet.deb file.",
-        "Install derbynet-server with apt.",
-        "Install derbynet-extras.",
-        "Open DerbyNet.dmg.",
-        "Open the DerbyNet.pkg installer.",
-        "Run DerbyNet.msi.",
-        "Start UniServer.",
-        "Start XAMPP.",
-        "Pull jeffpiazza/derbynet_server.",
-    ],
-)
+PHP_INSTALL_WORDS = [
+    "Edit local/config-roles.inc.",
+    "Raise the limit in php.ini.",
+    "Make an odbc data source.",
+    "Install the derbynet.deb file.",
+    "Install derbynet-server with apt.",
+    "Install derbynet-extras.",
+    "Open DerbyNet.dmg.",
+    "Open the DerbyNet.pkg installer.",
+    "Run DerbyNet.msi.",
+    "Start UniServer.",
+    "Start XAMPP.",
+    "Pull jeffpiazza/derbynet_server.",
+]
+
+
+@pytest.mark.parametrize("words", PHP_INSTALL_WORDS)
 def test_each_php_install_instruction_fails(fixture, words):
     result = fixture(CLEAN.replace("Text.", words))
     assert result.returncode == 1
     assert "PHP INSTALL" in result.stdout
+    assert "1 failures" in result.stdout
+
+
+PHP_PAGES = ["upgrading-from-php.md", "release-notes.md"]
+
+
+@pytest.mark.parametrize("page", PHP_PAGES)
+def test_the_php_install_words_pass_on_a_page_about_the_php_install(
+    fixture, tmp_path, page
+):
+    """The upgrade guide and the release notes may name what the PHP install
+    had, while the same words in guide.md still fail, each on its line."""
+    words = "\n".join(PHP_INSTALL_WORDS)
+    (tmp_path / "docs" / page).write_text(f"# A page\n\n{words}\n")
+    result = fixture()
+    assert result.returncode == 0, result.stdout
+    result = fixture(CLEAN.replace("Text.", words))
+    assert result.returncode == 1
+    reports = [line for line in result.stdout.splitlines() if "PHP INSTALL" in line]
+    for line in PHP_INSTALL_WORDS:
+        assert any("/guide.md:" in r and r.endswith(f":{line}") for r in reports), (
+            line,
+            reports,
+        )
+    assert not any(page in r for r in reports)
+
+
+@pytest.mark.parametrize("page", PHP_PAGES)
+@pytest.mark.parametrize(
+    ("text", "report"),
+    [
+        ("Text — more.", "LONG DASH"),
+        ("See `server/gone.py`.", "MISSING  server/gone.py"),
+        ("See [gone](gone.md).", "MISSING  link gone.md"),
+    ],
+    ids=["long-dash", "path", "link"],
+)
+def test_every_other_rule_still_fails_a_page_about_the_php_install(
+    fixture, tmp_path, page, text, report
+):
+    (tmp_path / "docs" / page).write_text(f"# A page\n\n{text}\n")
+    result = fixture()
+    assert result.returncode == 1
+    assert report in result.stdout
+    assert "1 failures" in result.stdout
 
 
 HEADINGS = (
