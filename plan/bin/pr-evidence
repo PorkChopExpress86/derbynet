@@ -259,6 +259,25 @@ passed`), a log's later headers are not read, so a log appended at two heads
 counts at its first, and a figure in other words, such as `Ran 137 tests`, a
 rate or `1 in 1,850`, is not read.
 
+With `--logs DIR`, `--check` also refuses a log the body names by its file
+name (`handoff-round-4.log`, a path's last name too) when that log, under
+DIR or a subfolder, starts with a header (`log_header`'s first line) that
+says the run read edits (EDITS), or that names a commit other than the
+head, a commit before a merge at it, and each sha the line itself names
+(`probe-base.log at 7a1ed34a`). Naming the commit clears only a log at
+another commit: a log that read edits is at no commit, so only `[before
+run]` on the body's line, as a quoted result is marked, clears it. A
+`[before run]` in the log's own header clears nothing, since the body's
+line is what says the run is meant to be older: PR 800's line "red.log, at
+bc7d3f02", whose header reads `3 modified [before run: tests only, no
+fix]`, is refused until the line carries the mark
+(`test_a_mark_in_the_log_s_own_header_clears_nothing`). #805's round-2
+body named guide-run-round-2.log for its guide's quoted lines, whose
+header read `HEAD dda4d527 ... 2 modified`, and only review found it
+(#805 retro). Code (`unquoted_lines` strict) and a claims block are not
+read. The limits left: a log with no header, and a name no log under DIR
+has, pass.
+
 `--check` also runs the docstring claims check on the body (D151):
 `server/tools/docstring_claims.py --check BODY.md --base origin/master`
 over each test file, conftest and test helper the diff from origin/master
@@ -304,6 +323,32 @@ the claims check names when the sentence cites nothing), as does a word
 between "the lead" and its verb ("the lead then chose": none of those
 bodies has one) and a phrase that wraps across lines.
 
+Given <issue>, `--check` also refuses a line of prose that rests a choice
+on the author's own call (SELF_CHOICE): "my call", "my choice", "my
+decision", "my pick", "my judgement", "our" for "my", or "I" or "we"
+before chose, decided, judged, picked or opted. A behaviour or trade-off
+the ticket does not state goes to the lead while the code is built
+(plan/AGENT-BRIEF.md, Rules for every agent): #805's first body kept a
+data-dir fallback the ticket's "A `PermissionError` stops the run" ruled
+out under Tradeoffs as "my call", and review found it (#805 retro). Of the
+last 120 merged bodies it refuses one line, PR 770's "My choice beyond the
+Scope". It reads the lines `lead_choices` reads, as that check's
+paragraph below gives them: a code span, a code fence and text in double
+quotes or curly double quotes on one line pass, and a blockquote (`> I
+chose X`, a ticket's sentence quoted) and single-quoted text (`'my call'`)
+are read as prose and refused; put a quoted line in double quotes or a
+code span. A retro's body, checked with no issue, is not read for it.
+
+`--check` also refuses a `## ` heading outside code that is none of the
+body's six, `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`,
+`## Blast Radius` and `## Verification` (HEADINGS), nor `## Still open`,
+which may stand anywhere, and one of the six that comes after a heading
+listed below it, or a second time (plan/implement-all-tickets.md, PR step
+1). #805's round-2 body swapped them for /mattpocock-skills:pr's Summary,
+Evidence and Merge Danger, and this tool passed it (#805 retro). Of the
+last 120 merged bodies, PRs 632 to 806, it refuses 32, the newest PR 787's.
+A heading of another depth (`###`) and a body with no heading pass.
+
 Given <issue>, `--check` also refuses a body over 40 lines, the most
 plan/implement-all-tickets.md's PR step gives a ticket PR's body: #601's
 first body ran to 42, and #556 module 10's draft to 42 after its own
@@ -320,12 +365,12 @@ to 619 lines.
 Output too long for the body goes in a PR comment, drafted in a file the
 lead posts with `gh pr comment N --body-file COMMENT.md`, and `--comment
 COMMENT.md` checks it. The comment's lines are not counted, and the body's
-keys are not looked for there. Each other check that reads the body reads
-the comment too, and its lines start `in the comment, `: a placeholder, a
+keys are not looked for there. These checks that read the body read the
+comment too, and their lines start `in the comment, `: a placeholder, a
 run not ended, a local file, evidence on the owner's machine, a hand-off
 header not at the head and, with `--logs`, a result no log at the head
-printed. With `--pr N` it also refuses the file when no comment on PR N
-holds its text, line ends and the blanks at either end aside. #764's
+printed and a log named that is not at the head. With `--pr N` it also
+refuses the file when no comment on PR N holds its text, line ends and the blanks at either end aside. #764's
 acceptance output went in such a comment, which no tool read, and had the
 lead not posted it, the body's quotes would have cited output no reviewer
 could see (#764 retro). It refuses a file over the 65536 characters a
@@ -355,8 +400,10 @@ item not
 accepted or given with no head, on a hand-off header that is not at the PR's
 head or read edits on top of its commit and is not marked, or is given with no
 head, on a `--head` that is not PR N's head or its first 7 or more digits,
-on a line that rests a choice on the lead's message, on a result no log
-under `--logs` at the head printed, on a placeholder, on a
+on a line that rests a choice on the lead's message or the author's own
+call, on a heading outside the six or out of their order, on a result no log
+under `--logs` at the head printed, on a log the body names that read edits
+or is at another commit, on a placeholder, on a
 closing keyword for another issue, on a body that names <issue> in no
 closing keyword and no "Part of", on one that closes an <issue> with a
 `## Still open` section, on a failed claims check, or when the
@@ -462,6 +509,17 @@ LEAD_WORDS = (
     r"|\bper\s+the\s+lead\b)"
 )
 LEAD_CHOICE = re.compile(LEAD_WORDS + r"|\b(?i:option|choice)\s+[A-H]\b")
+# A choice rested on the author's own call (#805 retro).
+SELF_CHOICE = re.compile(
+    r"\b(?i:my|our)\s+(?i:own\s+)?(?i:call|choice|decision|pick|judge?ment)\b"
+    r"|\b(?:I|[Ww]e)\s+(?i:chose|decided|judged|picked|opted)\b"
+)
+# The headings of a PR body, in their order (plan/implement-all-tickets.md,
+# PR step 1), and the one that may stand anywhere (#805 retro).
+HEADINGS = ("Why", "What changed", "Scope", "Tradeoffs", "Blast Radius", "Verification")
+ANYWHERE = "Still open"
+# A log a body names by its file name, a path's last name too (#805 retro).
+LOG_NAME = re.compile(r"(?<![\w.-])[\w-][\w.-]*\.(?:log|out|txt|err)(?![\w/-]|\.\w)")
 QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 # The line a hand-off log starts with, as the fork's merged bodies and saved
 # logs write it (`cwd X HEAD S`, `cwd: X  HEAD: S`, `cwd=X head=S`, `# HEAD S`,
@@ -927,44 +985,59 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
     lines = body.splitlines()
     openers = read_lines(body, strict=True)[1]
     headers = {h.number: h for h in handoff_headers(body)}
-    claims = {n for m in CLAIMS_BLOCK.finditer(body)
-              for n in range(body.count("\n", 0, m.start()) + 1, body.count("\n", 0, m.end()) + 2)}
-    found = []
-    for i, line in enumerate(lines, 1):
-        if i in claims:
-            continue
-        quoted = results(line)
-        if i in openers:
-            caption = caption_of(lines, openers, i)
-        else:
-            caption = lines[i - 2] if i > 1 else ""
-            if TABLE_ROW.match(caption):
-                caption = ""
-        if HEADER.match(caption) or results(caption) or (
-                i not in openers and LIST_ITEM.match(line) and LIST_ITEM.match(caption)):
+    claims = claims_lines(body)
+    return [(i, r) for i, line in enumerate(lines, 1) if i not in claims
+            and not line_marked(lines, openers, headers, i) for r in results(line)]
+
+
+def claims_lines(body: str) -> set[int]:
+    """The numbers of the lines of each claims block (CLAIMS_BLOCK)."""
+    return {n for m in CLAIMS_BLOCK.finditer(body)
+            for n in range(body.count("\n", 0, m.start()) + 1, body.count("\n", 0, m.end()) + 2)}
+
+
+def line_marked(lines: list[str], openers: dict[int, int], headers: dict[int, Header],
+                i: int) -> bool:
+    """Whether line `i` is marked `[before run]`, as `quoted_results` reads
+    a mark: on the line, on its caption, or on the nearest header above it
+    in its fence."""
+    line = lines[i - 1]
+    if i in openers:
+        caption = caption_of(lines, openers, i)
+    else:
+        caption = lines[i - 2] if i > 1 else ""
+        if TABLE_ROW.match(caption):
             caption = ""
-        above = [h for n, h in headers.items()
-                 if n < i and i in openers and openers.get(n) == openers[i]]
-        marked = (BEFORE_RUN.casefold() in f"{line} {caption}".casefold()
-                  or (above and max(above, key=lambda h: h.number).marked))
-        found += [] if marked else [(i, r) for r in quoted]
-    return found
+    if HEADER.match(caption) or results(caption) or (
+            i not in openers and LIST_ITEM.match(line) and LIST_ITEM.match(caption)):
+        caption = ""
+    above = [h for n, h in headers.items()
+             if n < i and i in openers and openers.get(n) == openers[i]]
+    return (BEFORE_RUN.casefold() in f"{line} {caption}".casefold()
+            or bool(above and max(above, key=lambda h: h.number).marked))
 
 
-def log_head(log: str) -> str | None:
-    """The commit a log is at: the sha of its first line at the first column
-    that HEADER or PUSH_HEADER reads, or None when it has no such line or
-    that line says the run read edits (EDITS)."""
+def log_header(log: str) -> tuple[str, bool] | None:
+    """The sha of a log's first line at the first column that HEADER or
+    PUSH_HEADER reads, and whether that line says the run read edits
+    (EDITS); None when it has no such line."""
     for line in log.splitlines():
         if line[:1].isspace():
             continue
         header = HEADER.match(line)
         if header:
-            return None if EDITS.search(line, header.end()) else header["sha"].casefold()
+            return header["sha"].casefold(), bool(EDITS.search(line, header.end()))
         push = PUSH_HEADER.match(line)
         if push:
-            return push["sha"]
+            return push["sha"], False
     return None
+
+
+def log_head(log: str) -> str | None:
+    """The commit a log is at: `log_header`'s sha, or None when it has no
+    header or the run read edits."""
+    header = log_header(log)
+    return None if header is None or header[1] else header[0]
 
 
 def log_results(log: str) -> list[tuple[str | None, Result]]:
@@ -981,11 +1054,64 @@ def log_results(log: str) -> list[tuple[str | None, Result]]:
     return found
 
 
-def read_logs(folder: str) -> list[str]:
+def log_paths(folder: str) -> list[Path]:
     """Each log under `folder` and its subfolders: a file of LOG_SUFFIXES."""
-    return [path.read_text(encoding="utf-8", errors="replace")
-            for path in sorted(Path(folder).rglob("*"))
+    return [path for path in sorted(Path(folder).rglob("*"))
             if path.suffix in LOG_SUFFIXES and path.is_file()]
+
+
+def read_logs(folder: str) -> list[str]:
+    """The text of each log `log_paths` finds."""
+    return [path.read_text(encoding="utf-8", errors="replace") for path in log_paths(folder)]
+
+
+def named_logs(body: str, folder: str, head: str | None, chain=merge_chain) -> list[str]:
+    """A line for each log under `folder` that a line of `body` names by its
+    file name (LOG_NAME), `line N: NAME ...` with why, when its header
+    (`log_header`) says the run read edits or, given `head`, names a commit
+    other than `head`, a commit before a merge at it (`chain`) and each sha
+    the line names. Code (`unquoted_lines` strict), a claims block and a
+    line marked `[before run]` (`line_marked`) are not read; a log with no
+    header passes. Of several logs of one name, one that passes clears it."""
+    logs: dict[str, list[tuple[str, bool] | None]] = {}
+    for path in log_paths(folder):
+        logs.setdefault(path.name, []).append(
+            log_header(ANSI.sub("", path.read_text(encoding="utf-8", errors="replace"))))
+    lines = body.splitlines()
+    openers = read_lines(body, strict=True)[1]
+    headers = {h.number: h for h in handoff_headers(body)}
+    claims = claims_lines(body)
+    head = head.casefold() if head else None
+    before: list[str] | None = None
+    found = []
+    for n, _text in unquoted_lines(body, strict=True):
+        if n in claims or line_marked(lines, openers, headers, n):
+            continue
+        named = {t.casefold() for t in SHA_TOKEN.findall(lines[n - 1])}
+        for name in dict.fromkeys(LOG_NAME.findall(COMMENT.sub("", lines[n - 1]))):
+            refusals = []
+            for header in logs.get(name, []):
+                if header is None:
+                    break
+                sha, edits = header
+                if edits:
+                    refusals.append(f"its header, at {sha[:8]}, says the run read edits no "
+                                    "commit holds; commit them and run it again")
+                    continue
+                if not head or any(sha.startswith(s) or s.startswith(sha)
+                                   for s in [head, *named]):
+                    break
+                if before is None:
+                    before = [c.casefold() for c in chain(head)]
+                if any(c.startswith(sha) for c in before):
+                    break
+                refusals.append(f"it is at {sha[:8]}, not the head {head[:8]}; run it again at "
+                                "the head, or name its commit on the line")
+            else:
+                if refusals:
+                    found.append(f"line {n}: {name}: {refusals[0]}, or mark the line "
+                                 f"{BEFORE_RUN} if it is at another head on purpose")
+    return found
 
 
 def unlogged_results(body: str, logs: list[str], head: str | None,
@@ -1153,6 +1279,39 @@ def lead_choices(body: str) -> list[str]:
             if LEAD_CHOICE.search(QUOTED.sub("\0", line))]
 
 
+def self_choices(body: str) -> list[str]:
+    """Each line of prose that rests a choice on the author's own call
+    (SELF_CHOICE), as `line N: <the line>`, read as `lead_choices` reads."""
+    lines = body.splitlines()
+    return [f"line {n}: {lines[n - 1].strip()}"
+            for n, line in unquoted_lines(body, strict=True, lists=True)
+            if SELF_CHOICE.search(QUOTED.sub("\0", line))]
+
+
+def misplaced_headings(body: str) -> list[str]:
+    """Each `## ` heading outside code that is none of HEADINGS and not
+    ANYWHERE, or one of HEADINGS after one listed below it or a second
+    time, as `line N: <the heading>: ` and why."""
+    lines = body.splitlines()
+    found, last = [], -1
+    for n, _text in unquoted_lines(body, strict=True):
+        line = QUOTE.sub("", lines[n - 1]).strip()
+        if not line.startswith("## "):
+            continue
+        name = line[3:].strip().rstrip("#").strip()
+        if name == ANYWHERE:
+            continue
+        if name not in HEADINGS:
+            found.append(f"line {n}: {line}: not one of the six")
+            continue
+        at = HEADINGS.index(name)
+        if at <= last:
+            found.append(f"line {n}: {line}: " + (
+                "a second time" if at == last else f"after ## {HEADINGS[last]}"))
+        last = max(last, at)
+    return found
+
+
 def local_paths(body: str) -> list[str]:
     """Each local file the prose cites, code spans included, as `line N: PATH`:
     not in a blockquote, which quotes output, nor in an HTML comment."""
@@ -1193,6 +1352,8 @@ def comment_findings(path: str | None, pr: str | None, head: str | None, chain,
     if logs:
         found += [f"a result no log at the head printed, {f}"
                   for f in unlogged_results(text, read_logs(logs), head, chain)]
+        found += [f"a log named that is not at the head, {f}"
+                  for f in named_logs(text, logs, head, chain)]
     found = [f"in the comment, {line}" for line in found]
     if len(raw) > MAX_COMMENT:
         found.append(f"the comment runs {len(raw)} characters, over the {MAX_COMMENT} a GitHub "
@@ -1510,6 +1671,21 @@ def main(argv: list[str]) -> int:
     unlogged = unlogged_results(body, read_logs(args.logs), head, chain) if args.logs else []
     for line in unlogged:
         print(f"a result no log at the head printed, {line}")
+    off_logs = named_logs(body, args.logs, head, chain) if args.logs else []
+    for line in off_logs:
+        print(f"a log named that is not at the head, {line}")
+    headings = misplaced_headings(body)
+    for line in headings:
+        print(f"a heading the body may not use there, {line}: the headings are ## "
+              + ", ## ".join(HEADINGS[:-1]) + f" and ## {HEADINGS[-1]}, in that order, empty "
+              f"ones dropped, with ## {ANYWHERE} when the ticket stays open "
+              "(plan/implement-all-tickets.md, PR step 1)")
+    own = self_choices(body) if args.issue else []
+    for found in own:
+        print(f"rests a choice on the author's own call, {found}: a behaviour or trade-off "
+              "the ticket does not state goes to the lead while you build, before the code "
+              "rests on it (plan/AGENT-BRIEF.md, Rules for every agent); cite the decision or "
+              "ticket that settles it (`D10`, `#272`)")
     running = unfinished(body)
     for found in running:
         print(f"a run not ended as a result, {found}: fill in its result, or move it "
@@ -1564,7 +1740,8 @@ def main(argv: list[str]) -> int:
     print(ranking_said, end="")
     return 1 if (missing or too_long or unfilled or closes or unlinked or held
                  or empty_part_of or running or credited or local or kept or stale
-                 or stale_heads or unlogged or refused or claims_failed
+                 or stale_heads or unlogged or off_logs or headings or own
+                 or refused or claims_failed
                  or ranking_failed or comment) else 0
 
 

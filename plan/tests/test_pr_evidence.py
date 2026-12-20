@@ -163,7 +163,7 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
             'of 9 lines of 40'])
 
     def test_each_line_given_evidence_or_left_open_passes(self):
-        body = ('## Evidence\n\n' + evidence(KEYS[:2])
+        body = ('## Verification\n\n' + evidence(KEYS[:2])
                 + '- `DEV-TIMER-PROTOCOL.md`   lists every message.: the checklist below\n'
                 + '  <details>12 rows</details>\n\n'
                 + '## Still open\n\n' + ''.join(f'- {k} Waits on #59.\n' for k in KEYS[3:]))
@@ -729,13 +729,14 @@ class DefinedNames(unittest.TestCase):
 
 class CheckRefuses(IssueStandIn, unittest.TestCase):
     def test_399s_draft_is_refused_for_its_placeholder(self):
-        done = self.check(evidence(KEYS) + '\n' + DRAFT_399, '--closes', '399')
+        done = self.check(evidence(KEYS) + '\n' + DRAFT_399.replace('## Evidence', '## Why'),
+                          '--closes', '399')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ['unfilled placeholder, line 17: LOOP-OUTPUT'])
 
     def test_406s_joined_placeholder_is_refused(self):
-        body = evidence(KEYS) + '\n## Hand-off\n\nHANDOFF_RUNS\n'
+        body = evidence(KEYS) + '\n## Verification\n\nHANDOFF_RUNS\n'
         line = body.splitlines().index('HANDOFF_RUNS') + 1
         done = self.check(body)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -745,7 +746,7 @@ class CheckRefuses(IssueStandIn, unittest.TestCase):
     def test_the_draft_with_its_output_filled_in_passes(self):
         # Its "Closes #399." above its "## Still open" passes: the lead
         # dropped that check (AGENT-BRIEF puts undecided divergences there).
-        filled = DRAFT_399.replace('LOOP-OUTPUT', '25 of 25 ok')
+        filled = DRAFT_399.replace('LOOP-OUTPUT', '25 of 25 ok').replace('## Evidence', '## Why')
         done = self.check(evidence(KEYS) + '\n' + filled, '--closes', '399')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -848,6 +849,117 @@ class OptionLetter(IssueStandIn, unittest.TestCase):
             f"names an option by its letter alone, line 10: {line}: say what was chosen, in the "
             "decision's words, beside its number (`D10`); a letter means nothing outside the "
             "ticket, even beside the number (#782 retro)"])
+
+
+class SelfChoice(IssueStandIn, unittest.TestCase):
+    """A ticket PR's body that rests a choice on the author's own call: a
+    behaviour the ticket does not state goes to the lead while the code is
+    built (#805 retro)."""
+
+    def test_805s_and_770s_lines_are_refused(self):
+        """#805's first body kept a data-dir fallback under Tradeoffs as the
+        author's own call; the second line is cut down from a merged body's."""
+        for line in ("- A place it cannot reach is then read under the data dir: my call, "
+                     "since the old machine's path is often gone.",
+                     "My choice beyond the Scope: a shared image that Django's config dir has "
+                     "stays."):
+            with self.subTest(line=line):
+                done = self.check(evidence(KEYS) + '\n' + line + '\n')
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.splitlines()[1:], [
+                    f"rests a choice on the author's own call, line 10: {line}: a behaviour or "
+                    "trade-off the ticket does not state goes to the lead while you build, "
+                    "before the code rests on it (plan/AGENT-BRIEF.md, Rules for every agent); "
+                    "cite the decision or ticket that settles it (`D10`, `#272`)"])
+
+    def test_each_word_for_the_author_s_choice_is_refused(self):
+        for words in ("my call", "My call", "my own call", "my choice", "my decision",
+                      "my pick", "my judgement", "my judgment", "our call", "I chose",
+                      "I decided", "I judged", "I picked", "I opted", "we chose", "We decided"):
+            with self.subTest(words=words):
+                self.assertEqual(TOOL.self_choices(f'It stays, {words} here.\n'),
+                                 [f'line 1: It stays, {words} here.'])
+
+    def test_other_lines_pass(self):
+        body = ("The lead decides, and I choose nothing.\n"
+                "It was my calling to port it.\n"
+                'The first body said "my call" there.\n'
+                'It said “I chose” in curly quotes.\n'
+                "AGENT-BRIEF's example, `I chose`, is in a code span.\n"
+                "I see the choice D148 makes.\n"
+                "```\nmy call\n```\n")
+        self.assertEqual(TOOL.self_choices(body), [])
+
+    def test_a_blockquote_and_single_quotes_are_read_as_prose(self):
+        for line in ('> I chose to read the data dir too.', "The body said 'my call' there."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.self_choices(line + '\n'), [f'line 1: {line}'])
+
+    def test_a_retro_body_is_not_read_for_it(self):
+        (self.tmp / 'body.md').write_text('## Why\n\nA retro, my call.\n')
+        done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
+                               str(self.tmp / 'body.md')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual((done.returncode, done.stdout, done.stderr),
+                         (0, "no issue given: no ticket's evidence lines were checked\n", ''))
+
+
+class Headings(IssueStandIn, unittest.TestCase):
+    """A PR body's `## ` headings are the six, in their order, with `## Still
+    open` anywhere (plan/implement-all-tickets.md, the PR step); #805's
+    round-2 body swapped them for the pr skill's (#805 retro)."""
+
+    SIX = ('Why', 'What changed', 'Scope', 'Tradeoffs', 'Blast Radius', 'Verification')
+
+    def test_805s_round_2_headings_are_refused(self):
+        body = (evidence(KEYS) + '\n## Summary\n\nIt stops.\n\n## Evidence\n\nRuns.\n\n'
+                '## Merge Danger\n\nNone.\n')
+        done = self.check(body)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        rest = (': the headings are ## Why, ## What changed, ## Scope, ## Tradeoffs, ## Blast '
+                'Radius and ## Verification, in that order, empty ones dropped, with ## Still '
+                'open when the ticket stays open (plan/implement-all-tickets.md, PR step 1)')
+        self.assertEqual(done.stdout.splitlines()[1:], [
+            f'a heading the body may not use there, line {n}: ## {name}: not one of the six{rest}'
+            for n, name in ((10, 'Summary'), (14, 'Evidence'), (18, 'Merge Danger'))])
+
+    def test_the_six_in_order_with_still_open_anywhere_pass(self):
+        for names in (self.SIX, self.SIX[::2], ('Still open', *self.SIX),
+                      ('Why', 'Still open', 'Scope'), (*self.SIX, 'Still open'), ()):
+            with self.subTest(names=names):
+                body = ''.join(f'## {name}\n\nText.\n\n' for name in names)
+                self.assertEqual(TOOL.misplaced_headings(body), [])
+        body = ('## Why ##\n\n### Reproduction on the base\n\n```\n## Summary\n```\n\n'
+                '<!-- ## Summary -->\n\n`## Summary` and # Summary\n\n#### Evidence\n')
+        self.assertEqual(TOOL.misplaced_headings(body), [])
+        # What GitHub draws as code or not at all, which only the strict reading leaves out.
+        for body in ('~~~\n## Summary\n~~~\n', '<pre>\n## Summary\n</pre>\n',
+                     'Text.\n\n```\n## Summary\n', 'Text.\n\n    ## Summary\n'):
+            with self.subTest(body=body):
+                self.assertEqual(TOOL.misplaced_headings(body), [])
+
+    def test_one_out_of_order_or_twice_is_refused(self):
+        self.assertEqual(TOOL.misplaced_headings('## Verification\n\n## Scope\n'),
+                         ['line 3: ## Scope: after ## Verification'])
+        self.assertEqual(TOOL.misplaced_headings('## Why\n## Still open\n## Why\n'),
+                         ['line 3: ## Why: a second time'])
+        self.assertEqual(TOOL.misplaced_headings('## Scope\n## Why\n## Tradeoffs\n'),
+                         ['line 2: ## Why: after ## Scope'])
+        self.assertEqual(TOOL.misplaced_headings('## Verification\n## Scope\n## Tradeoffs\n'),
+                         ['line 2: ## Scope: after ## Verification',
+                          'line 3: ## Tradeoffs: after ## Verification'])
+        self.assertEqual(TOOL.misplaced_headings('> ## Summary\n'),
+                         ['line 1: ## Summary: not one of the six'])
+
+    def test_a_retro_body_is_read_for_them(self):
+        (self.tmp / 'body.md').write_text('## Summary\n\nA retro.\n')
+        done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
+                               str(self.tmp / 'body.md')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.splitlines()[1].startswith(
+            'a heading the body may not use there, line 1: ## Summary: not one of the six'),
+            done.stdout)
 
 
 class LocalPaths(IssueStandIn, unittest.TestCase):
@@ -1030,7 +1142,7 @@ class TicketLink(IssueStandIn, unittest.TestCase):
         self.assertTrue(TOOL.links_ticket(body + 'Part of #61.\n', '61'))
 
     def test_a_body_with_no_issue_needs_no_link(self):
-        (self.tmp / 'body.md').write_text('## Summary\n\nA retro.\n')
+        (self.tmp / 'body.md').write_text('## Why\n\nA retro.\n')
         done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
                                str(self.tmp / 'body.md')],
                               capture_output=True, text=True, env=self.env)
@@ -1488,13 +1600,13 @@ class ClosingKeywords(IssueStandIn, unittest.TestCase):
         self.assertEqual(TOOL.foreign_closes(line, {'346'}), ['line 1: closed #325'])
 
     def test_a_body_with_no_issue_refuses_any_close(self):
-        (self.tmp / 'body.md').write_text('## Summary\n\nA retro.\n\n' + LINE_421 + '\n')
+        (self.tmp / 'body.md').write_text('## Why\n\nA retro.\n\n' + LINE_421 + '\n')
         done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
                                str(self.tmp / 'body.md')],
                               capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines(), [NO_ISSUE, CLOSES_421.format(n=5)])
-        (self.tmp / 'body.md').write_text('## Summary\n\nA retro.\n\n' + MERGED_421 + '\n')
+        (self.tmp / 'body.md').write_text('## Why\n\nA retro.\n\n' + MERGED_421 + '\n')
         done = subprocess.run([sys.executable, '-I', str(PR_EVIDENCE), '--check',
                                str(self.tmp / 'body.md'), '--closes', '61'],
                               capture_output=True, text=True, env=self.env)
@@ -1596,7 +1708,7 @@ class ClaimsCheck(unittest.TestCase):
     def check(self, rows, *argv):
         """main()'s exit code and output on a body whose <details> holds `rows`."""
         body = self.tmp / 'body.md'
-        body.write_text('## Claims\n\n<details>\n\n' + ''.join(f'{r}\n' for r in rows)
+        body.write_text('## Verification\n\n<details>\n\n' + ''.join(f'{r}\n' for r in rows)
                         + '\n</details>\n')
         out = io.StringIO()
         with unittest.mock.patch.object(TOOL, 'ROOT', str(self.repo)), \
@@ -2546,6 +2658,117 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('--head, --pr, --flake-ticket, --closes, --logs and --comment go '
                       'with --check', done.stderr)
+
+
+class NamedLogs(IssueStandIn, unittest.TestCase):
+    """With `--logs DIR`, a log the body names by its file name is at the
+    head, or the line names its commit or is marked `[before run]`. #805's
+    round-2 body named guide-run-round-2.log, whose header read `2 modified`
+    (#805 retro)."""
+
+    def setUp(self):
+        super().setUp()
+        self.logs = self.tmp / 'drafts'
+        (self.logs / 'round2').mkdir(parents=True)
+
+    def write(self, name, text):
+        (self.logs / name).write_text(text)
+
+    def named(self, body, head=CURRENT, chain=lambda head: []):
+        return TOOL.named_logs(body, str(self.logs), head, chain)
+
+    def test_805s_guide_run_with_edits_is_refused(self):
+        self.write('guide-run-round-2.log', f'cwd /x/server HEAD {OLDER} 2 modified\n$ chmod\n')
+        for body in ('- The guide step ran: guide-run-round-2.log prints the line.\n',
+                     f'- At {OLDER[:8]}, `guide-run-round-2.log` prints the line.\n',
+                     '- It ran (~/.cache/derbynet-drafts/805/guide-run-round-2.log).\n'):
+            with self.subTest(body=body):
+                self.assertEqual(self.named(body), [
+                    'line 1: guide-run-round-2.log: its header, at 0badc0de, says the run read '
+                    'edits no commit holds; commit them and run it again, or mark the line '
+                    '[before run] if it is at another head on purpose'])
+        self.assertEqual(self.named('- [before run] guide-run-round-2.log: the line.\n'), [])
+
+    def test_a_log_at_another_commit_is_refused_unless_the_line_names_it(self):
+        self.write('probe-base.log', log_at(OLDER, 'exit 1'))
+        self.assertEqual(self.named('The probe (probe-base.log) stops.\n'), [
+            'line 1: probe-base.log: it is at 0badc0de, not the head 19fea1fb; run it again at '
+            'the head, or name its commit on the line, or mark the line [before run] if it is '
+            'at another head on purpose'])
+        for body in (f'At {OLDER[:8]} the probe (probe-base.log) stops.\n',
+                     f'At {OLDER} the probe (probe-base.log) stops.\n',
+                     'The probe (probe-base.log) stops [before run].\n',
+                     'Before the fix [before run]:\nThe probe (probe-base.log) stops.\n'):
+            with self.subTest(body=body):
+                self.assertEqual(self.named(body), [])
+
+    def test_a_log_at_the_head_or_before_a_merge_at_it_passes(self):
+        self.write('handoff.log', log_at(CURRENT[:8], '5 passed'))
+        self.write('old.log', log_at(OLDER, '5 passed'))
+        self.assertEqual(self.named('handoff.log at the head.\n'), [])
+        self.assertEqual(self.named('old.log passes.\n', chain=lambda head: [OLDER]), [])
+        self.assertEqual(len(self.named('old.log passes.\n')), 1)
+        asked = []
+
+        def chain(head):
+            asked.append(head)
+            return []
+
+        self.assertEqual(len(self.named('old.log\nold.log again\n', chain=chain)), 2)
+        self.assertEqual(asked, [CURRENT])
+        self.assertEqual(len(self.named('old.log passes.\n', head=None)), 0)
+
+    def test_what_it_cannot_judge_or_code_passes(self):
+        self.write('push.log', 'pre-push: ok\n5 passed\n')
+        self.write('old.log', log_at(OLDER, '5 passed'))
+        (self.logs / 'round2' / 'old.log').write_text(log_at(CURRENT, '5 passed'))
+        body = ('push.log has no header; gone.log is no file here.\n'
+                'old.log is in two folders, one at the head.\n'
+                '```\nold-copy: see old.log\n```\n')
+        self.assertEqual(self.named(body), [])
+        (self.logs / 'round2' / 'old.log').unlink()
+        self.assertEqual(self.named('```\nsee old.log\n```\n<!-- old.log -->\n'), [])
+        claims = ('<details><summary>Docstring claims</summary>\n\n| old.log | 1 | x |\n\n'
+                  '</details>\n')
+        self.assertEqual(self.named(claims), [])
+
+    def test_a_mark_in_the_log_s_own_header_clears_nothing(self):
+        """#799's PR body named its red run's log beside its commit; that
+        log's header carries the mark, and the body's line must carry it."""
+        self.write('red.log', f'cwd /x/server HEAD {OLDER} 3 modified [before run: tests only, '
+                              'no fix]\n9 failed\n')
+        self.assertEqual(len(self.named(f'The base fails (red.log, at {OLDER[:8]}).\n')), 1)
+        self.assertEqual(self.named(f'[before run] The base fails (red.log, at {OLDER[:8]}).\n'),
+                         [])
+
+    def test_a_log_of_the_same_name_with_no_header_clears_the_name(self):
+        self.write('old.log', log_at(OLDER, '5 passed'))
+        (self.logs / 'round2' / 'old.log').write_text('5 passed\n')
+        self.assertEqual(self.named('old.log passes.\n'), [])
+
+    def test_each_log_suffix_is_read(self):
+        for name in ('a.log', 'b.out', 'c.txt', 'd.err'):
+            with self.subTest(name=name):
+                self.write(name, log_at(OLDER, '5 passed'))
+                self.assertEqual([f.split(':')[1] for f in self.named(f'See {name} here.\n')],
+                                 [f' {name}'])
+
+    def test_the_command_line_and_the_comment_read_it(self):
+        self.write('probe-base.log', log_at(OLDER, 'exit 1'))
+        body = evidence(KEYS) + '- The probe stops (probe-base.log).\n'
+        done = self.check(body, '--head', CURRENT, '--logs', str(self.logs))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if 'probe-base' in line], [
+            'a log named that is not at the head, line 9: probe-base.log: it is at 0badc0de, not '
+            'the head 19fea1fb; run it again at the head, or name its commit on the line, or '
+            'mark the line [before run] if it is at another head on purpose'])
+        comment = self.tmp / 'comment.md'
+        comment.write_text('The probe stops (probe-base.log).\n')
+        self.assertEqual(
+            TOOL.comment_findings(str(comment), None, CURRENT, lambda head: [], str(self.logs)),
+            ['in the comment, a log named that is not at the head, line 1: probe-base.log: it is '
+             'at 0badc0de, not the head 19fea1fb; run it again at the head, or name its commit on '
+             'the line, or mark the line [before run] if it is at another head on purpose'])
 
 
 class CountAfterAColon(unittest.TestCase):
