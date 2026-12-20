@@ -261,15 +261,22 @@ rate or `1 in 1,850`, is not read.
 
 With `--logs DIR`, `--check` also refuses a log the body names by its file
 name (`handoff-round-4.log`, a path's last name too) when that log, under
-DIR or a subfolder, starts with a header (`log_head`'s first line) that
+DIR or a subfolder, starts with a header (`log_header`'s first line) that
 says the run read edits (EDITS), or that names a commit other than the
 head, a commit before a merge at it, and each sha the line itself names
-(`probe-base.log at 7a1ed34a`). #805's round-2 body named
-guide-run-round-2.log for its guide's quoted lines, whose header read
-`HEAD dda4d527 ... 2 modified`, and only review found it (#805 retro).
-A line marked `[before run]`, as a quoted result is marked, is not read,
-and neither is code (`unquoted_lines` strict) nor a claims block. The limits
-left: a log with no header, and a name no log under DIR has, pass.
+(`probe-base.log at 7a1ed34a`). Naming the commit clears only a log at
+another commit: a log that read edits is at no commit, so only `[before
+run]` on the body's line, as a quoted result is marked, clears it. A
+`[before run]` in the log's own header clears nothing, since the body's
+line is what says the run is meant to be older: PR 800's line "red.log, at
+bc7d3f02", whose header reads `3 modified [before run: tests only, no
+fix]`, is refused until the line carries the mark
+(`test_a_mark_in_the_log_s_own_header_clears_nothing`). #805's round-2
+body named guide-run-round-2.log for its guide's quoted lines, whose
+header read `HEAD dda4d527 ... 2 modified`, and only review found it
+(#805 retro). Code (`unquoted_lines` strict) and a claims block are not
+read. The limits left: a log with no header, and a name no log under DIR
+has, pass.
 
 `--check` also runs the docstring claims check on the body (D151):
 `server/tools/docstring_claims.py --check BODY.md --base origin/master`
@@ -325,8 +332,12 @@ the ticket does not state goes to the lead while the code is built
 data-dir fallback the ticket's "A `PermissionError` stops the run" ruled
 out under Tradeoffs as "my call", and review found it (#805 retro). Of the
 last 120 merged bodies it refuses one line, PR 770's "My choice beyond the
-Scope". Code and double-quoted text are read as `lead_choices` reads them. A
-retro's body, checked with no issue, is not read for it.
+Scope". It reads the lines `lead_choices` reads, as that check's
+paragraph below gives them: a code span, a code fence and text in double
+quotes or curly double quotes on one line pass, and a blockquote (`> I
+chose X`, a ticket's sentence quoted) and single-quoted text (`'my call'`)
+are read as prose and refused; put a quoted line in double quotes or a
+code span. A retro's body, checked with no issue, is not read for it.
 
 `--check` also refuses a `## ` heading outside code that is none of the
 body's six, `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`,

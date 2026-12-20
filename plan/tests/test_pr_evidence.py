@@ -884,10 +884,16 @@ class SelfChoice(IssueStandIn, unittest.TestCase):
         body = ("The lead decides, and I choose nothing.\n"
                 "It was my calling to port it.\n"
                 'The first body said "my call" there.\n'
+                'It said “I chose” in curly quotes.\n'
                 "AGENT-BRIEF's example, `I chose`, is in a code span.\n"
                 "I see the choice D148 makes.\n"
                 "```\nmy call\n```\n")
         self.assertEqual(TOOL.self_choices(body), [])
+
+    def test_a_blockquote_and_single_quotes_are_read_as_prose(self):
+        for line in ('> I chose to read the data dir too.', "The body said 'my call' there."):
+            with self.subTest(line=line):
+                self.assertEqual(TOOL.self_choices(line + '\n'), [f'line 1: {line}'])
 
     def test_a_retro_body_is_not_read_for_it(self):
         (self.tmp / 'body.md').write_text('## Why\n\nA retro, my call.\n')
@@ -926,6 +932,11 @@ class Headings(IssueStandIn, unittest.TestCase):
         body = ('## Why ##\n\n### Reproduction on the base\n\n```\n## Summary\n```\n\n'
                 '<!-- ## Summary -->\n\n`## Summary` and # Summary\n\n#### Evidence\n')
         self.assertEqual(TOOL.misplaced_headings(body), [])
+        # What GitHub draws as code or not at all, which only the strict reading leaves out.
+        for body in ('~~~\n## Summary\n~~~\n', '<pre>\n## Summary\n</pre>\n',
+                     'Text.\n\n```\n## Summary\n', 'Text.\n\n    ## Summary\n'):
+            with self.subTest(body=body):
+                self.assertEqual(TOOL.misplaced_headings(body), [])
 
     def test_one_out_of_order_or_twice_is_refused(self):
         self.assertEqual(TOOL.misplaced_headings('## Verification\n\n## Scope\n'),
@@ -2720,6 +2731,27 @@ class NamedLogs(IssueStandIn, unittest.TestCase):
         claims = ('<details><summary>Docstring claims</summary>\n\n| old.log | 1 | x |\n\n'
                   '</details>\n')
         self.assertEqual(self.named(claims), [])
+
+    def test_a_mark_in_the_log_s_own_header_clears_nothing(self):
+        """#799's PR body named its red run's log beside its commit; that
+        log's header carries the mark, and the body's line must carry it."""
+        self.write('red.log', f'cwd /x/server HEAD {OLDER} 3 modified [before run: tests only, '
+                              'no fix]\n9 failed\n')
+        self.assertEqual(len(self.named(f'The base fails (red.log, at {OLDER[:8]}).\n')), 1)
+        self.assertEqual(self.named(f'[before run] The base fails (red.log, at {OLDER[:8]}).\n'),
+                         [])
+
+    def test_a_log_of_the_same_name_with_no_header_clears_the_name(self):
+        self.write('old.log', log_at(OLDER, '5 passed'))
+        (self.logs / 'round2' / 'old.log').write_text('5 passed\n')
+        self.assertEqual(self.named('old.log passes.\n'), [])
+
+    def test_each_log_suffix_is_read(self):
+        for name in ('a.log', 'b.out', 'c.txt', 'd.err'):
+            with self.subTest(name=name):
+                self.write(name, log_at(OLDER, '5 passed'))
+                self.assertEqual([f.split(':')[1] for f in self.named(f'See {name} here.\n')],
+                                 [f' {name}'])
 
     def test_the_command_line_and_the_comment_read_it(self):
         self.write('probe-base.log', log_at(OLDER, 'exit 1'))
