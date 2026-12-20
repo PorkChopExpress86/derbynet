@@ -1148,6 +1148,70 @@ def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
 
 
 @not_as_root
+@pytest.mark.timeout(120)
+def test_unsearchable_names_the_folder_stat_stops_at_on_every_path_of_the_sweep(
+    tmp_path, monkeypatch
+):
+    """`_unsearchable` mirrors how `stat()` takes a path's names, so a sweep
+    checks it against `stat()` itself (#805 retro). Each short path made of
+    folders, a file, `.`, `..` and links (absolute, relative, dangling, a
+    loop, to a file, to `..`, into a folder it cannot search and back out of
+    it), from `tmp_path` and from the working folder, is taken while each
+    folder under `tmp_path` in turn can be listed and not searched, and then
+    neither; where `stat()` refuses the path, `_unsearchable` names that
+    folder. A working folder under the folder it cannot search is left
+    out."""
+    import itertools
+
+    for folder in ("open/inner", "shut/inner"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "open" / "file").write_text("")
+    links = {
+        "open/up": "..",
+        "open/to-shut": "../shut/inner",
+        "shut/back": "../open",
+        "abs-shut": str(tmp_path / "shut" / "inner"),
+        "rel-shut": "shut/inner",
+        "abs-open": str(tmp_path / "open"),
+        "dangling": "gone",
+        "loop": "loop",
+        "to-file": "open/file",
+    }
+    for link, target in links.items():
+        (tmp_path / link).symlink_to(target)
+    names = [
+        "open", "shut", "inner", "file", "up", "to-shut", "back", "abs-shut",
+        "rel-shut", "abs-open", "dangling", "loop", "to-file", "..", ".",
+    ]  # fmt: skip
+    monkeypatch.chdir(tmp_path)
+    paths = [
+        start.joinpath(*parts)
+        for size in (1, 2, 3)
+        for parts in itertools.product(names, repeat=size)
+        for start in (tmp_path, Path())
+    ]
+    for closed, mode in itertools.product(
+        ("open", "shut", "open/inner", "shut/inner"), (0o644, 0)
+    ):
+        refused = []
+        with locked(tmp_path / closed, mode):
+            for path in paths:
+                try:
+                    path.stat()
+                except PermissionError:
+                    refused.append((path, _unsearchable(path)))
+                except OSError:
+                    pass
+        assert refused, (closed, mode)
+        wrong = [
+            (str(path), str(named))
+            for path, named in refused
+            if named != tmp_path / closed
+        ]
+        assert wrong == [], (closed, oct(mode), wrong[:5])
+
+
+@not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
 @pytest.mark.parametrize(
     "config_database", [True, False], ids=["config-database", "no-config-database"]
