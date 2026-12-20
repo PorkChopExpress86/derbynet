@@ -20,6 +20,7 @@ from core.services import event_dir, new_event
 from roster.models import Racer
 from tests.file_modes import locked, manage_py, not_as_root
 from transfer.importer import copy_tree, tree_files
+from transfer.management.commands.migrate_from_php import _unsearchable
 
 from .php_layouts import LAYOUTS, Layout, config_database, php_install
 
@@ -1009,28 +1010,70 @@ def test_a_path_as_written_it_cannot_reach_stops_though_the_data_dir_has_it(
 
 @not_as_root
 @pytest.mark.parametrize("args", [(), ("--dry-run",)])
-@pytest.mark.parametrize("link", ["above", "folder"])
+@pytest.mark.parametrize("link", ["above", "relative", "folder", "dangling", "file"])
 def test_the_stop_names_the_folder_a_link_leads_into(tmp_path, migrated, link, args):
     """A link in the path leads into a folder this server's user cannot
     search: the line names that folder, not a folder above the link
     (#805). `above`: a link stands for a folder above the `RaceInfo`
-    folder; `folder`: the `RaceInfo` folder is the link."""
+    folder; `relative`: the same link, written relative to its folder;
+    `folder`: the `RaceInfo` folder is the link; `dangling`: it is a link
+    to nothing there; `file`: it is a link to a file there."""
     install = php_install(tmp_path, "debian")
     unsearchable = tmp_path / "locked"
     (unsearchable / "inner" / "photo-directory").mkdir(parents=True)
-    if link == "above":
-        (tmp_path / "link").symlink_to(unsearchable / "inner")
+    (unsearchable / "a-file").write_text("")
+    if link in ("above", "relative"):
+        target = unsearchable / "inner"
+        (tmp_path / "link").symlink_to(
+            target if link == "above" else target.relative_to(tmp_path)
+        )
         written = tmp_path / "link" / "photo-directory"
     else:
         (tmp_path / "usb").mkdir()
         written = tmp_path / "usb" / "photo-directory"
-        written.symlink_to(unsearchable / "inner" / "photo-directory")
+        target = {"folder": "inner/photo-directory", "dangling": "gone"}
+        written.symlink_to(unsearchable / target.get(link, "a-file"))
     write_raceinfo(install, "photo-directory", str(written))
 
     with locked(unsearchable):
         stops_and_writes_nothing(
             tmp_path, migrated, install, args, cannot_read(written, unsearchable)
         )
+
+
+@not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("beyond", ["gone", "loop", "usb"])
+def test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take(
+    tmp_path, migrated, beyond, args
+):
+    """A `..` after a folder this server's user cannot search is refused in
+    that folder, as `stat()` refuses it: the line names that folder,
+    whether what lies past the `..` is gone, a link to itself, or a folder
+    it can search (#805)."""
+    install = php_install(tmp_path, "debian")
+    unsearchable = tmp_path / "locked"
+    unsearchable.mkdir()
+    if beyond == "loop":
+        (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    if beyond == "usb":
+        (tmp_path / "usb" / "photos").mkdir(parents=True)
+    written = unsearchable / ".." / beyond / "photos"
+    write_raceinfo(install, "photo-directory", str(written))
+
+    with locked(unsearchable, 0o644):
+        stops_and_writes_nothing(
+            tmp_path, migrated, install, args, cannot_read(written, unsearchable)
+        )
+
+
+def test_unsearchable_ends_on_links_that_lead_on_forever(tmp_path):
+    """`stat()` refuses a link to itself as a loop, not as a folder it
+    cannot search, so the command never asks; asked, `_unsearchable` still
+    ends, naming the folder that holds the link (#805)."""
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+
+    assert _unsearchable(tmp_path / "loop" / "photos") == tmp_path
 
 
 @not_as_root

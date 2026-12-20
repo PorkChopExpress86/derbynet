@@ -482,20 +482,37 @@ def _found(path: Path) -> os.stat_result | None:
 
 def _unsearchable(path: Path) -> Path:
     """The folder this server's user cannot search that keeps it from
-    `path`, whose `stat()` raised PermissionError: of the folders above
-    where the path's links lead, the nearest it can `stat()`, which can be
-    several folders up
+    `path`, whose `stat()` raised PermissionError: `path`'s names taken in
+    turn as `stat()` takes them, a link's target in place of the link and
+    `..` looked up in the folder reached, up to the first name it cannot
+    `lstat()`, which can be several folders up
     (`test_the_stop_names_the_folder_above_that_it_cannot_search`,
-    `test_the_stop_names_the_folder_a_link_leads_into`). The root, which
-    every user can `stat()`, is not tried."""
-    *above, root = Path(os.path.realpath(path)).parents
-    for folder in above:
+    `test_the_stop_names_the_folder_a_link_leads_into`,
+    `test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take`). After
+    40 links, as many as `stat()` follows, the folder reached
+    (`test_unsearchable_ends_on_links_that_lead_on_forever`)."""
+    folder = Path("/")
+    names = list(Path.cwd().joinpath(path).parts[1:])
+    links = 0
+    while names:
+        name = names.pop(0)
+        child = folder / name
         try:
-            folder.stat()
-        except PermissionError:
+            mode = child.lstat().st_mode
+            target = os.readlink(child) if stat.S_ISLNK(mode) else None
+        except OSError:
+            return folder
+        if target is None:
+            folder = folder.parent if name == ".." else child
             continue
-        return folder
-    return root
+        links += 1
+        if links > 40:
+            return folder
+        target = Path(target)
+        if target.is_absolute():
+            folder = Path("/")
+        names[:0] = target.parts[1:] if target.is_absolute() else target.parts
+    return folder
 
 
 def _count_files(source: Path) -> int:
