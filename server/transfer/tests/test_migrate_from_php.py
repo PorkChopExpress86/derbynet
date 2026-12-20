@@ -88,11 +88,16 @@ def migrated(tmp_path_factory):
     return folder / "derbynet.sqlite3"
 
 
-def stops_and_writes_nothing(tmp_path, migrated, install, args, message):
+def stops_and_writes_nothing(tmp_path, migrated, install, args, message, cwd=None):
     """`manage.py migrate_from_php` on `install` exits 1, its stderr
     `CommandError: ` and `message` in one line after the warnings for v10's
     custom kiosk page, and its server's files, the database's among them,
-    stay as they were."""
+    stay as they were. With `cwd`, it runs there, given `install`'s folders
+    relative to it."""
+
+    def given(folder):
+        return folder if cwd is None else folder.relative_to(cwd)
+
     data_dir = tmp_path / "django-data"
     data_dir.mkdir()
     shutil.copyfile(migrated, data_dir / "derbynet.sqlite3")
@@ -103,10 +108,11 @@ def stops_and_writes_nothing(tmp_path, migrated, install, args, message):
         data_dir,
         config_dir,
         "migrate_from_php",
-        str(install.config_dir),
+        str(given(install.config_dir)),
         "--data-dir",
-        str(install.data_dir),
+        str(given(install.data_dir)),
         *args,
+        cwd=cwd,
     )
 
     warning = "Kiosk page 'local/kiosks/feedback.kiosk' is not a built-in page;"
@@ -1087,14 +1093,36 @@ def test_a_dot_dot_it_can_take_is_taken_where_stat_takes_it(tmp_path, migrated, 
 
 
 @not_as_root
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+def test_a_relative_path_is_taken_from_the_working_folder(tmp_path, migrated, args):
+    """A config folder and data folder given relative to the working folder,
+    under a folder this server's user cannot search: the line names that
+    folder from the working folder, as an absolute path (#805)."""
+    install = php_install(tmp_path, "debian")
+    top = install.config_dir.parent
+    relative = install.config_dir.relative_to(tmp_path)
+
+    with locked(top, 0o644):
+        stops_and_writes_nothing(
+            tmp_path,
+            migrated,
+            install,
+            args,
+            cannot_read(relative / "config-database.inc", top),
+            cwd=tmp_path,
+        )
+
+
+@not_as_root
 @pytest.mark.timeout(10)
 def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
     """`stat()` follows a chain of 40 links into a folder it cannot search,
-    and `_unsearchable` names that folder. On links that lead on forever,
-    which `stat()` refuses as a loop, so the command never asks, it still
-    ends, naming the folder that holds the link; on a path that is not
-    there, at the folder above the first name not there; on a path it can
-    reach, at the path (#805)."""
+    and `_unsearchable` names that folder. A chain of 41, which `stat()`
+    refuses as a loop, ends at the folder that holds the 41st link. On
+    links that lead on forever, which `stat()` refuses as a loop, so the
+    command never asks, it still ends, naming the folder that holds the
+    link; on a path that is not there, at the folder above the first name
+    not there; on a path it can reach, at the path (#805)."""
     unsearchable = tmp_path / "locked"
     (unsearchable / "inner").mkdir(parents=True)
     chain = [tmp_path / f"link-{n}" for n in range(40)]
@@ -1102,10 +1130,17 @@ def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
         link.symlink_to(target)
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
 
+    longer = [unsearchable / f"link-{n}" for n in range(41)]
+    for link, target in zip(longer, [*longer[1:], unsearchable / "inner"], strict=True):
+        link.symlink_to(target)
+
     with locked(unsearchable):
         with pytest.raises(PermissionError):
             (chain[0] / "photos").stat()
         assert _unsearchable(chain[0] / "photos") == unsearchable
+    with pytest.raises(OSError, match="Too many levels of symbolic links"):
+        (longer[0] / "photos").stat()
+    assert _unsearchable(longer[0] / "photos") == unsearchable
 
     assert _unsearchable(tmp_path / "loop" / "photos") == tmp_path
     assert _unsearchable(tmp_path / "gone" / "photos") == tmp_path
