@@ -509,10 +509,8 @@ def _unsearchable(path: Path) -> Path:
         links += 1
         if links > 40:
             return folder
-        target = Path(target)
-        if target.is_absolute():
-            folder = Path("/")
-        names[:0] = target.parts[1:] if target.is_absolute() else target.parts
+        # An absolute target's first name, "/", takes the walk to the root.
+        names[:0] = Path(target).parts
     return folder
 
 

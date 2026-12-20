@@ -1092,8 +1092,9 @@ def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
     """`stat()` follows a chain of 40 links into a folder it cannot search,
     and `_unsearchable` names that folder. On links that lead on forever,
     which `stat()` refuses as a loop, so the command never asks, it still
-    ends, naming the folder that holds the link; on a path it can reach, it
-    ends at the path (#805)."""
+    ends, naming the folder that holds the link; on a path that is not
+    there, at the folder above the first name not there; on a path it can
+    reach, at the path (#805)."""
     unsearchable = tmp_path / "locked"
     (unsearchable / "inner").mkdir(parents=True)
     chain = [tmp_path / f"link-{n}" for n in range(40)]
@@ -1107,6 +1108,7 @@ def test_unsearchable_follows_the_links_stat_follows_and_then_ends(tmp_path):
         assert _unsearchable(chain[0] / "photos") == unsearchable
 
     assert _unsearchable(tmp_path / "loop" / "photos") == tmp_path
+    assert _unsearchable(tmp_path / "gone" / "photos") == tmp_path
     assert _unsearchable(unsearchable / "inner") == unsearchable / "inner"
 
 
