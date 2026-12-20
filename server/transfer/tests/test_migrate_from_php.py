@@ -1067,6 +1067,7 @@ def test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take(
         )
 
 
+@pytest.mark.timeout(10)
 def test_unsearchable_ends_on_links_that_lead_on_forever(tmp_path):
     """`stat()` refuses a link to itself as a loop, not as a folder it
     cannot search, so the command never asks; asked, `_unsearchable` still
