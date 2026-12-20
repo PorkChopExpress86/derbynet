@@ -26,17 +26,19 @@ def locked(path, mode=0):
         path.chmod(own)
 
 
-def manage_py(data_dir, config_dir, *args, secret_key=True):
+def manage_py(data_dir, config_dir, *args, secret_key=True, cwd=None):
     """`manage.py` in a subprocess, as a user runs it, on a SQLite server
-    whose folders are `data_dir` and `config_dir`. Without `secret_key`,
+    whose folders are `data_dir` and `config_dir`, from `cwd`, by default
+    the folder that holds `manage.py`. Without `secret_key`,
     `DJANGO_SECRET_KEY` is unset, so that settings.py reads its key from
-    `config_dir`, or writes one there."""
+    `config_dir`, or writes its key there."""
+    server = Path(__file__).resolve().parents[1]
     env = {"DERBYNET_DATA_DIR": str(data_dir), "DERBYNET_CONFIG_DIR": str(config_dir)}
     if secret_key:
         env["DJANGO_SECRET_KEY"] = "test"
     return subprocess.run(
-        [sys.executable, "manage.py", *args],
-        cwd=Path(__file__).resolve().parents[1],
+        [sys.executable, str(server / "manage.py"), *args],
+        cwd=cwd or server,
         # Only these, so that a Postgres run's DATABASE_URL stays out.
         env=env,
         capture_output=True,

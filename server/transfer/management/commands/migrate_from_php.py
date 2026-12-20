@@ -11,6 +11,7 @@ guard (D166).
 """
 
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -206,14 +207,22 @@ class Command(BaseCommand):
             plan.folders[key] = folder
 
     def _locate(self, key, written, old_root: OldRoot | None) -> Folder:
+        """The folder as written, else under the data dir. A place that a
+        folder above it keeps this server's user from searching stops the
+        run there, before a later place is tried, as #805 asks
+        (`test_a_raceinfo_folder_under_one_it_cannot_search_stops_and_writes_nothing`,
+        `test_a_path_as_written_it_cannot_reach_stops_though_the_data_dir_has_it`)."""
         if not written:
             return Folder(key, written, None, "not set")
         path = Path(written)
-        if path.is_absolute() and path.is_dir():
-            return Folder(key, written, path, "as written")
+        places = [(path, "as written")] if path.is_absolute() else []
         moved = old_root.relocate(written, self.data_dir) if old_root else None
-        if moved is not None and moved.is_dir():
-            return Folder(key, written, moved, "under the data dir")
+        if moved is not None:
+            places.append((moved, "under the data dir"))
+        for place, how in places:
+            found = _found(place)
+            if found and stat.S_ISDIR(found.st_mode):
+                return Folder(key, written, place, how)
         return Folder(key, written, None, "not found")
 
     def _custom_pages(self):
@@ -459,17 +468,50 @@ def _car_photo_folder_unset(rows):
     )
 
 
-def _found(path: Path) -> bool:
-    """True when `path.stat()` succeeds; False for any other OSError,
-    including not found; raises CommandError on PermissionError, for which
-    `Path.exists()` answers False (#796)."""
+def _found(path: Path) -> os.stat_result | None:
+    """`path.stat()`, or None for any other OSError, such as not found;
+    raises CommandError on PermissionError, for which `Path.exists()`
+    answers False (#796), naming `_unsearchable(path)` (#805)."""
     try:
-        path.stat()
+        return path.stat()
     except PermissionError:
-        raise _cannot_read(path, path.resolve().parent) from None
+        raise _cannot_read(path, _unsearchable(path)) from None
     except OSError:
-        return False
-    return True
+        return None
+
+
+def _unsearchable(path: Path) -> Path:
+    """The folder this server's user cannot search that keeps it from
+    `path`, whose `stat()` raised PermissionError: `path`'s names taken in
+    turn as `stat()` takes them, a link's target in place of the link and
+    `..` looked up in the folder reached, up to the first name it cannot
+    `lstat()`, which can be several folders up
+    (`test_the_stop_names_the_folder_above_that_it_cannot_search`,
+    `test_the_stop_names_the_folder_a_link_leads_into`,
+    `test_the_stop_names_the_folder_whose_dot_dot_it_cannot_take`,
+    `test_a_dot_dot_it_can_take_is_taken_where_stat_takes_it`). After 40
+    links, as many as `stat()` follows, the folder reached
+    (`test_unsearchable_follows_the_links_stat_follows_and_then_ends`)."""
+    folder = Path("/")
+    names = list(Path.cwd().joinpath(path).parts[1:])
+    links = 0
+    while names:
+        name = names.pop(0)
+        child = folder / name
+        try:
+            mode = child.lstat().st_mode
+            target = os.readlink(child) if stat.S_ISLNK(mode) else None
+        except OSError:
+            return folder
+        if target is None:
+            folder = folder.parent if name == ".." else child
+            continue
+        links += 1
+        if links > 40:
+            return folder
+        # An absolute target's first name, "/", takes the walk to the root.
+        names[:0] = Path(target).parts
+    return folder
 
 
 def _count_files(source: Path) -> int:
