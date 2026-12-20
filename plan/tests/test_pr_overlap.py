@@ -221,6 +221,17 @@ class PrOverlap(unittest.TestCase):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn('#9 is not an open PR', run.stderr)
 
+    def test_a_branch_names_its_pr(self):
+        """#808's lead passed the branch, as pr-wait takes it (#808 retro)."""
+        self.pr(1, {'a.txt': (1, 'one')})
+        self.pr(2, {'a.txt': (5, 'two')})
+        by_number, by_branch = self.overlap(2), self.overlap('issue-2')
+        self.assertEqual(by_branch.returncode, 1, by_branch.stdout + by_branch.stderr)
+        self.assertEqual(by_branch.stdout, by_number.stdout)
+        run = self.overlap('issue-9')
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('issue-9 is the branch of no open PR', run.stderr)
+
     def test_a_failed_gh_exits_2(self):
         self.pr(1, {'a.txt': (1, 'one')})
         run = self.overlap(1, fail=True)
@@ -249,7 +260,7 @@ class PrOverlap(unittest.TestCase):
         run = subprocess.run([sys.executable, '-I', str(PR_OVERLAP)],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 2)
-        self.assertIn('Usage: plan/bin/pr-overlap <pr>', run.stderr)
+        self.assertIn('Usage: plan/bin/pr-overlap <pr or branch>', run.stderr)
 
     def test_help_prints_the_usage_and_exits_0(self):
         for flag in ('-h', '--help'):
@@ -257,7 +268,7 @@ class PrOverlap(unittest.TestCase):
                 run = subprocess.run([sys.executable, '-I', str(PR_OVERLAP), flag],
                                      capture_output=True, text=True, timeout=60)
                 self.assertEqual(run.returncode, 0)
-                self.assertIn('Usage: plan/bin/pr-overlap <pr>', run.stdout)
+                self.assertIn('Usage: plan/bin/pr-overlap <pr or branch>', run.stdout)
 
 
 if __name__ == '__main__':

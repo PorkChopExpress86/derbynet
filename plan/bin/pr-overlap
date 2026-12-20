@@ -26,7 +26,10 @@ new path (#182 renamed sheets/closed.html and lists sheet_closed.html alone):
 an overlap on a file past the 100th, or on a renamed file's old path, is not
 named.
 
-Usage: plan/bin/pr-overlap <pr>
+A branch names its PR too, as pr-wait takes it: #808's lead lost the
+number from `gh pr create`'s output and passed the branch (#808 retro).
+
+Usage: plan/bin/pr-overlap <pr or branch>
 """
 import json
 import os
@@ -101,11 +104,13 @@ def main(argv):
     if len(argv) != 1:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    number = argv[0]
     prs = open_prs()
-    mine = next((pr for pr in prs if str(pr['number']) == number), None)
+    mine = next((pr for pr in prs if argv[0] in (str(pr['number']), pr['headRefName'])),
+                None)
     if mine is None:
-        fail(f'#{number} is not an open PR')
+        fail(f'#{argv[0]} is not an open PR' if argv[0].isdigit() else
+             f'{argv[0]} is the branch of no open PR')
+    number = str(mine['number'])
     paths = {f['path'] for f in mine['files']}
     others = [(pr, sorted(paths & {f['path'] for f in pr['files']}))
               for pr in prs if pr is not mine]

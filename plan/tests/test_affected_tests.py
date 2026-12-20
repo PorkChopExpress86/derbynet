@@ -1550,11 +1550,30 @@ class BeforeTheHandOff(unittest.TestCase):
                 self.assertNotIn('docstring_claims', out)
 
     def test_a_deleted_file_or_a_doc_lists_neither(self):
-        out = run('server/awards/gone.py', 'server/docs/x.md',
-                  'server/tools/source-checks.sh')
+        out = run('server/awards/gone.py', 'server/docs/x.md', 'server/tools/gone.sh')
         self.assertNotIn('operand_mutants', out)
         self.assertNotIn('docstring_claims', out)
         self.assertNotIn('Before the first hand-off run', out)
+
+    def test_a_shell_script_lists_its_operand_mutants(self):
+        """operand_mutants.py reads a `.sh` file or a shell shebang anywhere in
+        the repo (#549 retro), and #808's check-paths.sh got neither line
+        (#808 retro)."""
+        tree = {**TREE, 'plan/bin/hook': '#! /bin/bash\n', 'testing/run': '#!/bin/sh\n',
+                'testing/run.txt': '#!/bin/sh\n', 'testing/test_run.sh': '',
+                'server/ui/static/ui/vendor/lib.sh': ''}
+        for path in ('server/tools/source-checks.sh', 'plan/bin/hook', 'testing/run'):
+            with self.subTest(path=path):
+                out = run(path, tree=tree)
+                self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py\n',
+                              before_hand_off(out))
+                self.assertIn('  tools/dev.sh --git-write uv run python tools/mutate.py --listed '
+                              '--jobs 4 -- <the node ids', before_hand_off(out))
+        # mutate.py skips a test_ file unless --file names it.
+        for path in ('server/ui/static/ui/vendor/lib.sh', 'testing/run.txt',
+                     'testing/test_run.sh'):
+            with self.subTest(path=path):
+                self.assertNotIn('operand_mutants', run(path, tree=tree))
 
     def test_a_test_helper_lists_its_docstring_claims_and_no_operand_mutants(self):
         """#348's `pause_clock_at` docstring in `ui/tests/browser/helpers.py`
@@ -1578,14 +1597,13 @@ class BeforeTheHandOff(unittest.TestCase):
         mutants by hand (#320 retro). Paths are from server/."""
         tree = {**TREE, 'plan/bin/tool': '#!/usr/bin/env python3\nif a:\n    pass\n',
                 'plan/tests/test_tool.py': '"""2 runs."""\n',
-                'plan/bin/hook': '#! /bin/bash\n', 'plan/bin/tool.sh': '#!python\n',
                 'plan/bin/notes': 'python, with no shebang\n'}
         out = run('plan/bin/tool', 'plan/tests/test_tool.py', tree=tree)
         self.assertIn('  tools/dev.sh uv run python tools/docstring_claims.py ../plan/tests/test_tool.py\n',
                       before_hand_off(out))
         self.assertIn('  tools/dev.sh uv run python tools/operand_mutants.py\n', before_hand_off(out))
-        out = run('plan/bin/hook', 'plan/bin/tool.sh', 'plan/bin/notes', 'plan/bin/gone',
-                  'plan/README.md',
+        # A shell script lists its mutants (test_a_shell_script_lists_its_operand_mutants).
+        out = run('plan/bin/notes', 'plan/bin/gone', 'plan/README.md',
                   'plan/tests/gone.py', tree=tree)
         self.assertNotIn('Before the first hand-off run', out)
 
@@ -1649,6 +1667,48 @@ class GitDiff(unittest.TestCase):
             editing.write_text('Award.objects.all()\n\n\nNAME = Award.objects.get()\n')
             out = affected()
             self.assertIn('Postgres: needed', out)
+
+    def test_a_test_file_takes_a_file_round_only_for_a_helpers_mutant(self):
+        """mutate.py --listed --file mutates no test function and refuses a
+        round with nothing to mutate: #796, #799, #802, #805 and #808 each ran
+        one (#808 retro)."""
+        rel = 'server/ui/tests/test_rows.py'
+        base = 'def helper(n):\n    return n\n\n\ndef test_a():\n    assert helper(1)\n'
+        # operand_mutants.py lists mutants on each line the first case adds but
+        # ROWS = [1]: a test function's decorator and assert, and a test method.
+        tests = ('ROWS = [1]\n\n\n'
+                 + base.replace('def test_a', '@mark(1 if ROWS else 0)\ndef test_a')
+                 .replace('helper(1)', 'helper(1) == 1 or max(1, 2) > 1')
+                 + '\n\nclass TestRows:\n    def test_b(self):\n        assert 1 if ROWS else 0\n')
+        cases = {
+            'test functions and a constant': (tests, False),
+            'a helper': (base.replace('return n', 'return n if n > 0 else 0'), True),
+        }
+        for name, (head, listed) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root, env = Path(tmp), git_env()
+
+                def git(*argv):
+                    subprocess.run(['git', *argv], cwd=root, env=env, check=True,
+                                   capture_output=True)
+
+                for path, text in {**TREE, rel: base}.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text)
+                git('init', '-q', '-b', 'master')
+                git('add', '.')
+                git('commit', '-q', '-m', 'base')
+                (root / rel).write_text(head)
+                git('commit', '-q', '-am', 'edit')
+                out = before_hand_off(subprocess.run(
+                    [sys.executable, '-I', str(AFFECTED), 'HEAD~1'], cwd=root, env=env,
+                    capture_output=True, text=True, check=True).stdout)
+                line = ('  tools/dev.sh --git-write uv run python tools/mutate.py --listed '
+                        '--jobs 4 --base HEAD~1 --file ui/tests/test_rows.py -- ')
+                note = ('  ui/tests/test_rows.py: operand_mutants.py lists no mutant outside '
+                        'its test functions, so it takes no --file round (mutate.py refuses '
+                        'one)\n')
+                self.assertEqual((line in out, note in out), (listed, not listed), out)
 
     def edit_the_real_module(self, rel):
         """The tool's output for a comment added to the real `rel`, an edit
