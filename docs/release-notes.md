@@ -46,7 +46,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 
 ## What is gone
 
-- MS Access, Windows data sources and every link to GPRM are removed. CSV roster import stays (ADR-06, D4).
+- MS Access, ODBC data sources and every link to GPRM are removed. CSV roster import stays (ADR-06, D4).
 - The Raspberry Pi timer and photo stand container images are dropped (D139). A Pi is not supported as the server (D21).
 - Custom kiosk pages from the config folder no longer load. Only the built-in kiosk pages run (ADR-10, D10).
 - Printables are removed: racer cards, labels, certificates and barcode car tags (D6). Check-in no longer scans barcodes, so find a racer by name or car number (D13).

@@ -10,9 +10,10 @@
 # (a guide must work with no internet), a long dash (#61's house style), and
 # an instruction from a PHP install that no longer exists: editing
 # config-roles.inc, a php.ini file or an ODBC data source, or installing a
-# Debian package, the Mac package or the Windows build (#61, D3, D4).  In a
-# guide, a backticked span with a space, `://`, `=`, `<`, `>` or `*` is a
-# command, a URL or a placeholder, not a path.
+# Debian package, the Mac package or the Windows build (#61, D3, D4).  That
+# last check skips the pages in PHP_PAGES, whose subject is the PHP install
+# (D169).  In a guide, a backticked span with a space, `://`, `=`, `<`, `>`
+# or `*` is a command, a URL or a placeholder, not a path.
 set -euo pipefail
 
 adr_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,6 +66,14 @@ NOT_PATHS=(
   "application/x-www-form-urlencoded"  # a media type
   "multipart/form-data"                # a media type
   "text/plain"                         # a media type
+)
+
+# Guides in the folder checked that may name the PHP install's files,
+# packages and images, since that install is their subject (D169). Only the
+# FORBIDDEN check skips them.
+PHP_PAGES=(
+  "upgrading-from-php.md"  # moving a PHP install's data to the new server
+  "release-notes.md"       # what the new server keeps and retires from PHP
 )
 
 # Instructions from a PHP install that no longer exists (#61), as extended
@@ -221,11 +230,14 @@ if (( docs )); then
     failures=$((failures + 1))
   done < <(grep -Hn $'—\|–' "${files[@]}" || true)
 
-  for pattern in "${FORBIDDEN[@]}"; do
-    while IFS= read -r hit; do
-      echo "PHP INSTALL $hit"
-      failures=$((failures + 1))
-    done < <(grep -HniE -- "$pattern" "${files[@]}" || true)
+  for f in "${files[@]}"; do
+    contains "$(basename "$f")" "${PHP_PAGES[@]}" && continue
+    for pattern in "${FORBIDDEN[@]}"; do
+      while IFS= read -r hit; do
+        echo "PHP INSTALL $hit"
+        failures=$((failures + 1))
+      done < <(grep -HniE -- "$pattern" "$f" || true)
+    done
   done
 fi
 
