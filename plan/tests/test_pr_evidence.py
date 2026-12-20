@@ -39,7 +39,7 @@ TOOL = load_tool()
 DRAFT_399 = textwrap.dedent('''\
     Closes #399.
 
-    ## Verification
+    ## Evidence
 
     - The script passes 25 runs in a row after the fix: all 25 pass at 8726c4ef, the head that holds this body. The loop's output:
 
@@ -729,7 +729,8 @@ class DefinedNames(unittest.TestCase):
 
 class CheckRefuses(IssueStandIn, unittest.TestCase):
     def test_399s_draft_is_refused_for_its_placeholder(self):
-        done = self.check(evidence(KEYS) + '\n' + DRAFT_399, '--closes', '399')
+        done = self.check(evidence(KEYS) + '\n' + DRAFT_399.replace('## Evidence', '## Why'),
+                          '--closes', '399')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[1:],
                          ['unfilled placeholder, line 17: LOOP-OUTPUT'])
@@ -745,7 +746,7 @@ class CheckRefuses(IssueStandIn, unittest.TestCase):
     def test_the_draft_with_its_output_filled_in_passes(self):
         # Its "Closes #399." above its "## Still open" passes: the lead
         # dropped that check (AGENT-BRIEF puts undecided divergences there).
-        filled = DRAFT_399.replace('LOOP-OUTPUT', '25 of 25 ok')
+        filled = DRAFT_399.replace('LOOP-OUTPUT', '25 of 25 ok').replace('## Evidence', '## Why')
         done = self.check(evidence(KEYS) + '\n' + filled, '--closes', '399')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -856,8 +857,8 @@ class SelfChoice(IssueStandIn, unittest.TestCase):
     built (#805 retro)."""
 
     def test_805s_and_770s_lines_are_refused(self):
-        """#805's first body kept a data-dir fallback under Tradeoffs as "my
-        call"; PR 770's line is cut down."""
+        """#805's first body kept a data-dir fallback under Tradeoffs as the
+        author's own call; the second line is cut down from a merged body's."""
         for line in ("- A place it cannot reach is then read under the data dir: my call, "
                      "since the old machine's path is often gone.",
                      "My choice beyond the Scope: a shared image that Django's config dir has "
@@ -899,8 +900,8 @@ class SelfChoice(IssueStandIn, unittest.TestCase):
 
 class Headings(IssueStandIn, unittest.TestCase):
     """A PR body's `## ` headings are the six, in their order, with `## Still
-    open` anywhere (plan/implement-all-tickets.md, PR step 1); #805's round-2
-    body swapped them for the pr skill's (#805 retro)."""
+    open` anywhere (plan/implement-all-tickets.md, the PR step); #805's
+    round-2 body swapped them for the pr skill's (#805 retro)."""
 
     SIX = ('Why', 'What changed', 'Scope', 'Tradeoffs', 'Blast Radius', 'Verification')
 
