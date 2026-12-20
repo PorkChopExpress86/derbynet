@@ -933,6 +933,9 @@ class Headings(IssueStandIn, unittest.TestCase):
                          ['line 3: ## Why: a second time'])
         self.assertEqual(TOOL.misplaced_headings('## Scope\n## Why\n## Tradeoffs\n'),
                          ['line 2: ## Why: after ## Scope'])
+        self.assertEqual(TOOL.misplaced_headings('## Verification\n## Scope\n## Tradeoffs\n'),
+                         ['line 2: ## Scope: after ## Verification',
+                          'line 3: ## Tradeoffs: after ## Verification'])
         self.assertEqual(TOOL.misplaced_headings('> ## Summary\n'),
                          ['line 1: ## Summary: not one of the six'])
 
@@ -2693,6 +2696,14 @@ class NamedLogs(IssueStandIn, unittest.TestCase):
         self.assertEqual(self.named('handoff.log at the head.\n'), [])
         self.assertEqual(self.named('old.log passes.\n', chain=lambda head: [OLDER]), [])
         self.assertEqual(len(self.named('old.log passes.\n')), 1)
+        asked = []
+
+        def chain(head):
+            asked.append(head)
+            return []
+
+        self.assertEqual(len(self.named('old.log\nold.log again\n', chain=chain)), 2)
+        self.assertEqual(asked, [CURRENT])
         self.assertEqual(len(self.named('old.log passes.\n', head=None)), 0)
 
     def test_what_it_cannot_judge_or_code_passes(self):
