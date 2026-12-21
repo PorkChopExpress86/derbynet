@@ -87,7 +87,7 @@ def test_every_best_time_shows_whole(page, event, raced, name):
             page.wait_for_function(f"({NOT_WHOLE})().length === 0", timeout=5000)
         except Error:
             pass
-        # One read: the wait above has either seen every chip whole or given
+        # one read: the wait above has either seen every chip whole or given
         # up, and this read names the ones that are not.
         assert page.evaluate(NOT_WHOLE) == [], window
         if raced[0].startswith("1013."):
@@ -100,7 +100,7 @@ def test_the_strip_leaves_the_lanes_their_height(page, event, raced):
     one the strip may grow, and its font is at least LEAST_FONT."""
     for width, height in WINDOWS[page.size]:
         open_strip(page, event, PAGES[0], (width, height), raced)
-        # One read: the chips are in and settled() has seen no animation run.
+        # one read: the chips are in and settled() has seen no animation run.
         strip = page.evaluate("""() => {
           const strip = document.querySelector('[data-best]');
           return {height: strip.getBoundingClientRect().height,

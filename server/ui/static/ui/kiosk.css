@@ -247,8 +247,9 @@ body[data-thumbnail] .k-row[hidden] { display: grid !important; }
    landscape window the font follows the width, so 15 times of 10 s or more
    fit on one row, and the height, so the row fits the strip's 7vh: a second
    row would take height from the lanes and cut a car number. In a portrait
-   window, tall for its width, the times wrap and the strip grows. PHP's bar never grows (now-racing-columnar.css:136-142), and a
-   tile past its first row falls below the screen. */
+   window, tall for its width, the times wrap and the strip grows. PHP's bar
+   never grows (now-racing-columnar.css:136-142), and a tile past its first
+   row falls below the screen. */
 .k-best { flex: none; display: flex; flex-wrap: wrap; gap: .6vh .4vw; align-items: center; margin-top: 1vh; min-height: 7vh; font-size: min(2.2vh, 1.1vw); line-height: 1.15; }
 .k-best > span { width: 5em; color: var(--k-muted); text-align: center; }
 .k-best div { display: flex; flex-direction: column; align-items: center; padding: .4vh .2vw; border-radius: .8vh; background: var(--k-surface); white-space: nowrap; animation: k-pop 400ms both; }
