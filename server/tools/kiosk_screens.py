@@ -1,5 +1,5 @@
 """Screenshots and recordings of the 15 kiosk pages (#52), against PHP or
-Django, for the PR's evidence (D63).
+Django, for the PR's evidence (D170).
 
 Each page loads by preview, `kiosk.php?page=kiosks/<name>.kiosk`, which
 registers no kiosk on either server, at 1920x1080, 1280x800 and 390x844.
@@ -32,9 +32,9 @@ does. Then, for example:
 
 Django serves its static files itself only with DERBYNET_DEBUG=1.
 
-The kiosk laptop recordings are the owner's (D63): run the same command on
-a kiosk laptop, or record its screen while this script drives the pages
-with `--headed`.
+The recordings posted on #52 come from this script. The owner looks at the
+same pages on a real kiosk laptop and compares (D170), by the steps in
+`plan/notes/37-hardware-checklist.md`.
 """
 
 import argparse

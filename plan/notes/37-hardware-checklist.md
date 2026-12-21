@@ -1,6 +1,6 @@
 # #37: hardware checklist
 
-For the owner, on the race-day desktop (D63) with a real track timer and a kiosk laptop. It covers #37's two hardware checks: a real timer on `derby-timer.jar` races three heats against Django, and a kiosk laptop's browser registers in `poll.kiosk.all`. Paste the block under Record into a comment on #37, attach the timer's log, and open a ticket for each failure with its steps.
+For the owner, on the race-day desktop (D63) with a real track timer and a kiosk laptop. It covers #37's two hardware checks: a real timer on `derby-timer.jar` races three heats against Django, and a kiosk laptop's browser registers in `poll.kiosk.all`. The laptop also shows the 15 kiosk pages for #52's last box (D170), so one sitting does both. Paste the two blocks under Record into comments on #37 and #52, attach the timer's log to #37's, and open a ticket for each failure with its steps.
 
 ## Set up (on the desktop)
 
@@ -38,7 +38,7 @@ VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 
 It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
 
-Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"` and `rm -rf "$tree"` once the log is attached.
+Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"`, `rm -f testing/{cookies,debug,output}.curl` (step 6 writes them), and `rm -rf "$tree"` once the log is attached.
 
 ## Steps
 
@@ -74,6 +74,30 @@ Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, t
    - The list shows only kiosks heard from in the last 60 s (`kiosks/services.py`, `listed_kiosks`). Read it while the page is open.
    - The query needs a role with Present Awards, such as RaceCoordinator. Without a login it answers `notauthorized`.
 
+### Kiosk pages (#52)
+
+Do these after steps 1 to 5 are written down: the demo in step 6 replaces the event. Stop the timer's jar first (step 3), since the demo posts its own heat times. Keep the laptop on the page of step 4, full screen, and compare each page with its recording on #52: https://github.com/PorkChopExpress86/derbynet/issues/52#issuecomment-7927415262. The racers and times can differ from the recording. The layout, the fonts and the motion should not.
+
+6. **Watch the demo.** In the terminal of the set-up, on the desktop:
+
+   ```bash
+   DERBYNET_TEST_PREFIX="verify-$VERIFY_RUN" server/tools/dev.sh \
+       --network "verify-$VERIFY_RUN-net" --label "derbynet.verify.run=$VERIFY_RUN" \
+       testing/demo.sh "http://verify-$VERIFY_RUN-server:8000"
+   ```
+
+   Compare each page here except `Award presentations`, which shows only the award's name in the demo (step 7 reveals its winner). The demo loads a roster with photos, races heats, and gives the laptop seven pages in turn: `Please check in`, `Slideshow`, `On deck`, `Now racing`, `Results by racer`, `Award presentations` and `DerbyNet logo`. One pass takes about five minutes, the first page over a minute of it while the photos load. Press Ctrl-C within 30 s of the DerbyNet logo showing. After that the demo starts over and clears the event, so let it run to the logo again.
+7. **Reveal the award, then show the other eight pages.** In the desktop's browser, log in again as RaceCoordinator if asked, and open the Kiosk Dashboard (`/kiosks/`). `Page` on the laptop's card picks the page the laptop shows, about 5 s later.
+   - Tap `Award presentations`, and wait until the laptop shows the award's name. Then open Present Awards (`/awards/present/`), where the demo's award is still picked, and press `Reveal`. The winner and the confetti show on the laptop. Pressed before the laptop shows the award, `Reveal` plays no confetti. To see it again, press `Hide the winner`, then `Reveal`.
+   - Open the Fake timer (`/timer/fake/`), turn on `Auto mode` and leave its window visible. On the Race Dashboard (`/dashboard/`), press `Race` on the `Wolves, Round 1` card. The fake timer then races heat after heat for about 3 minutes, so go to the two column pages at once.
+   - Tap `Now racing, in columns`, then `Now racing, in columns, reversed`. Watch each through a whole heat.
+   - Tap `Standings` and watch until it scrolls, up to about a minute, since every row appears first.
+   - Tap `Scale MPH`, `Welcome`, `Flag` and `Identify`.
+   - Tap `QR code`, which is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
+8. **On every page, look for:**
+   - No scrollbar, no text cut off, nothing drawn over other text. Two exceptions are expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge, and the `Best heat times` strip of the column pages runs off the right edge (#812).
+   - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the winner fades in with confetti at `Reveal`, the scale-MPH car drives across, and the flag waves.
+
 ## Record
 
 Paste this into a comment on #37, with the timer log attached:
@@ -93,5 +117,21 @@ Browser and version:
 3 Timer log attached:        yes / no
 4 Kiosk page opens:          pass / fail
 5 Listed in poll.kiosk.all:  pass / fail  (age =  )
+Tickets for failures:
+```
+
+Paste this into a comment on #52. Name each page that differs from its recording, and what differs:
+
+```text
+Kiosk pages on a kiosk laptop (plan/notes/37-hardware-checklist.md, D170)
+Date:
+Tester:
+Commit (bin/launch's doctor line):
+Laptop, OS and screen size:
+Browser and version:
+6 Demo's pages:              pass / fail
+7 Award and other eight:     pass / fail
+8 Motion as smooth:          pass / fail
+Pages that differ:
 Tickets for failures:
 ```
