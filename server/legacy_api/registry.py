@@ -529,6 +529,11 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " racing shrinks it"
         " (now-racing-adjust-fonts.js:34-40), so on a phone scale-MPH's and"
         " the columnar pages' wrapped lines fall below the banner.",
+        "D10: the columnar pages show each of the 15 best heat times whole,"
+        " on more rows in a portrait window (#812,"
+        " ui/tests/browser/test_kiosk_best_times.py); PHP's tiles that do not"
+        " fit the first row fall below the screen"
+        " (now-racing-columnar.css:135-161).",
     ),
     "ondeck.php": (
         "D10: rebuilt (ADR-10); the running heat glides near the top where"

@@ -95,7 +95,7 @@ Do these after steps 1 to 5 are written down: the demo in step 6 replaces the ev
    - Tap `Scale MPH`, `Welcome`, `Flag` and `Identify`.
    - Tap `QR code`, which is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
 8. **On every page, look for:**
-   - No scrollbar, no text cut off, nothing drawn over other text. Two exceptions are expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge, and the `Best heat times` strip of the column pages runs off the right edge (#812).
+   - No scrollbar, no text cut off, nothing drawn over other text. One exception is expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge. The `Best heat times` strip of the column pages differs from the recordings, which were made before #812: it now shows all 15 times.
    - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the winner fades in with confetti at `Reveal`, the scale-MPH car drives across, and the flag waves.
 
 ## Record
