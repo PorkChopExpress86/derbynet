@@ -38,7 +38,7 @@ VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 
 It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
 
-Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"` and `rm -rf "$tree"` once the log is attached.
+Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"`, `rm -f testing/{cookies,debug,output}.curl` (step 6 writes them), and `rm -rf "$tree"` once the log is attached.
 
 ## Steps
 
@@ -86,11 +86,15 @@ Do these after steps 1 to 5 are written down: the demo in step 6 replaces the ev
        testing/demo.sh "http://verify-$VERIFY_RUN-server:8000"
    ```
 
-   It loads a roster with photos, races heats, and gives the laptop seven pages in turn: `Please check in`, `Slideshow`, `On deck`, `Now racing`, `Results by racer`, `Award presentations` and `DerbyNet logo`. One pass takes about five minutes, the first page over a minute of it while the photos load. It runs until stopped: press Ctrl-C when the DerbyNet logo shows.
-7. **Show the other eight pages.** In the desktop's browser, log in again as RaceCoordinator if asked. Open the Fake timer (`/timer/fake/`), turn on `Auto mode` and leave its window visible. On the Race Dashboard (`/dashboard/`), press `Race` on the `Wolves, Round 1` card. The fake timer then races heat after heat. Then open the Kiosk Dashboard (`/kiosks/`), press `Page` on the laptop's card, and tap each of these in turn: `Now racing, in columns`, `Now racing, in columns, reversed`, `Standings`, `Scale MPH`, `Welcome`, `Flag`, `Identify` and `QR code`. Each shows on the laptop within 5 s. Watch the two column pages through a whole heat.
+   Compare each page here except `Award presentations`, which shows only the award's name in the demo (step 7 reveals its winner). The demo loads a roster with photos, races heats, and gives the laptop seven pages in turn: `Please check in`, `Slideshow`, `On deck`, `Now racing`, `Results by racer`, `Award presentations` and `DerbyNet logo`. One pass takes about five minutes, the first page over a minute of it while the photos load. Press Ctrl-C within 30 s of the DerbyNet logo showing. After that the demo starts over and clears the event, so let it run to the logo again.
+7. **Reveal the award, then show the other eight pages.** In the desktop's browser, log in again as RaceCoordinator if asked. Open the Fake timer (`/timer/fake/`), turn on `Auto mode` and leave its window visible. On the Race Dashboard (`/dashboard/`), press `Race` on the `Wolves, Round 1` card. The fake timer then races heat after heat. Then open the Kiosk Dashboard (`/kiosks/`). `Page` on the laptop's card picks the page the laptop shows, about 5 s later.
+   - Tap `Award presentations`. Then open Present Awards (`/awards/present/`), where the demo's award is still picked, and press `Reveal`. The winner and the confetti show on the laptop.
+   - Tap each of these in turn: `Now racing, in columns`, `Now racing, in columns, reversed`, `Standings`, `Scale MPH`, `Welcome`, `Flag`, `Identify` and `QR code`.
+   - Watch the two column pages through a whole heat, and `Standings` for about 40 s, since it scrolls only once every row has appeared.
+   - `QR code` is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
 8. **On every page, look for:**
-   - No scrollbar, no text cut off, nothing drawn over other text. The `Best heat times` strip of the column pages is a known exception: it runs off the right edge.
-   - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the award fades in with confetti, the scale-MPH car drives across, and the flag waves.
+   - No scrollbar, no text cut off, nothing drawn over other text. Two exceptions are expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge, and the `Best heat times` strip of the column pages runs off the right edge (#812).
+   - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the winner fades in with confetti at `Reveal`, the scale-MPH car drives across, and the flag waves.
 
 ## Record
 
@@ -123,8 +127,8 @@ Tester:
 Commit (bin/launch's doctor line):
 Laptop, OS and screen size:
 Browser and version:
-6 Demo's seven pages:        pass / fail
-7 The other eight pages:     pass / fail
+6 Demo's pages:              pass / fail
+7 Award and other eight:     pass / fail
 8 Motion as smooth:          pass / fail
 Pages that differ:
 Tickets for failures:
