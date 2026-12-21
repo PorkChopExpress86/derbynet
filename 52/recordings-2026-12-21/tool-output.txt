@@ -1,0 +1,58 @@
+# kiosk_screens.py output for #52's recordings of 2026-12-21 (D170)
+
+Tool: server/tools/kiosk_screens.py at master 0bf1105c. It checks each page
+2.5 s after load at 1920x1080, 1280x800 and 390x844, and with --video checks
+the recording's tab every second: scrollbars, clipped text, text cut with an
+ellipsis, and overlaps. Server: the verify skill's Django run from the same
+commit. A heat ran every 18 s and an award was presented every 14 s, except
+during welcome's recording, which was taken after them. Up to four
+recordings ran at once. Each page ran as its own call:
+  uv run python tools/kiosk_screens.py http://verify-r52-server:8000 \
+      --out <dir>/<page> --video --seconds <N> --page <page>
+No page printed a problem, and every call exited 0.
+results-by-racer.webm and standings.webm were re-encoded at VP9 crf 40.
+
+== award-presentations 32 s 21:30:45
+exit award-presentations 0
+  problems.txt: no problems
+== derbynet 12 s 21:31:57
+exit derbynet 0
+  problems.txt: no problems
+== flag 12 s 21:32:19
+exit flag 0
+  problems.txt: no problems
+== identify 8 s 21:32:40
+exit identify 0
+  problems.txt: no problems
+== now-racing-columnar-reversed 40 s 21:31:00
+exit now-racing-columnar-reversed 0
+  problems.txt: no problems
+== now-racing-columnar 40 s 21:30:09
+exit now-racing-columnar 0
+  problems.txt: no problems
+== now-racing 40 s 21:29:19
+exit now-racing 0
+  problems.txt: no problems
+== ondeck 40 s 21:31:54
+exit ondeck 0
+  problems.txt: no problems
+== please-check-in 14 s 21:32:59
+exit please-check-in 0
+  problems.txt: no problems
+== qrcode 8 s 21:33:23
+exit qrcode 0
+  problems.txt: no problems
+== results-by-racer 240 s 21:29:19
+exit results-by-racer 0
+  problems.txt: no problems
+== scale-MPH 20 s 21:31:27
+exit scale-MPH 0
+  problems.txt: no problems
+== slideshow 75 s 21:29:19
+exit slideshow 0
+  problems.txt: no problems
+== standings 195 s 21:29:19
+exit standings 0
+  problems.txt: no problems
+exit welcome 0
+  problems.txt: no problems
