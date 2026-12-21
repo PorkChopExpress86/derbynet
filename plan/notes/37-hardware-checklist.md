@@ -87,11 +87,13 @@ Do these after steps 1 to 5 are written down: the demo in step 6 replaces the ev
    ```
 
    Compare each page here except `Award presentations`, which shows only the award's name in the demo (step 7 reveals its winner). The demo loads a roster with photos, races heats, and gives the laptop seven pages in turn: `Please check in`, `Slideshow`, `On deck`, `Now racing`, `Results by racer`, `Award presentations` and `DerbyNet logo`. One pass takes about five minutes, the first page over a minute of it while the photos load. Press Ctrl-C within 30 s of the DerbyNet logo showing. After that the demo starts over and clears the event, so let it run to the logo again.
-7. **Reveal the award, then show the other eight pages.** In the desktop's browser, log in again as RaceCoordinator if asked. Open the Fake timer (`/timer/fake/`), turn on `Auto mode` and leave its window visible. On the Race Dashboard (`/dashboard/`), press `Race` on the `Wolves, Round 1` card. The fake timer then races heat after heat. Then open the Kiosk Dashboard (`/kiosks/`). `Page` on the laptop's card picks the page the laptop shows, about 5 s later.
-   - Tap `Award presentations`. Then open Present Awards (`/awards/present/`), where the demo's award is still picked, and press `Reveal`. The winner and the confetti show on the laptop.
-   - Tap each of these in turn: `Now racing, in columns`, `Now racing, in columns, reversed`, `Standings`, `Scale MPH`, `Welcome`, `Flag`, `Identify` and `QR code`.
-   - Watch the two column pages through a whole heat, and `Standings` for about 40 s, since it scrolls only once every row has appeared.
-   - `QR code` is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
+7. **Reveal the award, then show the other eight pages.** In the desktop's browser, log in again as RaceCoordinator if asked, and open the Kiosk Dashboard (`/kiosks/`). `Page` on the laptop's card picks the page the laptop shows, about 5 s later.
+   - Tap `Award presentations`, and wait until the laptop shows the award's name. Then open Present Awards (`/awards/present/`), where the demo's award is still picked, and press `Reveal`. The winner and the confetti show on the laptop. Pressed before the laptop shows the award, `Reveal` plays no confetti. To see it again, press `Hide the winner`, then `Reveal`.
+   - Open the Fake timer (`/timer/fake/`), turn on `Auto mode` and leave its window visible. On the Race Dashboard (`/dashboard/`), press `Race` on the `Wolves, Round 1` card. The fake timer then races heat after heat for about 3 minutes, so go to the two column pages at once.
+   - Tap `Now racing, in columns`, then `Now racing, in columns, reversed`. Watch each through a whole heat.
+   - Tap `Standings` and watch until it scrolls, up to about a minute, since every row appears first.
+   - Tap `Scale MPH`, `Welcome`, `Flag` and `Identify`.
+   - Tap `QR code`, which is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
 8. **On every page, look for:**
    - No scrollbar, no text cut off, nothing drawn over other text. Two exceptions are expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge, and the `Best heat times` strip of the column pages runs off the right edge (#812).
    - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the winner fades in with confetti at `Reveal`, the scale-MPH car drives across, and the flag waves.
