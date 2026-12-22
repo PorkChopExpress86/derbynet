@@ -10,7 +10,7 @@ if [ "$KIND" = django ]; then
   for record in "$SERVE_FILE:--https=443" "$HTTP_SERVE_FILE:--http=80"; do
     file=${record%%:*}
     [ -f "$file" ] || continue
-    off=("$SUDO" "$(command -v tailscale)" serve "${record#*:}" off)
+    off=("${SUDO[@]}" "$(command -v tailscale)" serve "${record#*:}" off)
     if "${off[@]}"; then
       echo "stopped tailscale serve for $(cat "$file")"
       rm -f "$file"

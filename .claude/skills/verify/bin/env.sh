@@ -38,8 +38,9 @@ ORIGIN_FILE="$DJANGO_STATE/phone-origin"
 # http; cleanup stops each then.
 SERVE_FILE="$DJANGO_STATE/phone-serve"
 HTTP_SERVE_FILE="$DJANGO_STATE/phone-serve-http"
-# tailscale serve needs root: VERIFY_SUDO names the command that grants it.
-SUDO="${VERIFY_SUDO:-sudo}"
+# tailscale serve needs root: VERIFY_SUDO is the command that grants it, with
+# its options, such as "sudo -A".
+read -ra SUDO <<<"${VERIFY_SUDO:-sudo}"
 # How long launch and restart wait for the django server to answer: a first
 # launch syncs the run's venv from an empty cache.
 WAIT="${VERIFY_WAIT:-300}"

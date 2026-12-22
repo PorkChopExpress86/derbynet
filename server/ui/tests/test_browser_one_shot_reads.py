@@ -7,8 +7,8 @@ or a load can land before the layout settles. #237's review sent back
 such reads in `test_kiosk_thumbnails.py`; the fix waits with
 `wait_for_function` (its `scaled()` helper). plan/AGENT-BRIEF.md (UI
 pages) keeps a one-shot read only where one read is the point, and says so
-in a comment: write `# one read:` and the reason on the line or the line
-above.
+in a comment: write `# one read:`, in either case, and the reason on the line
+or the line above.
 
 An `evaluate` read is held to the same mark: a statement of a test function
 whose expression reads the page through `evaluate`, `evaluate_all`,
@@ -53,32 +53,21 @@ EVALUATE_KNOWN = {
     ("test_dashboard.py", "test_a_late_racer_joins_only_after_add_to_schedule"): 1,
     ("test_dashboard.py", "test_the_review_names_the_buckets_step_2_named"): 1,
     ("test_groups.py", "test_a_rule_change_warns_what_it_deletes"): 1,
-    (
-        "test_kiosk_banner.py",
-        "test_a_title_that_grows_with_the_same_lineup_keeps_the_lanes_fitted",
-    ): 1,
-    ("test_kiosk_names.py", "test_a_racer_name_cut_with_an_ellipsis_is_reported"): 1,
-    (
-        "test_kiosk_names.py",
-        "test_at_the_floor_a_name_taller_than_its_row_is_cut_at_its_foot",
-    ): 1,
-    ("test_kiosk_names.py", "test_steady_polls_do_not_fit_again"): 2,
-    ("test_kiosk_names.py", "test_the_lane_font_stays_within_the_clamp"): 2,
-    ("test_kiosk_ondeck_labels.py", "test_each_heat_label_shows_whole"): 2,
-    ("test_kiosk_ondeck_labels.py", "test_each_master_schedule_label_shows_whole"): 3,
-    ("test_kiosk_ondeck_labels.py", "test_the_round_divider_shows_whole"): 1,
+    ("test_kiosk_names.py", "test_the_lane_font_stays_within_the_clamp"): 1,
+    ("test_kiosk_ondeck_labels.py", "test_each_heat_label_shows_whole"): 1,
+    ("test_kiosk_ondeck_labels.py", "test_each_master_schedule_label_shows_whole"): 2,
     ("test_kiosk_replay.py", "test_the_standings_kiosk_scrolls_through_a_replay"): 1,
     (
         "test_kiosk_results_by_racer.py",
         "test_axe_passes_dark_text_on_the_gradient_and_waits_on_the_clock",
-    ): 3,
-    ("test_kiosk_results_by_racer.py", "test_every_rounds_cards_come_on_screen"): 4,
+    ): 1,
+    ("test_kiosk_results_by_racer.py", "test_every_rounds_cards_come_on_screen"): 2,
     ("test_kiosk_results_by_racer.py", "test_the_clock_pauses_after_a_slow_install"): 1,
     (
         "test_kiosk_scale_mph.py",
         "test_pause_clock_at_refuses_a_page_that_has_loaded",
     ): 1,
-    ("test_kiosk_scale_mph.py", "test_the_car_waits_off_screen_between_drives"): 3,
+    ("test_kiosk_scale_mph.py", "test_the_car_waits_off_screen_between_drives"): 2,
     ("test_kiosk_scale_mph.py", "test_the_clock_pauses_after_a_slow_install"): 1,
     (
         "test_kiosk_slideshow.py",
@@ -138,10 +127,16 @@ EVALUATE_KNOWN = {
     ): 2,
     ("test_vote.py", "test_the_voting_code_opens_one_ballot_on_every_phone"): 1,
 }
-KNOWN_TESTS = 58
-KNOWN_READS = 94
+KNOWN_TESTS = 53
+KNOWN_READS = 80
 
 MARK = "# one read:"
+
+
+def _marks(line: str) -> bool:
+    """The line holds the mark, in either case: `# One read:` starts a
+    sentence as well (#812 retro)."""
+    return MARK in line.lower()
 
 
 def unmarked_reads(source: str) -> list[tuple[str, int]]:
@@ -162,7 +157,7 @@ def unmarked_reads(source: str) -> list[tuple[str, int]]:
             ):
                 here = lines[child.lineno - 1]
                 above = lines[child.lineno - 2] if child.lineno > 1 else ""
-                if MARK not in here and MARK not in above:
+                if not _marks(here) and not _marks(above):
                     found.append((name or "", child.lineno))
             visit(child, name)
 
@@ -173,12 +168,12 @@ def unmarked_reads(source: str) -> list[tuple[str, int]]:
 def _marked(lines: list[str], first: int, last: int) -> bool:
     """The mark is on lines `first` to `last` or in the comment block right
     above them."""
-    if any(MARK in line for line in lines[first - 1 : last]):
+    if any(_marks(line) for line in lines[first - 1 : last]):
         return True
     for line in reversed(lines[: first - 1]):
         if not line.lstrip().startswith("#"):
             return False
-        if MARK in line:
+        if _marks(line):
             return True
     return False
 
@@ -262,7 +257,7 @@ def test_one(page):
     box = page.locator("b").bounding_box()
     # one read: the layout is fixed before the click
     fine = page.locator("c").bounding_box()
-    also = page.locator("d").bounding_box()  # one read: nothing changed
+    also = page.locator("d").bounding_box()  # One read: nothing changed
 
     def helper():
         return page.locator("e").bounding_box()
@@ -298,7 +293,7 @@ def test_an_unmarked_evaluate_read_is_found():
 def test_one(page):
     page.evaluate("() => window.postMessage('go', '*')")
     assert page.evaluate("window.paused") is True
-    # one read: the log holds the whole run,
+    # One read: the log holds the whole run,
     # written as it happened.
     log = page.evaluate("window.log")
     seen = page.evaluate(  # one read: nothing redraws it

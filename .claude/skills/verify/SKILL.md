@@ -37,7 +37,7 @@ Never drive `derbynet-local` on port 8080: that is the owner's own instance.
 Ticket evidence comes from Chromium's phone mode at 390x844, and no ticket waits on a real device. The browser tests also run under Playwright's WebKit with `--browser webkit` (`server/README.md`, #553, D147); the owner's iPhone check runs once, in #299 (D88). When the owner checks a page on their own phone or tablet, serve a Django run on the tailnet with `bin/phone` after `launch` and `seed`:
 
 ```bash
-VERIFY_RUN=v1 VERIFY_PORT=8090 VERIFY_SERVER=django VERIFY_SUDO=agent-sudo .claude/skills/verify/bin/phone   # prints "phone https://<host>.ts.net/"
+VERIFY_RUN=v1 VERIFY_PORT=8090 VERIFY_SERVER=django VERIFY_SUDO="sudo -A" .claude/skills/verify/bin/phone   # prints "phone https://<host>.ts.net/"
 ```
 
 It restarts the server trusting the tailnet origin, so logins and forms posted from the phone pass Django's CSRF check, starts `tailscale serve` on port 443 (root, through `VERIFY_SUDO`), and fails unless the login page and `static/ui/app.css` answer 200 through that URL. Send the owner the URL it prints. `cleanup` turns the serve off. It refuses to replace a `tailscale serve` config it did not start.

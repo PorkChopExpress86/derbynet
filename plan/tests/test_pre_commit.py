@@ -115,6 +115,47 @@ class PreCommit(unittest.TestCase):
         done = self.git('commit', '-q', '-m', 'x')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    READS = 'uv run --locked pytest -q -n 0 ui/tests/test_browser_one_shot_reads.py'
+
+    def test_a_staged_browser_test_adds_the_one_shot_read_check(self):
+        """#812's push was refused by that check after the whole hook had run
+        (#812 retro). Only a file under ui/tests/browser/ adds it."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.stand_in(self.root / 'server' / 'tools' / 'dev.sh', 0)
+        for path, added in (('ui/tests/browser/test_a.py', [self.READS]),
+                            ('ui/tests/test_browser_a.py', []),
+                            ('core/ui/tests/browser/test_a.py', [])):
+            done = self.commit(f'server/{path}', '"""Docs."""\n')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual((self.root / 'args').read_text().splitlines()[5:],
+                             [*added, 'ruff', path], path)
+
+    def test_a_deleted_browser_test_runs_the_one_shot_read_check_alone(self):
+        """Its entries in that check's lists must go with it."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.stand_in(self.root / 'server' / 'tools' / 'dev.sh', 0)
+        self.commit('server/ui/tests/browser/test_a.py', '"""Docs."""\n')
+        self.git('rm', '-q', 'server/ui/tests/browser/test_a.py')
+        done = self.git('commit', '-q', '-m', 'x')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / 'args').read_text().splitlines(),
+                         ['bash', '-e', '-c', '', self.READS, 'ruff'])
+        self.assertIn('pre-commit: the one-shot-read check, in the dev image\n', done.stderr)
+
+    def test_the_one_shot_read_check_runs_beside_the_host_s_ruff(self):
+        """The venv that holds ruff holds pytest, and its failure refuses the
+        commit."""
+        self.stand_in(self.root / 'bin' / 'ruff', 0)
+        self.stand_in(self.root / 'bin' / 'pytest', 0)
+        (self.root / 'bin' / 'ruff').write_text('#! /bin/bash\n')
+        self.env['DERBYNET_RUFF'] = str(self.root / 'bin' / 'ruff')
+        done = self.commit('server/ui/tests/browser/test_a.py', '"""Docs."""\n')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / 'args').read_text().split(), self.READS.split()[4:])
+        self.env['EXIT'] = '1'
+        done = self.commit('server/ui/tests/browser/test_a.py', '"""More."""\n')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+
     def test_when_dev_sh_cannot_start_the_hook_names_the_ways_past_it(self):
         """A linked worktree with no DERBYNET_TEST_PREFIX: dev.sh refuses it
         and exits 2, and the commit failed on dev.sh's message alone (PR 725's

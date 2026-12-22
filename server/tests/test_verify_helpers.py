@@ -594,6 +594,20 @@ def test_phone_serves_https_only_unless_asked(repo):
     assert not (state(repo) / "phone-serve-http").exists()
 
 
+def test_the_sudo_command_may_carry_options(repo):
+    """A desktop's root command can be `sudo -A` (#812 retro)."""
+    sudo = {"VERIFY_SUDO": "env STUB_SUDO=1"}
+    result, calls = phone(repo, env={"VERIFY_PHONE_HTTP": "1", **sudo})
+
+    assert result.returncode == 0, result.stderr
+    assert len(serves(calls)) == 2
+    (repo.parent / "bin" / "calls").write_text("")
+    result, calls = helper(repo, "cleanup", env=sudo)
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [["--https=443", "off"], ["--http=80", "off"]]
+
+
 def test_phone_serves_plain_http_too_when_asked(repo):
     result, calls = phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
 

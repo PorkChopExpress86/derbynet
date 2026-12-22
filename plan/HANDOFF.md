@@ -55,7 +55,7 @@ The repo carries the code and the plan. The items below live outside it and must
 
 ### Claude Code configuration (in `~/.claude/`, not in this repo)
 
-- `~/.claude/CLAUDE.md` holds a root-command rule: run root commands as `agent-sudo <command>`, which asks for approval in a desktop popup so no password goes into chat.
+- `~/.claude/CLAUDE.md` holds a root-command rule: run root commands as `sudo -A <command>`, which asks for the password in a desktop popup, so none goes into chat.
 - Project memory lives in `~/.claude/projects/<project-path>/memory/`. It holds three notes: the git identity and push command, merge approval for each PR, and that a review finding counts as confirmed only once reproduced. All three are restated in this file. Copy the folder, or let them be relearned.
 - The plugin `mattpocock-skills` is enabled in `~/.claude/settings.json`.
 - Optional: a notes vault at `/mnt/c/Users/Blake/vault/ClaudeMemory` is referenced from `~/.claude/CLAUDE.md`.

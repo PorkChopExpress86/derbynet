@@ -5,8 +5,8 @@
 # plain http on port 80 too, which checks the pages a browser shows only over
 # an insecure connection to a name that is not localhost, and prints
 # "phone-http http://...".  Run it after bin/launch; cleanup turns the
-# serve off.  tailscale serve needs root: VERIFY_SUDO names the command
-# that grants it (default sudo).
+# serve off.  tailscale serve needs root: VERIFY_SUDO is the command
+# that grants it, with its options (default sudo).
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 source "$BIN/env.sh"
@@ -38,14 +38,14 @@ echo "$origin${http_origin:+,$http_origin}" > "$ORIGIN_FILE"
 "$BIN/restart" >> "$EVIDENCE/phone.log" 2>&1 \
   || { tail -15 "$EVIDENCE/phone.log" >&2; exit 1; }
 if [ $start = 1 ]; then
-  "$SUDO" "$tailscale" serve --bg --https=443 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
+  "${SUDO[@]}" "$tailscale" serve --bg --https=443 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
     || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
   echo "$origin" > "$SERVE_FILE"
 fi
 # Plain http on port 80, for a run that asks for it, whether this run or an
 # earlier one started https.
 if [ -n "$http_origin" ] && [ ! -f "$HTTP_SERVE_FILE" ]; then
-  "$SUDO" "$tailscale" serve --bg --http=80 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
+  "${SUDO[@]}" "$tailscale" serve --bg --http=80 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
     || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
   echo "$http_origin" > "$HTTP_SERVE_FILE"
 fi
