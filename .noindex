@@ -1,0 +1,25 @@
+# Files octocode leaves out of its search index (.gitignore syntax).
+
+# Minified and third-party JavaScript
+*.min.js
+website/js/zxing.js
+jquery.js
+server/ui/static/ui/vendor/
+server/ui/tests/browser/vendor/
+
+# Generated race tables
+server/racing/engine/scheduling/generator_tables.py
+website/inc/generators/*-lanes.inc
+website/inc/facedetection-data/
+
+# Captured test data (the README files there stay indexed)
+server/tests/golden/**/*.http
+server/tests/golden/**/*.json
+server/tests/golden/**/*.tsv
+server/transfer/tests/fixtures/legacy/**/*.json
+server/transfer/tests/fixtures/legacy/*.sql
+server/transfer/tests/fixtures/legacy/*.snapshot
+
+# Documents with embedded images, and lock files
+*.fodt
+uv.lock
