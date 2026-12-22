@@ -170,12 +170,15 @@ return [...document.querySelectorAll('body *')].filter(el => {
 
 # Text or a picture cut off, in part or whole, at the edge of a box around
 # it that hides its overflow (#812 retro): a line of an element's own text,
-# or an `img`, `svg` or `video`, more than 1 px of which lies outside the
-# padding box of an ancestor below `body`. CLIPPED judges only an element
-# with no children, by its own overflow, so it passed the columnar pages'
-# strip of best heat times, whose box cut half of its tiles away (#812). An
-# element that is hidden, see-through or `moving` is left out, and so is an
-# ancestor that ends its text with an ellipsis, which ELLIPSIS judges.
+# or an `img`, `svg`, `video` or `canvas`, more than 1 px of which lies
+# outside the padding box of an ancestor below `body`, on an axis that box
+# hides. CLIPPED judges only an element with no children, by its own
+# overflow, so it passed the columnar pages' strip of best heat times, whose
+# box cut half of its tiles away (#812); an element with children is judged
+# against its own box here. Left out are an element that is hidden,
+# see-through or `moving`; an ancestor that an absolute or fixed element is
+# placed outside of, which cuts nothing of it; and the sides of a box that
+# ends its text with an ellipsis, which ELLIPSIS judges.
 #
 # SCROLLED lists the boxes whose list moves up through them, so that rows
 # leave at the top and come in at the foot, as (the box's selector, why). They
@@ -206,18 +209,27 @@ const shows = el => {
   return getComputedStyle(el).visibility === 'visible';
 };
 const cutBy = el => {
-  const style = getComputedStyle(el);
-  let boxes = (/^(img|svg|video)$/i.test(el.tagName)
-    ? [...el.getClientRects()] : textLines(el, style)).filter(area);
+  const picture = /^(img|svg|video|canvas)$/i.test(el.tagName);
+  let boxes = (picture ? [...el.getClientRects()]
+    : textLines(el, getComputedStyle(el))).filter(area);
   if (waitsOutside.some(w => el.matches(w)) || !shows(el)) return null;
-  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+  let position = 'static';
+  for (let a = el; a && a !== document.body; a = a.parentElement) {
     const s = getComputedStyle(a);
-    if (s.overflowX + s.overflowY === 'visiblevisible' || s.display === 'inline'
-      || s.textOverflow === 'ellipsis') continue;
+    const holds = s.transform !== 'none'
+      || (position === 'absolute' && s.position !== 'static');
+    if (/^(absolute|fixed)$/.test(position) && !holds) continue;
+    position = s.position;
+    if (a === el && (picture || !el.childElementCount)) continue;
+    if (s.display === 'inline') continue;
     const r = a.getBoundingClientRect();
-    const left = r.left + a.clientLeft, top = r.top + a.clientTop;
-    const right = left + a.clientWidth, bottom = top + a.clientHeight;
-    if (boxes.some(b => b.left < left - 1 || b.right > right + 1)) return a;
+    const scaleX = r.width / a.offsetWidth, scaleY = r.height / a.offsetHeight;
+    const left = r.left + a.clientLeft * scaleX, top = r.top + a.clientTop * scaleY;
+    const right = left + a.clientWidth * scaleX;
+    const bottom = top + a.clientHeight * scaleY;
+    if (s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis'
+      && boxes.some(b => b.left < left - 1 || b.right > right + 1)) return a;
+    if (s.overflowY === 'visible') continue;
     if (scrolled.some(o => a.matches(o))) {
       boxes = boxes.map(b => cut(b, {left: b.left, right: b.right, top, bottom}))
         .filter(area);

@@ -11,13 +11,13 @@ round scheduled, three of them raced. Then, until COMMAND ends, it races a
 heat every 18 s and presents an award every 14 s, revealed after 5 s. It
 exits with COMMAND's status, or 1 when a request of its own fails.
 
-To record all 15 pages with `tools/kiosk_screens.py`, from the repository
-root, on a server and a database of their own:
+To record all 15 pages with `tools/kiosk_screens.py`, from server/, on a
+server and a database of their own:
 
     DERBYNET_DEBUG=1 DERBYNET_DATA_DIR=var/kiosk-demo/data \\
-      server/tools/with-server.sh bash -c 'cd server && uv run python \\
-        tools/kiosk_demo.py "$SERVER_URL" uv run python \\
-        tools/kiosk_screens.py "$SERVER_URL" --video --out var/kiosk-demo/shots'
+      tools/with-server.sh bash -c 'uv run python tools/kiosk_demo.py \\
+        "$SERVER_URL" uv run python tools/kiosk_screens.py "$SERVER_URL" \\
+        --video --out var/kiosk-demo/shots'
 
 The racers' photos are drawn, not taken from `testing/data/headshots`, so a
 recording shows no real child's face, as in the guides (#61). The slides go
@@ -145,15 +145,24 @@ def slides_folder() -> Path | None:
     return events[0] / "slides" if len(events) == 1 else None
 
 
+def import_roster(base: str) -> None:
+    """Runs the two scripts from a folder of links to `testing/`: each keeps
+    its cookies beside itself, so two demos run from one checkout would log
+    each other out."""
+    with tempfile.TemporaryDirectory() as work:
+        for path in (REPO / "testing").iterdir():
+            if path.suffix != ".curl":
+                (Path(work) / path.name).symlink_to(path)
+        for script in ("reset-database.sh", "import-roster.sh"):
+            done = subprocess.run(
+                ["bash", f"{work}/{script}", base], capture_output=True, text=True
+            )
+            if done.returncode:
+                raise SystemExit(f"{script}: {done.stdout[-800:]}{done.stderr[-800:]}")
+
+
 def fill(base: str) -> None:
-    for script in ("reset-database.sh", "import-roster.sh"):
-        done = subprocess.run(
-            ["bash", str(REPO / "testing" / script), base],
-            capture_output=True,
-            text=True,
-        )
-        if done.returncode:
-            raise SystemExit(f"{script}: {done.stdout[-800:]}{done.stderr[-800:]}")
+    import_roster(base)
     race = Race(base)
     crew = race.coordinator
     crew.post(
@@ -229,6 +238,16 @@ def awards(base: str, over: threading.Event) -> None:
                 return
 
 
+def beside(play, base: str, over: threading.Event) -> None:
+    """Runs `play`, and says at once when it fails: COMMAND goes on, a long
+    recording among them, with nothing left to show."""
+    try:
+        play(base, over)
+    except BaseException as error:
+        print(f"kiosk_demo: {play.__name__} stopped: {error}", file=sys.stderr)
+        raise
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("base", help="the server, such as http://127.0.0.1:8000")
@@ -239,7 +258,9 @@ def main(argv=None) -> int:
     fill(args.base)
     over = threading.Event()
     with ThreadPoolExecutor(2) as pool:
-        playing = [pool.submit(play, args.base, over) for play in (heats, awards)]
+        playing = [
+            pool.submit(beside, play, args.base, over) for play in (heats, awards)
+        ]
         try:
             status = subprocess.run(args.command).returncode
         finally:

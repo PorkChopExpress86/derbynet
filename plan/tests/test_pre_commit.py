@@ -130,6 +130,17 @@ class PreCommit(unittest.TestCase):
             self.assertEqual((self.root / 'args').read_text().splitlines()[5:],
                              [*added, 'ruff', path], path)
 
+    def test_a_deleted_browser_test_runs_the_one_shot_read_check_alone(self):
+        """Its entries in that check's lists must go with it."""
+        self.env['DERBYNET_RUFF'] = str(self.root / 'no-ruff')
+        self.stand_in(self.root / 'server' / 'tools' / 'dev.sh', 0)
+        self.commit('server/ui/tests/browser/test_a.py', '"""Docs."""\n')
+        self.git('rm', '-q', 'server/ui/tests/browser/test_a.py')
+        done = self.git('commit', '-q', '-m', 'x')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / 'args').read_text().splitlines(),
+                         ['bash', '-e', '-c', '', self.READS, 'ruff'])
+
     def test_the_one_shot_read_check_runs_beside_the_host_s_ruff(self):
         """The venv that holds ruff holds pytest, and its failure refuses the
         commit."""

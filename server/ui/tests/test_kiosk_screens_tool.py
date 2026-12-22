@@ -365,21 +365,37 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
   <div style="flex:none;width:150px"><b id="half">3.034 by 107</b></div>
   <div style="flex:none;width:150px"><b id="gone">3.056</b></div></div>
 <div style="position:absolute;top:60px;width:100px;height:40px;overflow:hidden">
-  <svg id="picture" width="50" height="50"></svg></div>
+  <svg id="picture" style="position:absolute" width="50" height="50"></svg></div>
 </body></html>""",
         # A scrolled list (`kiosk_screens.SCROLLED`) with a row too wide for
-        # it, which no scrolling shows.
+        # it, which no scrolling shows; and a box with no children that cuts
+        # its own text, which CLIPPED reports and CUT_OFF does not repeat.
         "identify": """<!doctype html><html>
 <body style="margin:0;font:16px sans-serif">
 <div class="k-rows" style="width:100px;height:60px;overflow:hidden">
   <div id="wide" style="white-space:nowrap">A racer name far too long</div></div>
+<div style="width:50px;overflow:hidden;white-space:nowrap">Clipped by itself</div>
+</body></html>""",
+        # A second line below a box that ends its first with an ellipsis; a
+        # box's own text cut beside a child that shows; and a shrunk box
+        # whose text runs over its edge.
+        "derbynet": """<!doctype html><html><body style="margin:0;font:16px sans-serif">
+<div style="width:200px;height:20px;overflow:hidden;text-overflow:ellipsis">
+  <div>One</div><div id="second-line">Two</div></div>
+<div id="own-text" style="width:100px;overflow:hidden;white-space:nowrap"
+  ><i>Ava</i> has a name far too long</div>
+<div style="width:200px;overflow:hidden;white-space:nowrap;transform:scale(.5)">
+  <b id="shrunk">A racer name too long for its box</b></div>
 </body></html>""",
         # Each band passes: a scrolled list's rows above and below its box,
         # which lies in another box that hides its overflow, as every page's
         # list lies in `.k-main`; the scale-MPH car, parked outside its
         # track; text that is hidden, see-through, or in a box on the move;
-        # text whose box is over the edge but whose letters are not; and a
-        # picture over it by the rounding CUT_OFF allows.
+        # text whose box is over the edge but whose letters are not; a
+        # picture over it by the rounding CUT_OFF allows; text placed
+        # outside a box that is not its containing block; text below a box
+        # that cuts at its sides alone; an inline box, which cuts nothing;
+        # and text in a grown box it fits.
         "welcome": """<!doctype html><html><body style="margin:0;font:16px sans-serif">
 <style>
   .band { position: absolute; left: 0; width: 200px; height: 40px;
@@ -402,11 +418,24 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
 <div class="band" style="top:120px"><p style="width:400px">Wide box</p></div>
 <div class="band" style="top:180px">
   <svg style="left:151px;top:0" width="50" height="40"></svg></div>
+<div style="position:absolute;top:300px">
+  <div style="width:50px;height:20px;overflow:hidden">
+  <p style="position:absolute;left:60px;top:0;margin:0">Escapes</p></div></div>
+<div style="position:absolute;top:340px;width:200px;height:10px;overflow-x:clip">
+  <p style="margin:0">Below it</p></div>
+<div style="position:absolute;top:440px"><span style="overflow:hidden"><b>In a
+  span</b></span></div>
+<div style="position:absolute;top:380px;width:60px;overflow:hidden;
+  transform:scale(2);transform-origin:0 0"><p style="margin:0">Grown</p></div>
 </body></html>""",
     }
     names = [arg for name in pages for arg in ("--page", name)]
     code, err = run(serve(pages), tmp_path, *names)
-    cuts = {"flag": ("half", "gone", "picture"), "identify": ("wide",)}
+    cuts = {
+        "flag": ("half", "gone", "picture"),
+        "identify": ("wide",),
+        "derbynet": ("second-line", "own-text", "shrunk"),
+    }
     # The report keeps the pages in the order asked for, however they end.
     assert re.findall(r'^(\S+) at (\S+): cut off <\w+ id="([\w-]+)"', err, re.M) == [
         (page, size, cut)
@@ -414,7 +443,8 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
         for size in kiosk_screens.SIZES
         for cut in cuts[page]
     ]
-    assert len(err.splitlines()) == 12
+    assert len(re.findall(r"^identify at \S+: clipped <div", err, re.M)) == 3
+    assert len(err.splitlines()) == 24
     assert code == 1
 
 
@@ -454,6 +484,27 @@ def test_a_recording_lasts_as_long_as_its_page_needs():
     assert kiosk_screens.recorded_for("standings", None) == 195
     assert kiosk_screens.recorded_for("flag", None) == 12
     assert kiosk_screens.recorded_for("standings", 5) == 5
+
+
+def test_with_no_seconds_a_page_is_recorded_for_its_own_time(serve, tmp_path):
+    """The page's own time outlasts the clip, and the time of a page that
+    names none does not."""
+    base = serve(LATE_CLIP.replace("CLIP_MS", str(CLIPS_AFTER_MS)))
+    code = (
+        "import sys; from tools import kiosk_screens as tool;"
+        f"tool.SECONDS = {{'ondeck': {CLIPS_AFTER_MS / 1000 + 2}}}; tool.SHORTEST = 1;"
+        "sys.exit(tool.main(sys.argv[1:]))"
+    )
+    args = ["--video", "--page", "ondeck", "--page", "flag", "--out", str(tmp_path)]
+    result = subprocess.run(
+        [sys.executable, "-c", code, base, *args],
+        cwd=SERVER_DIR,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "ondeck in the recording" in result.stderr
+    assert "flag" not in result.stderr
 
 
 class ReloadingTab:

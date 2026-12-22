@@ -27,7 +27,9 @@
 #
 # ui/tests/test_browser_one_shot_reads.py takes 1 to 2 s, and #812's push was
 # refused by it after a full push wait, for a `# One read:` it did not take
-# then (#812 retro).  It runs where ruff runs, after it.
+# then (#812 retro).  It runs where ruff runs, after it, and on a browser
+# test deleted or renamed too, whose entries in its lists must go.  It reads
+# every file of the working tree's ui/tests/browser/, staged or not.
 
 set -e -o pipefail
 
@@ -72,20 +74,23 @@ done
 
 mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR -- 'server/*.py' |
                       sed 's,^server/,,')
-[ ${#staged[@]} -gt 0 ] || exit 0
-RUFF="${DERBYNET_RUFF:-$ROOT/server/.venv/bin/ruff}"
 READS=ui/tests/test_browser_one_shot_reads.py
-browser=
-case $'\n'"$(printf '%s\n' "${staged[@]}")" in *$'\nui/tests/browser/'*) browser=1 ;; esac
+browser=$(git diff --cached --name-only --no-renames -- server/ui/tests/browser "server/$READS")
+[ ${#staged[@]} -gt 0 ] || [ -n "$browser" ] || exit 0
+RUFF="${DERBYNET_RUFF:-$ROOT/server/.venv/bin/ruff}"
 cd "$ROOT/server"
 if [ -x "$RUFF" ]; then
-  "$RUFF" check --quiet --force-exclude -- "${staged[@]}"
-  "$RUFF" format --check --quiet --force-exclude -- "${staged[@]}"
+  if [ ${#staged[@]} -gt 0 ]; then
+    "$RUFF" check --quiet --force-exclude -- "${staged[@]}"
+    "$RUFF" format --check --quiet --force-exclude -- "${staged[@]}"
+  fi
   [ -z "$browser" ] || "${RUFF%/*}/pytest" -q -n 0 "$READS"
   exit 0
 fi
 checks='uv run --locked ruff check --quiet --force-exclude -- "$@"
 uv run --locked ruff format --check --quiet --force-exclude -- "$@"'
+# With no file ruff would check the whole folder.
+[ ${#staged[@]} -gt 0 ] || checks=
 [ -z "$browser" ] || checks+=$'\n'"uv run --locked pytest -q -n 0 $READS"
 if [ -n "${DERBYNET_DEV_TOOLS:-}" ]; then
   exec bash -e -c "$checks" ruff "${staged[@]}"

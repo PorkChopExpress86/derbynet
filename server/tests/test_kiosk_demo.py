@@ -128,7 +128,9 @@ def test_a_server_that_does_not_answer_stops_the_demo():
         kiosk_demo.fill(f"http://127.0.0.1:{free_port()}")
 
 
-def test_an_error_beside_the_command_fails_a_run_whose_command_passed(monkeypatch):
+def test_an_error_beside_the_command_fails_a_run_whose_command_passed(
+    monkeypatch, capfd
+):
     def fails(base, over):
         raise SystemExit("no heat")
 
@@ -138,7 +140,12 @@ def test_an_error_beside_the_command_fails_a_run_whose_command_passed(monkeypatc
     assert kiosk_demo.main(["http://x", "true"]) == 0
     monkeypatch.setattr(kiosk_demo, "heats", fails)
     with pytest.raises(SystemExit, match="no heat"):
-        kiosk_demo.main(["http://x", "true"])
+        kiosk_demo.main(["http://x", "sh", "-c", "sleep 1; echo ended >&2"])
+    # Said while the command ran, not once it ended.
+    assert capfd.readouterr().err.splitlines() == [
+        "kiosk_demo: fails stopped: no heat",
+        "ended",
+    ]
 
 
 def test_the_demo_needs_a_command(capsys):
