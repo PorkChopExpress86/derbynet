@@ -105,7 +105,7 @@ curl_postj action.php "action=racer.import&firstname=Soon&lastname=ToGo&partitio
 
 curl_getj "action.php?query=racer.list" | expect_one 'ToGo'
 
-TOGO_RACERID=$(jq  '.racers | map(select(.lastname == "ToGo"))[0].racerid'  testing/debug.curl)
+TOGO_RACERID=$(jq  '.racers | map(select(.lastname == "ToGo"))[0].racerid'  "$DEBUG_CURL")
 
 curl_postj action.php "action=racer.delete&racer=$TOGO_RACERID" | check_jsuccess
 curl_getj "action.php?query=racer.list" | expect_count 'ToGo' 0

@@ -63,14 +63,14 @@ jq -e --argjson cars "$(racer_carnumbers)" '.chart
             "480 425 415 405",
             "435 480 - -",
             "- - 480 -",
-            "- - - 480"]' testing/debug.curl > /dev/null || test_fails
+            "- - - 480"]' "$DEBUG_CURL" > /dev/null || test_fails
 else
 jq -e --argjson cars "$(racer_carnumbers)" '.chart
         | map(if type == "string" then split(" ") | map(if . == "-" then . else ($cars[.] | tostring) end) | join(" ") else . end)
         | .[1] == "480 405 435 425" and
                 .[2] == "425 415 480 435" and
                 .[3] == "435 480 415 405" and
-                .[4] == "415 425 405 480"' testing/debug.curl > /dev/null || test_fails
+                .[4] == "415 425 405 480"' "$DEBUG_CURL" > /dev/null || test_fails
 fi
 
 # Oops, it wasn't actually latecomer 80
@@ -87,14 +87,14 @@ jq -e --argjson cars "$(racer_carnumbers)" '.chart
             "- 425 415 405",
             "435 - - -",
             "- - - -",
-            "- - - -"]' testing/debug.curl > /dev/null || test_fails
+            "- - - -"]' "$DEBUG_CURL" > /dev/null || test_fails
 else
 jq -e --argjson cars "$(racer_carnumbers)" '.chart
         | map(if type == "string" then split(" ") | map(if . == "-" then . else ($cars[.] | tostring) end) | join(" ") else . end)
         | .[1] == "- 405 435 425" and
                 .[2] == "425 415 - 435" and
                 .[3] == "435 - 415 405" and
-                .[4] == "415 425 405 -"' testing/debug.curl > /dev/null || test_fails
+                .[4] == "415 425 405 -"' "$DEBUG_CURL" > /dev/null || test_fails
 fi
 
 # Oh, latecomer 80 really HAS arrived
@@ -113,14 +113,14 @@ jq -e --argjson cars "$(racer_carnumbers)" '.chart
             "- 480 415 405",
             "480 - - -",
             "435 - 480 -",
-            "- 425 - 480"]' testing/debug.curl > /dev/null || test_fails
+            "- 425 - 480"]' "$DEBUG_CURL" > /dev/null || test_fails
 else
 jq -e --argjson cars "$(racer_carnumbers)" '.chart
         | map(if type == "string" then split(" ") | map(if . == "-" then . else ($cars[.] | tostring) end) | join(" ") else . end)
         | .[1] == "480 405 435 425" and
                 .[2] == "425 415 480 435" and
                 .[3] == "435 480 415 405" and
-                .[4] == "415 425 405 480"' testing/debug.curl > /dev/null || test_fails
+                .[4] == "415 425 405 480"' "$DEBUG_CURL" > /dev/null || test_fails
 fi
 
 RESET_SOURCE=reschedule-2 "`dirname $0`/reset-database.sh" "$BASE_URL"
@@ -150,7 +150,7 @@ run_heat $(roundid_of Lions 1)  1  101:1.010 - - 111:1.110
 
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 2 racers 4 lanes 1 masked 1 heat run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 ## Test case: 3 racers checked in, 4 lane track with 1 masked lane.  First heat run, add latecomer.
 curl_postj action.php "action=schedule.unschedule&roundid=$(roundid_of Lions 1)" | check_jsuccess
@@ -164,7 +164,7 @@ run_heat $(roundid_of Lions 1)  1  101:1.010 - 116:1.160 111:1.110
 
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 3 racers 4 lanes 1 masked 1 heat run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 ## Test case: 4 racers checked in, generate schedule, race 1 heat, add latecomer
 curl_postj action.php "action=schedule.unschedule&roundid=$(roundid_of Lions 1)" | check_jsuccess
@@ -178,22 +178,22 @@ curl_postj action.php "action=heat.select&roundid=$(roundid_of Lions 1)&now_raci
 run_heat $(roundid_of Lions 1)  1  101:1.010 - 121:1.210 116:1.160
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 1 heat run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  2  111:1.110 - 101:1.010 121:1.210
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 2 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  3  116:1.160 - 111:1.110 101:1.010
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 3 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  4  121:1.210 - 116:1.160 111:1.110 x
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 4 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 
 ## Reset
@@ -214,7 +214,7 @@ run_heat $(roundid_of Lions 1)  1  101:1.010 - - 111:1.110
 
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 2 racers 4 lanes 1 masked 1 heat run add racer 6
- jq .chart testing/debug.curl
+ jq .chart "$DEBUG_CURL"
 
 ## Test case: 3 racers checked in, 4 lane track with 1 masked lane.  First heat run, add latecomer.
 curl_postj action.php "action=schedule.unschedule&roundid=$(roundid_of Lions 1)" | check_jsuccess
@@ -228,7 +228,7 @@ run_heat $(roundid_of Lions 1)  1  101:1.010 - 116:1.160 111:1.110
 
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 3 racers 4 lanes 1 masked 1 heat run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 ## Test case: 4 racers checked in, generate schedule, race 1 heat, add latecomer
 curl_postj action.php "action=schedule.unschedule&roundid=$(roundid_of Lions 1)" | check_jsuccess
@@ -242,22 +242,22 @@ curl_postj action.php "action=heat.select&roundid=$(roundid_of Lions 1)&now_raci
 run_heat $(roundid_of Lions 1)  1  101:1.010 - 121:1.210 116:1.160
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 1 heat run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  2  111:1.110 - 101:1.010 121:1.210
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 2 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  3  116:1.160 - 111:1.110 101:1.010
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 3 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 run_heat $(roundid_of Lions 1)  4  121:1.210 - 116:1.160 111:1.110 x
 curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of Lions 1)&racerid=$(racerid_of 106)&dry-run=1&trace=1" | check_jsuccess
 echo 4 racers 4 lanes 1 masked 4 heats run add racer 6
-jq .chart testing/debug.curl
+jq .chart "$DEBUG_CURL"
 
 echo ============================= Movement tests ==============================
 
@@ -447,7 +447,7 @@ jq -e --argjson cars "$(racer_carnumbers)" '.chart
             "272 - 282 212",
             "277 - 202 217",
             "202 - 247 267",
-            "161 - 217 -"]' testing/debug.curl > /dev/null || test_fails
+            "161 - 217 -"]' "$DEBUG_CURL" > /dev/null || test_fails
 fi
 curl_getj "action.php?query=poll.coordinator" | \
     jq -e --argjson lions_r1 $(roundid_of Lions 1) ".rounds | map(select(.roundid == \$lions_r1))[0] |
@@ -594,11 +594,11 @@ do
     if [ "$DERBYNET_BACKEND" = django ] ; then
     # Car 106 is a Lion, not on this round's roster (D39, Q25).
     curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of White 1)&racerid=$(racerid_of 106)&dry-run=1" | check_jfailure
-    jq -e '.outcome.code == "notonroster"' testing/debug.curl >/dev/null || test_fails
+    jq -e '.outcome.code == "notonroster"' "$DEBUG_CURL" >/dev/null || test_fails
     else
     curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of White 1)&racerid=$(racerid_of 106)&dry-run=1" | check_jsuccess
     fi
-    jq .chart testing/debug.curl
+    jq .chart "$DEBUG_CURL"
 done
 
 # Full coverage would be more like this:
@@ -625,8 +625,8 @@ if [ "$DERBYNET_BACKEND" = django ] ; then
 # latecomers below join White's Wolves instead, and the 6-lane ones get car
 # numbers 910 on, as the 4-lane ones stay on White's roster.
 curl_postj action.php "action=racer.import&firstname=F-other&lastname=L-other&carnumber=999&partition=2" | check_jsuccess
-curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of White 1)&racerid=$(jq .racerid testing/debug.curl)" | check_jfailure
-jq -e '.outcome.code == "notonroster"' testing/debug.curl >/dev/null || test_fails
+curl_postj action.php "action=schedule.reschedule&roundid=$(roundid_of White 1)&racerid=$(jq .racerid "$DEBUG_CURL")" | check_jfailure
+jq -e '.outcome.code == "notonroster"' "$DEBUG_CURL" >/dev/null || test_fails
 
 # late_chart_by_car <carnumber>: the chart of the reschedule just made, by
 # car number, with the latecomer's car as L.
@@ -634,7 +634,7 @@ late_chart_by_car() {
     jq -c --argjson cars "$(racer_carnumbers)" --arg late "$1" '.chart
         | map(if type == "string" then split(" ") | map(if . == "-" then . else ($cars[.] | tostring) end)
                                                   | map(if . == $late then "L" else . end) | join(" ") else . end)' \
-        testing/debug.curl
+        "$DEBUG_CURL"
 }
 
 # late_chart_is <carnumber>: on 4 lanes, the chart Django gives a latecomer in
@@ -702,7 +702,7 @@ do
     else
     curl_postj action.php "action=racer.import&firstname=F4-late$i&lastname=L4-late$i&carnumber=90$i&partition=2" | check_jsuccess
     fi
-    RACERID=$(jq .racerid testing/debug.curl)
+    RACERID=$(jq .racerid "$DEBUG_CURL")
 
     START=$(date +%s)
     if [ "$DERBYNET_BACKEND" = django ] ; then
@@ -713,10 +713,10 @@ do
     fi
     END=$(date +%s)
 
-    jq .chart testing/debug.curl
-    jq ".chart | length" testing/debug.curl
+    jq .chart "$DEBUG_CURL"
+    jq ".chart | length" "$DEBUG_CURL"
     echo "Elapsed time $(($END-$START)) second(s)"
-    jq .times testing/debug.curl
+    jq .times "$DEBUG_CURL"
 done
 
 ############## Adding racers repeatedly: 6 lanes, 17 racers (roundid 2)
@@ -743,7 +743,7 @@ do
     else
     curl_postj action.php "action=racer.import&firstname=F6-late$i&lastname=L6-late$i&carnumber=90$i&partition=2" | check_jsuccess
     fi
-    RACERID=$(jq .racerid testing/debug.curl)
+    RACERID=$(jq .racerid "$DEBUG_CURL")
 
     START=$(date +%s)
     if [ "$DERBYNET_BACKEND" = django ] ; then
@@ -754,10 +754,10 @@ do
     fi
     END=$(date +%s)
 
-    jq .chart testing/debug.curl
-    jq ".chart | length" testing/debug.curl
+    jq .chart "$DEBUG_CURL"
+    jq ".chart | length" "$DEBUG_CURL"
     echo "Elapsed time $(($END-$START)) second(s)"
-    jq .times testing/debug.curl
+    jq .times "$DEBUG_CURL"
 done
 
 exit

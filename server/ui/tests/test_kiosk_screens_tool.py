@@ -350,6 +350,112 @@ def test_overlapping_text_and_text_cut_with_an_ellipsis_fail_their_pages(
     assert (tmp_path / "problems.txt").read_text() == err
 
 
+def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
+    serve, tmp_path
+):
+    """`CUT_OFF` reports what a box around it cuts away, at every size, and
+    passes the near misses (#812 retro)."""
+    pages = {
+        # #812's strip, a flex row in a box that hides its overflow, with a
+        # tile half outside it and another past it, and a picture that hangs
+        # over the foot of its box.
+        "flag": """<!doctype html><html><body style="margin:0;font:16px sans-serif">
+<div style="display:flex;width:200px;overflow:hidden;white-space:nowrap">
+  <div style="flex:none;width:150px"><b id="whole">3.012</b></div>
+  <div style="flex:none;width:150px"><b id="half">3.034 by 107</b></div>
+  <div style="flex:none;width:150px"><b id="gone">3.056</b></div></div>
+<div style="position:absolute;top:60px;width:100px;height:40px;overflow:hidden">
+  <svg id="picture" width="50" height="50"></svg></div>
+</body></html>""",
+        # A scrolled list (`kiosk_screens.SCROLLED`) with a row too wide for
+        # it, which no scrolling shows.
+        "identify": """<!doctype html><html>
+<body style="margin:0;font:16px sans-serif">
+<div class="k-rows" style="width:100px;height:60px;overflow:hidden">
+  <div id="wide" style="white-space:nowrap">A racer name far too long</div></div>
+</body></html>""",
+        # Each band passes: a scrolled list's rows above and below its box,
+        # which lies in another box that hides its overflow, as every page's
+        # list lies in `.k-main`; the scale-MPH car, parked outside its
+        # track; text that is hidden, see-through, or in a box on the move;
+        # text whose box is over the edge but whose letters are not; and a
+        # picture over it by the rounding CUT_OFF allows.
+        "welcome": """<!doctype html><html><body style="margin:0;font:16px sans-serif">
+<style>
+  .band { position: absolute; left: 0; width: 200px; height: 40px;
+    overflow: hidden; }
+  .band > * { position: absolute; margin: 0; white-space: nowrap; }
+  .out { left: 180px; }
+  @keyframes drive { to { transform: translateX(1px); } }
+</style>
+<div class="band" style="top:0"><div class="k-rows"
+  style="position:relative;width:200px;height:40px;overflow:hidden">
+  <p style="position:absolute;top:-10px;margin:0">Scrolled out</p>
+  <p style="position:absolute;top:30px;margin:0">Scrolling in</p>
+  <p style="position:absolute;top:70px;margin:0">Next</p></div></div>
+<div class="band k-scale" style="top:240px">
+  <svg data-car style="left:-60px" width="50" height="40"></svg></div>
+<div class="band" style="top:60px">
+  <p class="out" style="visibility:hidden">Hidden text</p>
+  <div style="opacity:0"><p class="out" style="position:absolute">See-through</p></div>
+  <p class="out" style="animation:drive 600s linear">Driving off</p></div>
+<div class="band" style="top:120px"><p style="width:400px">Wide box</p></div>
+<div class="band" style="top:180px">
+  <svg style="left:151px;top:0" width="50" height="40"></svg></div>
+</body></html>""",
+    }
+    names = [arg for name in pages for arg in ("--page", name)]
+    code, err = run(serve(pages), tmp_path, *names)
+    cuts = {"flag": ("half", "gone", "picture"), "identify": ("wide",)}
+    # The report keeps the pages in the order asked for, however they end.
+    assert re.findall(r'^(\S+) at (\S+): cut off <\w+ id="([\w-]+)"', err, re.M) == [
+        (page, size, cut)
+        for page in cuts
+        for size in kiosk_screens.SIZES
+        for cut in cuts[page]
+    ]
+    assert len(err.splitlines()) == 12
+    assert code == 1
+
+
+def test_pages_are_shot_at_once(tmp_path):
+    """Each page's request waits for the other page's, and is late when that
+    never comes."""
+    both, late = threading.Barrier(2), []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                if self.path.startswith("/kiosk.php"):
+                    both.wait(timeout=20)
+            except threading.BrokenBarrierError:
+                late.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        code, err = run(base, tmp_path, "--page", "flag", "--page", "welcome")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert late == []
+    assert err == ""
+    assert code == 0
+
+
+def test_a_recording_lasts_as_long_as_its_page_needs():
+    assert set(kiosk_screens.SECONDS) < set(kiosk_screens.PAGES)
+    assert kiosk_screens.recorded_for("standings", None) == 195
+    assert kiosk_screens.recorded_for("flag", None) == 12
+    assert kiosk_screens.recorded_for("standings", 5) == 5
+
+
 class ReloadingTab:
     """A tab whose first `reloads` evaluations a reload interrupts, then
     shows one clipped element."""

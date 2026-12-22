@@ -9,7 +9,7 @@ Run from a regular clone with the finished Django pages. `VERIFY_RUN` and `VERIF
 ```bash
 VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django .claude/skills/verify/bin/launch
 VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django .claude/skills/verify/bin/seed
-VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django VERIFY_SUDO=agent-sudo VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
+VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django VERIFY_SUDO="sudo -A" VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 ```
 
 `phone` prints `https://<host>.ts.net/`, and with `VERIFY_PHONE_HTTP=1` a second line for plain HTTP. The phone must be on the tailnet. Log in on the phone as RaceCoordinator (`doyourbest`). Clean up afterwards with `bin/cleanup` and the same variables.
