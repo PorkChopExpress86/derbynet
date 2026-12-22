@@ -368,13 +368,17 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
   <svg id="picture" style="position:absolute" width="50" height="50"></svg></div>
 </body></html>""",
         # A scrolled list (`kiosk_screens.SCROLLED`) with a row too wide for
-        # it, which no scrolling shows; and a box with no children that cuts
+        # it, which no scrolling shows; a box squeezed to no height, and an
+        # `svg`, each of which cuts text; and a box with no children that cuts
         # its own text, which CLIPPED reports and CUT_OFF does not repeat.
         "identify": """<!doctype html><html>
 <body style="margin:0;font:16px sans-serif">
 <div class="k-rows" style="width:100px;height:60px;overflow:hidden">
   <div id="wide" style="white-space:nowrap">A racer name far too long</div></div>
 <div style="width:50px;overflow:hidden;white-space:nowrap">Clipped by itself</div>
+<div style="height:0;overflow:hidden"><b id="squeezed">Squeezed</b></div>
+<svg style="position:absolute;top:120px" width="50" height="20">
+  <text id="svg-text" y="15">A label too long</text></svg>
 </body></html>""",
         # A second line below a box that ends its first with an ellipsis; a
         # box's own text cut beside a child that shows; and a shrunk box
@@ -433,7 +437,7 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
     code, err = run(serve(pages), tmp_path, *names)
     cuts = {
         "flag": ("half", "gone", "picture"),
-        "identify": ("wide",),
+        "identify": ("wide", "squeezed", "svg-text"),
         "derbynet": ("second-line", "own-text", "shrunk"),
     }
     # The report keeps the pages in the order asked for, however they end.
@@ -444,7 +448,7 @@ def test_text_and_pictures_cut_off_by_a_box_around_them_fail_their_pages(
         for cut in cuts[page]
     ]
     assert len(re.findall(r"^identify at \S+: clipped <div", err, re.M)) == 3
-    assert len(err.splitlines()) == 24
+    assert len(err.splitlines()) == 30
     assert code == 1
 
 

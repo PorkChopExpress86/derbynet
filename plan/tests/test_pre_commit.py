@@ -140,6 +140,7 @@ class PreCommit(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((self.root / 'args').read_text().splitlines(),
                          ['bash', '-e', '-c', '', self.READS, 'ruff'])
+        self.assertIn('pre-commit: the one-shot-read check, in the dev image\n', done.stderr)
 
     def test_the_one_shot_read_check_runs_beside_the_host_s_ruff(self):
         """The venv that holds ruff holds pytest, and its failure refuses the

@@ -100,7 +100,9 @@ if [ ! -f tools/dev.sh ]; then
        "pre-push hook" >&2
   exit 0
 fi
-echo "pre-commit: ruff on ${#staged[@]} staged file(s), in the dev image" >&2
+what="ruff on ${#staged[@]} staged file(s)"
+[ ${#staged[@]} -gt 0 ] || what="the one-shot-read check"
+echo "pre-commit: $what, in the dev image" >&2
 status=0
 tools/dev.sh bash -e -c "$checks" ruff "${staged[@]}" || status=$?
 if [ "$status" -eq 2 ]; then

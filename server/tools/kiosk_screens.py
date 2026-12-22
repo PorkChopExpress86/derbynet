@@ -223,7 +223,9 @@ const cutBy = el => {
     if (a === el && (picture || !el.childElementCount)) continue;
     if (s.display === 'inline') continue;
     const r = a.getBoundingClientRect();
-    const scaleX = r.width / a.offsetWidth, scaleY = r.height / a.offsetHeight;
+    // A box squeezed to 0, or an svg, has no offset size to scale by.
+    const scaleX = a.offsetWidth ? r.width / a.offsetWidth : 1;
+    const scaleY = a.offsetHeight ? r.height / a.offsetHeight : 1;
     const left = r.left + a.clientLeft * scaleX, top = r.top + a.clientTop * scaleY;
     const right = left + a.clientWidth * scaleX;
     const bottom = top + a.clientHeight * scaleY;
