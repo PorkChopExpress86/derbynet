@@ -30,8 +30,10 @@ if [ "$KIND" = django ]; then
   # By tag, which leaves the layers it shares with another prefix's image.
   images=$(docker images --format '{{.Repository}}:{{.Tag}}' "$DERBYNET_TEST_PREFIX-dev")
   [ -z "$images" ] || docker rmi $images >/dev/null
-  left=$(docker ps -aq "${mine[@]}"; docker volume ls -q "${mine[@]}"; docker network ls -q "${mine[@]}")
-  if [ -n "$left" ]; then
+  if ! left=$(docker ps -aq "${mine[@]}" && docker volume ls -q "${mine[@]}" && docker network ls -q "${mine[@]}"); then
+    failed=1
+    echo "FAIL docker did not list what $DERBYNET_TEST_PREFIX left; run bin/cleanup again" >&2
+  elif [ -n "$left" ]; then
     failed=1
     echo "FAIL left by $DERBYNET_TEST_PREFIX: $(echo $left); run bin/cleanup again" >&2
   fi

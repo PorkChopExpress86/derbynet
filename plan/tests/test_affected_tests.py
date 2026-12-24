@@ -326,15 +326,23 @@ class PlanTools(unittest.TestCase):
         self.assertNotIn('unittest discover', commands(out))
         self.assertIn('  tools/dev.sh tools/source-checks.sh\n', commands(out))
 
-    def test_every_diff_lists_the_quick_source_checks_before_a_push(self):
+    def test_every_diff_lists_the_quick_source_checks_before_the_mutant_rounds(self):
         """#373's hook found a made-up path read as a cite late in its run,
-        a push round later (#373 retro)."""
-        for path in ('plan/bin/pr-merge', 'server/awards/views.py', 'server/docs/x.md'):
+        a push round later (#373 retro). #833 read the line below the mutant
+        rounds, so they ran on a tree it then refused (#833 retro)."""
+        quick = ('\nFirst, before the mutant rounds, and again before each push, from server/ '
+                 '(about a minute: the pre-push hook runs the whole script, 2 to 4 min under '
+                 'load, #609):\n  tools/dev.sh tools/source-checks.sh --quick\n\n')
+        for path, rounds in (('server/awards/editing.py', True), ('plan/bin/pr-merge', False),
+                             ('server/docs/x.md', False)):
             with self.subTest(path=path):
                 out = run(path)
-                self.assertIn('Before each push, from server/', commands(out))
-                self.assertTrue(out.endswith(
-                    '2 to 4 min under load, #609):\n  tools/dev.sh tools/source-checks.sh --quick\n'), out)
+                self.assertEqual(out.count(quick), 1, out)
+                self.assertEqual(out.count('--quick'), 1, out)
+                rest = out.split(quick)[1]
+                self.assertTrue(rest.startswith(
+                    'Before the first hand-off run' if rounds else 'Run from server/'), rest)
+                self.assertEqual('tools/mutate.py --listed' in rest, rounds, rest)
 
     def test_the_pre_push_hook_runs_plan_tests(self):
         self.assertIn('[plan-tools]', run('.githooks/pre-push'))

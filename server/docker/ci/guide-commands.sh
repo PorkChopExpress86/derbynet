@@ -152,13 +152,14 @@ diagnostics() {
         done
 }
 
-# What on the daemon the guides' commands name, one per line.
+# What on the daemon the guides' commands name, one per line.  It fails when
+# Docker does not list a kind, which would read as nothing held, and the
+# cleanup would then remove the daemon's own derbynet volumes (#833 retro).
 taken() {
-    {
-        docker ps -a --format '{{.Names}}'
-        docker volume ls --format '{{.Name}}'
-        docker network ls --format '{{.Name}}'
-    } | grep -E '^(derbynet|guide-)|^traefik$' || true
+    local held
+    held="$(docker ps -a --format '{{.Names}}' && docker volume ls --format '{{.Name}}' \
+        && docker network ls --format '{{.Name}}')" || return
+    grep -E '^(derbynet|guide-)|^traefik$' <<<"$held" || true
     if docker image inspect "$GHCR_SERVER:latest" >/dev/null 2>&1; then
         echo "$GHCR_SERVER:latest"
     fi
@@ -167,7 +168,7 @@ taken() {
 guard() {
     local found
     docker info >/dev/null || { echo "guide-commands.sh: no Docker daemon answers" >&2; exit 2; }
-    found="$(taken)"
+    found="$(taken)" || { echo "guide-commands.sh: docker did not list what this daemon holds" >&2; exit 2; }
     [ -z "$found" ] || {
         echo "guide-commands.sh: this Docker daemon already holds:" >&2
         echo "$found" >&2

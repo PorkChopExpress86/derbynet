@@ -3050,6 +3050,16 @@ def report(plan, tree):
                 say(f'    {where}')
     say('')
 
+    # The hook runs the whole script, plan/tests and all: #373's made-up path
+    # in a test string read as a cite, and the hook said so about 15 min into
+    # its run, a push round later (#373 retro).  It prints above the mutant
+    # rounds: #833 ran two of them, 24 min, before this line, printed last,
+    # failed twice, and its fixes took a third (#833 retro).
+    say('First, before the mutant rounds, and again before each push, from server/ '
+        '(about a minute: the pre-push hook runs the whole script, 2 to 4 min '
+        'under load, #609):')
+    say(f'  {DEV} tools/source-checks.sh --quick')
+    say('')
     # #312 restarted its hand-off run for a docstring's numbers no assert
     # read, and never listed its operand mutants.
     claimed = plan.changed_tests + plan.changed_helpers
@@ -3129,13 +3139,6 @@ def report(plan, tree):
         say(f'  {line}')
     say(f'  {DEV} tools/source-checks.sh')
     say(f'  {DEV} uv run ruff check && {DEV} uv run ruff format --check')
-    # The hook runs the whole script, plan/tests and all: #373's made-up path
-    # in a test string read as a cite, and the hook said so about 15 min into
-    # its run, a push round later (#373 retro).
-    say('')
-    say('Before each push, from server/ (about a minute: the pre-push hook '
-        'runs the whole script, 2 to 4 min under load, #609):')
-    say(f'  {DEV} tools/source-checks.sh --quick')
     moved = master_moved(plan, all_targets)
     if plan.fetch_note:
         say('')
