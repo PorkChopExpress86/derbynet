@@ -3067,7 +3067,9 @@ def report(plan, tree):
     uncited = uncited_php_functions(plan) if plan.from_git else []
     if claimed or plan.changed_source or cites or uncited:
         say('Before the first hand-off run, from server/: settle what these list, '
-            'since an edit restarts the runs below (#312 retro):')
+            'since an edit restarts the runs below (#312 retro). A mutant round runs '
+            'before the commit and not again at its head: quote its tally with '
+            '[before run] (#825 retro):')
         if uncited:
             say('  PHP functions the diff names with no PHP cite beside them: cite '
                 'each where it is named (`website/inc/x.inc:N`, plan/AGENT-BRIEF.md), '
@@ -3102,6 +3104,9 @@ def report(plan, tree):
             # survived on branches no test reached (#336 retro).
             say(f'  {DEV} --git-write uv run python tools/mutate.py --listed --jobs 4{base} -- '
                 '<the node ids of the tests that cover them>')
+            # #825's 131 hand mutants, one call each, took 27 min.
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --hand <FILE.toml> --jobs 4, '
+                'for the mutants you write yourself, should-pass ones too')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
         # mutate.py refuses a browser test's node id run without `-m
