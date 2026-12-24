@@ -144,10 +144,16 @@ AttributeError, NameError or TypeError, `failed on NAME, not an assert`),
 mutant, `PASSED` or `BROKE`. It exits 0 when the result is the one
 expected, 1 when it is not, and 2 when it refuses, when pytest errors (an
 error during collection, a usage error) or when the run passes `--timeout`
-(seconds, 900 by default, 120 per mutant with `--listed`), naming why. The
-file is restored, and checked against its saved bytes, on every exit, a
-SIGTERM, SIGINT or SIGHUP included; a SIGKILL leaves it mutated, and the
-next run refuses it.
+(seconds, 900 by default, 120 per mutant with `--listed`), naming why. When
+`--listed` has no `--timeout`, its first mutant past 120 s has the tests
+timed on the restored file. Where three times that is more, it is the bound
+from there on, and the mutant runs again; where it is not, the `ERROR` row
+gives the tests' own time, so a mutant that hangs reads apart from slow
+tests. Each copy of `--jobs` times them, and has a bound, of its own. 19
+mutants of #802's and #833's rounds read `ERROR`, and each round ran again
+with a `--timeout` picked by hand (#833 retro). The file is restored, and
+checked against its saved bytes, on every exit, a SIGTERM, SIGINT or SIGHUP
+included; a SIGKILL leaves it mutated, and the next run refuses it.
 
 A second SIGTERM, SIGINT or SIGHUP waits while the file is written or put
 back and the lock is taken or removed, so it can't leave either half done
@@ -895,6 +901,48 @@ def _test_lines(path: Path) -> set[int]:
     return lines
 
 
+# A listed mutant's seconds when the call gives no --timeout, and the times
+# the tests' own seconds that bound grows to.
+LISTED_TIMEOUT = 120
+OWN_TIMES = 3
+# What the tests took with no mutant in, once a mutant has passed its bound;
+# None when they failed or passed 900 s. By their pytest arguments.
+_own_seconds: dict[tuple[str, ...], float | None] = {}
+
+
+def _raised_bound(args) -> bool:
+    """Whether a listed mutant past its bound gets another run: the call
+    gave no --timeout, and OWN_TIMES what the tests take on the restored
+    file is more than the bound, which becomes that. Once a process, so once
+    in each copy of --jobs."""
+    key = tuple(args.pytest_args)
+    if args.given_timeout or key in _own_seconds:
+        return False
+    started = time.monotonic()
+    run, _ = _pytest_once(["-x", *args.pytest_args], 900)
+    took = time.monotonic() - started
+    passed = run is not None and run.returncode == 0
+    _own_seconds[key] = took if passed else None
+    if not passed or OWN_TIMES * took <= args.timeout:
+        return False
+    args.timeout = OWN_TIMES * took
+    return True
+
+
+def _past_bound(args) -> str:
+    took = _own_seconds.get(tuple(args.pytest_args))
+    own = "" if took is None else f"; with no mutant the tests take {took:.0f} s"
+    return f"timed out after {args.timeout:.4g} s{own}"
+
+
+def _mutated_run(path: Path, data: bytes, mutated: bytes, args):
+    try:
+        _swap(path, data, mutated)
+        return _pytest(args.pytest_args, args.timeout)
+    finally:
+        _swap(path, mutated, data)
+
+
 def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
     """One listed mutant's result word, why, and pytest's output; the file
     holds `data` again when it returns or raises, unless it raises Changed."""
@@ -911,13 +959,11 @@ def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
         or _dropped_placeholder(path, data, mutated)
     ):
         return "REFUSED", why, ""
-    try:
-        _swap(path, data, mutated)
-        run, output = _pytest(args.pytest_args, args.timeout)
-    finally:
-        _swap(path, mutated, data)
+    run, output = _mutated_run(path, data, mutated, args)
+    if run is None and _raised_bound(args):
+        run, output = _mutated_run(path, data, mutated, args)
     if run is None:
-        return "ERROR", f"timed out after {args.timeout:g} s", output
+        return "ERROR", _past_bound(args), output
     if why := _refused_unmutated(run, output, args) or _failed_unmutated(output, args):
         return "REFUSED", why, output
     return (*_result(run, output, "fail"), output)
@@ -1012,8 +1058,9 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
             _copy(root, copies[-1])
         for j, copy in enumerate(copies):
             command = [sys.executable, str(Path(__file__).resolve()), "--listed"]
-            command += ["--base", args.base, "--timeout", f"{args.timeout:g}"]
-            command += ["--shard", f"{j}/{jobs}"]
+            command += ["--base", args.base, "--shard", f"{j}/{jobs}"]
+            if args.given_timeout:
+                command += ["--timeout", f"{args.timeout:g}"]
             for path in args.file or []:
                 command += ["--file", _moved(str(path), root, copy)]
             command += ["--", *(_moved(arg, root, copy) for arg in args.pytest_args)]
@@ -1291,15 +1338,19 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument("--shard", type=_shard, help=argparse.SUPPRESS)
     parser.add_argument("--expect", choices=("fail", "pass"), default="fail")
     parser.add_argument(
-        "--timeout", type=float, help="seconds: 900, or 120 per mutant with --listed"
+        "--timeout",
+        type=float,
+        help="seconds: 900, or with --listed 120 per mutant, or 3 times the tests'"
+        " own when a mutant passes that",
     )
     parser.add_argument("pytest_args", nargs="+", help="after --: node ids, -m ...")
     args = parser.parse_args(argv)
+    args.given_timeout = args.timeout is not None
     if args.timeout is None:
         # #580's reviewer ran its round with no --timeout, and its first
         # mutant hung a loop: 900 s passed before the round was stopped, all
         # 44 not run. A listed mutant's tests take seconds (#580 retro).
-        args.timeout = 120 if args.listed else 900
+        args.timeout = LISTED_TIMEOUT if args.listed else 900
     if args.listed:
         if args.old is not None or args.new is not None or args.expect != "fail":
             parser.error("--listed takes no --old, --new or --expect")

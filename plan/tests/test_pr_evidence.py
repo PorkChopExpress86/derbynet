@@ -1372,7 +1372,12 @@ class CommentDraft(IssueStandIn, unittest.TestCase):
                 'split it into several comment files, each checked with --comment and posted '
                 '(#802 retro)'])):
             with self.subTest(size=size):
-                done = self.comment('a' * (size - 1) + '\n', '--head', PR_HEAD)
+                # In lines, as a comment is: LOCAL_PATH and SENTENCES take time
+                # that grows with the square of a text with no blank, which made
+                # this test most of the file's time (#833 retro).
+                text = ('a' * 63 + '\n') * 1024 + 'a' * (size - 65536)
+                self.assertEqual(len(text), size)
+                done = self.comment(text, '--head', PR_HEAD)
                 self.assertEqual((done.returncode, done.stdout.splitlines()[1:]),
                                  (1 if said else 0, said), done.stdout + done.stderr)
 

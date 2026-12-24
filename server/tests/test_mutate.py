@@ -1549,6 +1549,119 @@ def test_a_listed_mutant_s_bound_is_two_minutes_unless_given(
     assert [args.timeout for args in parsed] == [bound]
 
 
+@pytest.mark.parametrize(
+    "own, needs, given, bounds, said",
+    [
+        # The tests take 50 s, and a mutant that slows them 130 s.
+        (50, 130, False, [120, 150], "KILLED"),
+        # A mutant that ends within its bound has nothing timed.
+        (50, 100, False, [120], "KILLED"),
+        # It hangs: the row gives the tests' own time, under either bound.
+        (
+            50,
+            1000,
+            False,
+            [120, 150],
+            "timed out after 150 s; with no mutant the tests take 50 s",
+        ),
+        (
+            40,
+            1000,
+            False,
+            [120],
+            "timed out after 120 s; with no mutant the tests take 40 s",
+        ),
+        # A bound the call gives stands, and nothing is timed.
+        (50, 130, True, [120], "timed out after 120 s"),
+        # The tests fail, or pass their own bound, with no mutant in.
+        ("fails", 130, False, [120], "timed out after 120 s"),
+        ("hangs", 130, False, [120], "timed out after 120 s"),
+    ],
+)
+def test_a_listed_mutant_past_its_bound_runs_again_when_the_tests_are_slow(
+    monkeypatch, tmp_path, own, needs, given, bounds, said
+):
+    """#802's and #833's rounds ran again with a --timeout picked by hand
+    (#833 retro). The mutant after it runs at the raised bound at once, and
+    the tests are not timed again."""
+    from tools import mutate as tool
+
+    path = tmp_path / "mod.py"
+    path.write_text("a = 1\n")
+    now, ran, timed = [0.0], [], []
+
+    def with_the_mutant(pytest_args, timeout):
+        assert path.read_text() == "a = 2\n"
+        ran.append(timeout)
+        if needs > timeout:
+            return None, "cut"
+        return subprocess.CompletedProcess([], 1), "FAILED t.py::a\n1 failed in 1s"
+
+    def without_it(pytest_args, timeout):
+        assert path.read_text() == "a = 1\n"
+        timed.append((pytest_args, timeout))
+        now[0] += own if isinstance(own, int) else 60
+        if own == "hangs":
+            return None, ""
+        return subprocess.CompletedProcess([], int(own == "fails")), ""
+
+    monkeypatch.setattr(tool, "_pytest", with_the_mutant)
+    monkeypatch.setattr(tool, "_pytest_once", without_it)
+    monkeypatch.setattr(tool, "_failed_unmutated", lambda output, args: None)
+    monkeypatch.setattr(tool, "_own_seconds", {})
+    monkeypatch.setattr(tool.time, "monotonic", lambda: now[0])
+    args = type("Args", (), {"pytest_args": ["t.py"], "timeout": 120})
+    args.given_timeout = given
+    clean_runs = [] if given or needs <= 120 else [(["-x", "t.py"], 900)]
+    mutant = type("Mutant", (), {"span": (4, 5), "old": "1", "new": "2"})
+    results = [tool._one(path, b"a = 1\n", mutant, args)[:2] for _ in range(2)]
+    for word, why in results:
+        assert word == ("KILLED" if said == "KILLED" else "ERROR")
+        assert why == said or word == "KILLED"
+    second = bounds[-1:]
+    assert ran == bounds + second
+    assert timed == clean_runs
+
+
+@pytest.mark.parametrize("jobs", ["1", "2"])
+@pytest.mark.parametrize("given", [(), ("--timeout", "1")])
+def test_each_copy_raises_its_bound_unless_the_call_gives_one(
+    project, tmp_path_factory, monkeypatch, jobs, given
+):
+    """The tool's copy here has a bound so short that a test's sleep alone
+    passes it, whatever the mutant. With --jobs each copy of the tree times
+    the tests for itself (#833 retro's review)."""
+    import shutil
+
+    tools = tmp_path_factory.mktemp("copy") / "tools"
+    shutil.copytree(TOOL.parent, tools, ignore=shutil.ignore_patterns("__pycache__"))
+    text = TOOL.read_text()
+    assert text.count("\nLISTED_TIMEOUT = 120\n") == 1
+    (tools / "mutate.py").write_text(
+        text.replace("\nLISTED_TIMEOUT = 120\n", "\nLISTED_TIMEOUT = 1\n")
+    )
+    seen = tmp_path_factory.mktemp("seen")
+    (seen / "clean.py").write_text(MODULE + PICK)
+    # A line for each whole run with no mutant in, not a kill's rerun.
+    note = f"""():
+    from pathlib import Path
+    clean = Path("mod.py").read_text() == Path("{seen}/clean.py").read_text()
+    if clean and "DERBYNET_MUTATE_ONLY" not in os.environ:
+        Path("{seen}", str(os.getpid())).touch()
+    time.sleep(1)
+"""
+    commit(project, MODULE + PICK, PICK_TESTS.replace("():\n", note))
+    monkeypatch.setattr(sys.modules[__name__], "TOOL", tools / "mutate.py")
+    run = listed(project, "test_mod.py::test_pick", tool=("--jobs", jobs, *given))
+    if given:
+        assert "6 listed: 0 KILLED, 0 SURVIVED, 0 REFUSED, 6 ERROR" in run.stdout
+        assert run.stdout.count("(timed out after 1 s)") == 6, run.stdout
+    else:
+        assert "6 listed: 5 KILLED, 1 SURVIVED" in run.stdout, run.stdout
+    timed = len(list(seen.iterdir())) - 1
+    assert timed == (0 if given else int(jobs)), run.stdout
+
+
 def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
     """With -q pytest prints nothing before test_waits ends."""
     run = mutate(
