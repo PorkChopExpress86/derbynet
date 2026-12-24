@@ -1575,6 +1575,9 @@ def run_readme_develop(
     files STALE names, from what they held then.
     Each docker call's folder, project name, port and arguments go to
     docker.log.  With `started`, the run goes on in the background."""
+    # A cleanup that waits out its own limit for `up`, which here ends at
+    # once, runs into this one, in seconds.
+    limit = 55
     project, bin_dir = tmp_path / "project", tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     log = tmp_path / "docker.log"
@@ -1599,7 +1602,7 @@ case "$*" in
     [ -z "${{REWORDED:-}}" ] ||
         sed -i s/Set-up.checks/Checks/ server/ui/templates/ui/setup/page.html
     page=server/ui/templates/ui/setup/page.html
-    while [ -e "$P/container" ] && [ "$SECONDS" -lt 200 ]; do
+    while [ -e "$P/container" ] && [ "$SECONDS" -lt {limit - 5} ]; do
         if [ ! -e "$P/reloaded" ] && ! cmp -s "$page" "$P/page.html"; then
             echo "reloading page.html"; echo '"GET / HTTP/1.1" 200'
             touch "$P/reloaded"
@@ -1626,7 +1629,8 @@ case "$*" in
   "inspect "*) echo "container ${{REPLACED:+$RANDOM$RANDOM}}" ;;
   "run --rm "*" --entrypoint bash "*)
     [ -e "$P/container" ] || exit 125
-    while [ "$1" != -c ]; do shift; done; shift; exec bash -c "$@" ;;
+    while [ "$#" -gt 0 ] && [ "$1" != -c ]; do shift; done
+    shift; exec bash -c "$@" ;;
 esac
 """
     )
@@ -1666,9 +1670,9 @@ done
     if started:
         with (tmp_path / "run.log").open("w") as out:
             return subprocess.Popen(command, stdout=out, stderr=out, env=env)
-    # A cleanup that waits out its limit for `up`, which here ends at once,
-    # runs into this one.
-    return subprocess.run(command, capture_output=True, text=True, env=env, timeout=55)
+    return subprocess.run(
+        command, capture_output=True, text=True, env=env, timeout=limit
+    )
 
 
 def readme_calls(tmp_path: Path) -> list[list[str]]:
