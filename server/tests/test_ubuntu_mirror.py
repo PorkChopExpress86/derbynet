@@ -41,7 +41,7 @@ class Mirror(BaseHTTPRequestHandler):
     /fast serves the index at once, /stall sends its headers and a few
     bytes and then nothing, /trickle sends 200 kB/s, above the probe's
     50 kB/s floor, for 50 s, /moved redirects, /empty answers 200 with no
-    body, /missing has no index."""
+    body, /missing has no index, /forbidden answers 403."""
 
     requested: list[str] = []
 
@@ -103,7 +103,7 @@ class Mirror(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:
-            self.send_error(404)
+            self.send_error({"forbidden": 403}.get(self.path.split("/")[1], 404))
 
     def log_message(self, *args):
         pass
@@ -132,17 +132,13 @@ REPO["/dists/noble/Release"] = (
 ).encode()
 
 
-def run(tmp_path, mirror, listed=RUNNER, **env):
-    mirrors = tmp_path / "apt-mirrors.txt"
-    if listed is not None:
-        mirrors.write_text(listed)
-    Mirror.requested.clear()
-    started = time.monotonic()
-    done = subprocess.run(
+def script(tmp_path, mirror, **env):
+    return subprocess.run(
         ["sh", str(SCRIPT)],
         env={
             "PATH": "/usr/bin:/bin",
-            "APT_MIRRORS_LIST": str(mirrors),
+            "APT_MIRRORS_LIST": str(tmp_path / "apt-mirrors.txt"),
+            "APT_FOLDER": str(tmp_path / "etc"),
             "UBUNTU_MIRROR": mirror,
             "UBUNTU_CODENAME": "noble",
             "MIRROR_STALL_SECONDS": "1",
@@ -156,6 +152,15 @@ def run(tmp_path, mirror, listed=RUNNER, **env):
         text=True,
         timeout=30,
     )
+
+
+def run(tmp_path, mirror, listed=RUNNER, **env):
+    mirrors = tmp_path / "apt-mirrors.txt"
+    if listed is not None:
+        mirrors.write_text(listed)
+    Mirror.requested.clear()
+    started = time.monotonic()
+    done = script(tmp_path, mirror, **env)
     assert done.returncode == 0, done.stderr
     listed = mirrors.read_text() if mirrors.exists() else None
     return listed, done.stdout, time.monotonic() - started
@@ -395,22 +400,16 @@ def test_a_runner_with_no_mirror_list_still_gets_the_bounds(tmp_path, server):
 APT_GET = shutil.which("apt-get", path="/usr/bin:/bin")
 
 
-def real_update(tmp_path, server, held, **env):
-    """`apt-get update`, through the shim, from a mirror list with `held`
-    first and /repo second: the real apt-get, as this user, with every
-    directory in tmp_path.  APT_CONFIG is read before apt.conf.d, so the
-    script's drop-in there is the one apt reads.  /repo has no Release.gpg,
-    and apt may keep no index for that, so a test reads what apt asked the
-    two mirrors for."""
+def apt_folder(tmp_path, sources):
+    """An /etc/apt in tmp_path with each file `sources` names, and an
+    apt.conf that has the real apt-get, as this user, keep to tmp_path."""
     etc = tmp_path / "etc"
-    (etc / "apt.conf.d").mkdir(parents=True)
+    for folder in ("etc/apt.conf.d", "etc/sources.list.d"):
+        (tmp_path / folder).mkdir(parents=True)
     for folder in ("lists/partial", "cache/archives/partial"):
         (tmp_path / folder).mkdir(parents=True)
-    held = f"{server}/{held}/ubuntu/"
-    mirrors = tmp_path / "apt-mirrors.txt"
-    (etc / "sources.list").write_text(
-        f"deb [trusted=yes] mirror+file:{mirrors} noble main\n"
-    )
+    for name, text in sources.items():
+        (etc / name).write_bytes(text.encode())
     (etc / "apt.conf").write_text(
         f'Dir::Etc "{etc}/";\n'
         f'Dir::State::Lists "{tmp_path}/lists/";\n'
@@ -418,6 +417,25 @@ def real_update(tmp_path, server, held, **env):
         'Debug::NoLocking "true";\n'
         f'APT::Sandbox::User "{pwd.getpwuid(os.getuid()).pw_name}";\n'
         'Acquire::Languages "none";\n'
+    )
+    return etc
+
+
+def real_update(tmp_path, server, held, sources=(), **env):
+    """`apt-get update`, through the shim, from a mirror list with `held`
+    first and /repo second, and from the files of `sources`: the real
+    apt-get, with every directory in tmp_path.  APT_CONFIG is read before
+    apt.conf.d, so the script's drop-in there is the one apt reads.  /repo
+    has no Release.gpg, and apt may keep no index for that, so a test reads
+    what apt asked the two mirrors for."""
+    held = f"{server}/{held}/ubuntu/"
+    mirrors = tmp_path / "apt-mirrors.txt"
+    etc = apt_folder(
+        tmp_path,
+        {
+            "sources.list": f"deb [trusted=yes] mirror+file:{mirrors} noble main\n",
+            **dict(sources),
+        },
     )
     # Listed already, as when the probe passed and the stall came later.
     run(
@@ -464,6 +482,267 @@ def test_apt_held_by_a_trickling_mirror_is_ended_and_runs_without_it(tmp_path, s
     assert listed == f"{server}/repo/ubuntu/\tpriority:2\n"
     assert Mirror.requested[0] == "/drip/ubuntu/dists/noble/InRelease"
     assert Mirror.requested[-1] == "/repo/ubuntu" + PACKAGES_PATH
+
+
+@needs_apt
+@pytest.mark.parametrize("form", ["list", "sources"])
+@pytest.mark.parametrize(
+    ("drop_host", "status", "runs"),
+    [("127.0.0.1", 0, 0), ("packages.microsoft.com", 100, 2)],
+    ids=["taken out", "left in"],
+)
+def test_an_apt_update_beside_a_source_that_answers_403(
+    tmp_path, server, form, drop_host, status, runs
+):
+    """The runner's Microsoft source, with this server for its host.  Left
+    in, it fails the update with the mirror listed and again without it, for
+    all that the local repository answers; taken out, apt never asks for
+    it."""
+    url = f"{server}/forbidden/ubuntu/26.04/prod"
+    text = {
+        "list": f"deb [arch=amd64 signed-by=/k/microsoft.gpg] {url} resolute main\n",
+        "sources": f"Types: deb\nURIs: {url}\nSuites: resolute\n"
+        "Components: main\nSigned-By: /k/microsoft.gpg\n",
+    }[form]
+
+    done, _, _ = real_update(
+        tmp_path,
+        server,
+        "missing",
+        sources={f"sources.list.d/microsoft-prod.{form}": text},
+        APT_DROP_HOST=drop_host,
+    )
+
+    print(f"apt-get update: exit {done.returncode}\n{done.stdout}{done.stderr}")
+    refused = "/forbidden/ubuntu/26.04/prod/dists/resolute/InRelease"
+    print(f"requests for {refused}: {Mirror.requested.count(refused)}")
+    assert done.returncode == status
+    asked = [path for path in Mirror.requested if "forbidden" in path]
+    assert asked == [refused] * runs
+    assert "/repo/ubuntu" + PACKAGES_PATH in Mirror.requested
+
+
+@pytest.mark.parametrize(
+    ("answer", "lists", "says"),
+    [
+        ("fast", {}, ""),
+        ("fast", {"apt-mirrors.txt": "MIRROR\tpriority:1\n"}, ""),
+        ("fast", {"apt-mirrors.txt": "", "apt-mirrors.txt.dropped": ""}, "earlier in"),
+        ("missing", {"apt-mirrors.txt": ""}, "failed the probe"),
+        ("fast", {"apt-mirrors.txt": ""}, "/fast/ubuntu/\tpriority:1"),
+    ],
+    ids=["no list", "listed already", "dropped earlier", "probe fails", "goes first"],
+)
+def test_a_microsoft_source_leaves_every_file_whichever_way_the_script_ends(
+    tmp_path, server, answer, lists, says
+):
+    """The host is the script's own default.  A second run in the same job
+    finds nothing left to take out."""
+    mirror = f"{server}/{answer}/ubuntu/"
+    for name, text in lists.items():
+        (tmp_path / name).write_text(text.replace("MIRROR", mirror))
+    line = "deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n"
+    stanza = (
+        "Types: deb\nURIs: https://packages.microsoft.com/repos/azure-cli/\n"
+        "Suites: resolute\nComponents: main\n"
+    )
+    files = {
+        "sources.list": line,
+        "sources.list.d/microsoft-prod.list": line,
+        "sources.list.d/azure-cli.sources": stanza,
+    }
+    etc = apt_folder(tmp_path, files)
+
+    _, printed, _ = run(tmp_path, mirror, None)
+    _, again, _ = run(tmp_path, mirror, None)
+
+    assert {(etc / name).read_text() for name in files} == {""}
+    taken_out = "".join(
+        f"ubuntu-mirror.sh: {etc}/{name} loses its source on packages.microsoft.com:\n"
+        + text
+        for name, text in files.items()
+    )
+    # The glob puts the .list files first.
+    assert printed.startswith(taken_out)
+    assert says in printed.removeprefix(taken_out)
+    assert "loses its source" not in again
+
+
+def test_a_file_loses_its_microsoft_sources_and_keeps_the_rest(tmp_path, server):
+    """A stanza goes whole when any of its URLs is on the host."""
+    other = "deb-src [arch=amd64] https://cli.github.com/packages stable main # gh"
+    lines = (
+        "# Tools\n"
+        "deb [ arch=amd64 signed-by=/k ] https://packages.microsoft.com/a b c\n"
+        "\n"
+        f"{other}\n"
+        "deb https://packages.microsoft.com/repos/code stable main # [1] says"
+    )
+    stanza = (
+        "# Ubuntu\nTypes: deb\nURIs: http://archive.ubuntu.com/ubuntu/\n"
+        "Suites: resolute\nComponents: main\n"
+    )
+    microsoft = (
+        "# Microsoft\nTypes: deb\nURIs: https://mirror.example/a\n"
+        "# and\n"
+        " https://mirror.example/b https://packages.microsoft.com/c\n"
+        "Suites: resolute\nComponents: main\n"
+    )
+    etc = apt_folder(
+        tmp_path,
+        {
+            "sources.list.d/mixed.list": lines,
+            "sources.list.d/mixed.sources": f"{stanza}\n{microsoft}\n\n{stanza}",
+        },
+    )
+
+    run(tmp_path, f"{server}/fast/ubuntu/", None)
+
+    parts = etc / "sources.list.d"
+    assert (parts / "mixed.list").read_text() == f"# Tools\n\n{other}\n"
+    assert (parts / "mixed.sources").read_text() == f"{stanza}\n\n{stanza}"
+
+
+def test_a_file_that_only_mentions_the_host_is_left_as_it_is(tmp_path, server):
+    """In a comment, a key's path, another host's name or a URL's path; a
+    rewritten file would be a new one, and gain a last newline."""
+    files = {
+        "sources.list": "#deb https://packages.microsoft.com/a b c\n"
+        " #deb https://packages.microsoft.com/a b c\n"
+        "deb [signed-by=/k/packages.microsoft.com.gpg] https://cli.github.com/a b c\n"
+        "deb https://packages.microsoft.com.example/a b c\n"
+        "deb https://eu.packages.microsoft.com/a b c\n"
+        "deb https://mirror.example/packages.microsoft.com/a b c\n"
+        "deb file:/srv/packages.microsoft.com b c",
+        "sources.list.d/other.sources": "Types: deb\n"
+        "# URIs: https://packages.microsoft.com/a\n"
+        "URIs: https://cli.github.com/a\n"
+        "#  https://packages.microsoft.com/a\n"
+        "Suites: b\nComponents: c\n"
+        "Signed-By: /k/packages.microsoft.com.gpg\n"
+        "X-Home: https://packages.microsoft.com/a",
+        "sources.list.d/microsoft-prod.list.save": "deb https://packages.microsoft.com/a",
+    }
+    etc = apt_folder(tmp_path, files)
+    before = {name: (etc / name).stat().st_ino for name in files}
+
+    _, printed, _ = run(tmp_path, f"{server}/fast/ubuntu/", None)
+
+    assert printed == ""
+    assert {name: (etc / name).read_text() for name in files} == files
+    assert {name: (etc / name).stat().st_ino for name in files} == before
+
+
+@pytest.mark.parametrize(
+    ("program", "fails", "status"),
+    [
+        ("mv", 'case $2 in *.list) kill -KILL "$PPID"; exit 1 ;; esac', -9),
+        ("mv", "case $2 in *.list) exit 1 ;; esac", 1),
+        ("awk", "case $* in *want=drop*) exit 2 ;; esac", 2),
+        ("awk", 'case $* in *want=keep*) printf "half a l"; exit 2 ;; esac', 2),
+    ],
+    ids=["killed at the rename", "no rename", "no reading it", "no writing it"],
+)
+def test_a_run_that_stops_short_leaves_the_file_whole_for_the_next(
+    tmp_path, server, program, fails, status
+):
+    line = "deb https://packages.microsoft.com/a b c\n"
+    other = "deb https://cli.github.com/packages stable main\n"
+    etc = apt_folder(tmp_path, {"sources.list.d/microsoft-prod.list": line + other})
+    source = etc / "sources.list.d" / "microsoft-prod.list"
+    stand_in = tmp_path / "bin" / program
+    stand_in.parent.mkdir()
+    stand_in.write_text(f'#!/bin/sh\n{fails}\nexec /usr/bin/{program} "$@"\n')
+    stand_in.chmod(0o755)
+    mirror = f"{server}/fast/ubuntu/"
+
+    done = script(tmp_path, mirror, PATH=f"{stand_in.parent}:/usr/bin:/bin")
+
+    assert done.returncode == status
+    assert source.read_text() == line + other
+
+    run(tmp_path, mirror, None)
+
+    assert source.read_text() == other
+    assert os.listdir(source.parent) == [source.name]
+
+
+@needs_apt
+@pytest.mark.parametrize("kind", ["list", "sources"])
+def test_the_script_takes_out_the_sources_apt_would_fetch_from_the_host(
+    tmp_path, server, kind
+):
+    """Each form is a Microsoft source with one printable character put in at
+    one place, or with its URL written another way.  `apt-get update
+    --print-uris` names what apt would fetch for it and for a source on
+    another host after it.  apt refuses some forms whole, and those are left
+    out here."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    source, other = {
+        "list": (
+            "^deb ^[^arch=amd64^ ^trusted=yes^]^ "
+            "^https^:^//^pack^ages.microsoft.com^/a^ ^noble^ main\n",
+            "deb [trusted=yes] https://other.example/ noble main\n",
+        ),
+        "sources": (
+            "^Types: deb\n^URI^s^:^ ^https^:^//^pack^ages.microsoft.com^/a^\n"
+            "^Suites: noble\nComponents: main\nTrusted: yes^\n^\n",
+            "Types: deb\nURIs: https://other.example/\nSuites: noble\n"
+            "Components: main\nTrusted: yes\n\n",
+        ),
+    }[kind]
+    pieces = source.split("^")
+    spelled = [
+        "".join(pieces).replace("https://packages.microsoft.com", url)
+        for url in (
+            "https://packages.microsoft.com:8090",
+            "https://me@packages.microsoft.com",
+            "https://me:pw@packages.microsoft.com:443",
+            "https://Packages.Microsoft.COM",
+            "mirror+https://packages.microsoft.com",
+        )
+    ]
+    forms = spelled + [
+        "".join([*pieces[:at], new, *pieces[at:]])
+        for at in range(1, len(pieces))
+        for new in [*map(chr, range(ord(" "), ord("~") + 1)), *"\t\r\v\f"]
+    ]
+    etc = apt_folder(tmp_path, {})
+
+    def hosts(number):
+        """The hosts apt would ask, or none when it refuses the file, whose
+        other source it may still name."""
+        one = tmp_path / f"{number}.{kind}"
+        one.write_bytes(f"{forms[number]}{other}".encode())
+        done = subprocess.run(
+            [
+                *(APT_GET, "update", "--print-uris"),
+                *("-o", f"Dir::Etc::sourcelist={one}"),
+            ],
+            env={"PATH": "/usr/bin:/bin", "APT_CONFIG": str(etc / "apt.conf")},
+            capture_output=True,
+            timeout=30,
+        )
+        printed = "" if done.returncode else done.stdout.decode(errors="replace")
+        uri = r"(?m)^'\S+?://(?:[^/]*@)?([^/]*?)(?::\d*)?/"
+        return set(re.findall(uri, printed.lower()))
+
+    with ThreadPoolExecutor() as pool:
+        asked = list(pool.map(hosts, range(len(forms))))
+    read = [(form, found) for form, found in zip(forms, asked, strict=True) if found]
+    assert {"other.example" in found for _, found in read} == {True}
+    on_host = {form for form, found in read if "packages.microsoft.com" in found}
+    assert set(spelled) <= on_host
+    assert on_host < {form for form, _ in read}
+    every = etc / "sources.list.d" / f"every-form.{kind}"
+    every.write_bytes("".join(f"{form}{other}" for form, _ in read).encode())
+
+    run(tmp_path, f"{server}/fast/ubuntu/", None)
+
+    kept = ["" if form in on_host else form for form, _ in read]
+    kept.append("")
+    assert every.read_bytes().decode().split(other) == kept
 
 
 WORKFLOWS = SCRIPT.parent / "workflows"
@@ -531,6 +810,7 @@ def test_the_script_warns_when_the_path_misses_the_shim(tmp_path, server, first)
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin" if first else "/usr/bin:/bin",
             "APT_MIRRORS_LIST": str(tmp_path / "apt-mirrors.txt"),
+            "APT_FOLDER": str(tmp_path / "etc"),
             "UBUNTU_MIRROR": f"{server}/missing/ubuntu/",
             "UBUNTU_CODENAME": "noble",
             "APT_CONF": str(tmp_path / "80derbynet-timeouts"),

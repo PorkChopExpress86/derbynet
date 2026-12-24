@@ -35,11 +35,20 @@
 # process and exits with apt-get's status, the mirror left listed.  The
 # shim reads the holder from /proc/locks, which every Linux has.
 #
+# The runner's image also lists packages.microsoft.com, which sometimes
+# answers a runner 403 Forbidden.  apt-get update exits 100 on that one
+# source, and exits 100 again without the mirror, so seven runs failed a job
+# in setup between 2026-12-01 and 2026-12-14: 46558511035, 48880976388,
+# 48892810237, 49138898200, 49140286565, 49190976777 and 49198725432 (#825).
+# No step installs a package from it, so the script takes every source on
+# that host out of apt's folder, and prints each file it changes.
+#
 # Run it with sudo before any apt-get, playwright's --with-deps included;
 # server/tests/test_ubuntu_mirror.py fails a workflow step that runs apt
 # without it.  The tests set APT_MIRRORS_LIST, UBUNTU_MIRROR,
 # UBUNTU_CODENAME, the probe's two bounds, APT_CONF, APT_GET_SHIM, APT_GET
-# (the real apt-get), DPKG_LOCK and the three apt bounds.
+# (the real apt-get), DPKG_LOCK, the three apt bounds, APT_DROP_HOST and
+# APT_FOLDER.
 set -eu
 list=${APT_MIRRORS_LIST:-/etc/apt/apt-mirrors.txt}
 mirror=${UBUNTU_MIRROR:-https://mirrors.edge.kernel.org/ubuntu/}
@@ -89,6 +98,71 @@ mv "$shim.new" "$shim"
 found=$(command -v apt-get || true)
 [ "$found" = "$shim" ] ||
   echo "::warning::ubuntu-mirror.sh: apt-get on this PATH is ${found:-missing}, not $shim; apt-get runs unbounded" >&2
+
+# Takes every source on $drop_host out of apt's folder, before any of the
+# exits below.
+drop_host=${APT_DROP_HOST:-packages.microsoft.com}
+folder=${APT_FOLDER:-/etc/apt}
+# `apt_sources drop FILE` prints FILE's sources on $drop_host, and
+# `apt_sources keep FILE` the rest of it.  A source is a line of a one-line
+# file, and a stanza of a deb822 (.sources) one.  Its host is the one in its
+# URL, not one a comment or a key's path names.
+apt_sources() {
+  awk -v want="$1" -v drop_host="$drop_host" '
+    function on_host(url) {
+      if (!sub(/^[^:]*:+\/\//, "", url)) return 0
+      sub(/\/.*/, "", url)
+      sub(/^.*@/, "", url)
+      sub(/:.*/, "", url)
+      return tolower(url) == drop_host
+    }
+    function flush() {
+      if (hit == (want == "drop")) printf "%s", unit
+      unit = ""
+      hit = 0
+    }
+    {
+      unit = unit $0 "\n"
+      sub(/^\r+/, "")
+      gsub(/[[:space:]]+/, " ")
+    }
+    FILENAME !~ /\.sources$/ {
+      if (!/^ ?#/) {
+        $1 = ""
+        sub(/^ +/, "")
+        # The options end at the first word that ends in a ].
+        if (/^\[/ && match($0, /\] /)) $0 = substr($0, RSTART + RLENGTH)
+        hit = on_host($1)
+      }
+      flush()
+      next
+    }
+    /^$/ { flush(); next }
+    /^#/ { next }
+    /^[^ ]/ {
+      field = tolower($0)
+      sub(/ ?:.*/, "", field)
+      sub(/^[^:]*:/, "")
+      # apt reads the last of two URIs fields.
+      if (field == "uris") hit = 0
+    }
+    field == "uris" {
+      split($0, urls, " ")
+      for (i in urls) if (on_host(urls[i])) hit = 1
+    }
+    END { flush() }
+  ' "$2"
+}
+for file in "$folder/sources.list" "$folder"/sources.list.d/*.list \
+  "$folder"/sources.list.d/*.sources; do
+  [ -f "$file" ] || continue
+  dropped=$(apt_sources drop "$file")
+  [ -n "$dropped" ] || continue
+  apt_sources keep "$file" > "$file.new"
+  mv "$file.new" "$file"
+  printf 'ubuntu-mirror.sh: %s loses its source on %s:\n%s\n' \
+    "$file" "$drop_host" "$dropped"
+done
 
 # A runner with no mirror list gets the bounds above and no mirror.
 [ -f "$list" ] || exit 0
