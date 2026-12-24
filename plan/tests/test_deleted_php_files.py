@@ -66,43 +66,56 @@ class ScratchList(Tool):
                   'installer.txt': '1\n', 'installer.txt.md': '1\n'})
         (self.root / 'web' / 'untracked.php').write_text('1\n')
         self.assertEqual(
-            self.tool.rows(self.root, '', ('web/', 'docs/*.fodt', 'installer.txt')),
+            self.tool.rows(self.root, '', ('web/', 'docs/*.fodt', 'installer.txt'), ()),
             ['1\tdocs/Old Guide.fodt', '1\tinstaller.txt', '3\tweb/b.php', '2\tweb/inc/a.inc',
              '0\tweb/none.txt'])
 
-    def test_an_entry_deleted_ahead_of_the_rest_keeps_its_rows(self):
-        """#62 lets php-suite.yml go in an earlier pull request than website/.
-        Its row stays, so a cite of it still passes. An entry with files left
-        is read from the checkout alone."""
-        old = '1\tdemo/a.php\n2\tdemo/b/c.php\n7\tother/d.php\n9\tsuite.yml\n5\tweb/gone.php\n'
-        self.add({'web/a.php': '1\n'})
-        self.assertEqual(self.tool.rows(self.root, old, ('web/', 'demo/', 'suite.yml')),
-                         ['1\tdemo/a.php', '2\tdemo/b/c.php', '9\tsuite.yml', '1\tweb/a.php'])
+    def test_a_file_deleted_early_keeps_its_row_once_an_entry_of_gone_names_it(self):
+        """#62 lets php-suite.yml go in an earlier pull request than website/,
+        and D172 names installer/debian/timer/ apart from its folder. The rows
+        stay, so a cite of the files still passes."""
+        old = '9\tsuite.yml\n1\tweb/a.php\n5\tweb/early/b.php\n'
+        self.add({'web/a.php': '1\n2\n', 'suite.yml': ''})
+        for how, change in (('git rm', lambda: self.git('rm', '-qf', 'suite.yml')),
+                            ('rm', (self.root / 'suite.yml').unlink)):
+            with self.subTest(how):
+                self.add({'suite.yml': ''})
+                change()
+                self.assertEqual(self.tool.rows(self.root, old, ('web/',),
+                                                ('suite.yml', 'web/early/')),
+                                 ['9\tsuite.yml', '2\tweb/a.php', '5\tweb/early/b.php'])
 
-    def test_a_file_deleted_from_disk_alone_counts_as_gone(self):
-        self.add({'web/a.php': '1\n', 'web/b.php': '1\n', 'suite.yml': '1\n'})
-        (self.root / 'web' / 'b.php').unlink()
-        (self.root / 'suite.yml').unlink()
-        self.assertEqual(self.tool.rows(self.root, '4\tsuite.yml\n', ('web/', 'suite.yml')),
-                         ['4\tsuite.yml', '1\tweb/a.php'])
+    def test_a_listed_file_that_is_gone_and_in_no_entry_of_gone_is_refused(self):
+        """Renamed, removed for another reason, or deleted early: the tool
+        cannot tell, so it drops no row and keeps none."""
+        old = '1\tweb/a.php\n5\tweb/early/b.php\n4\tweb/old.php\n'
+        self.add({'web/a.php': '1\n', 'web/new.php': '1\n'})
+        with self.assertRaises(SystemExit) as stop:
+            self.tool.rows(self.root, old, ('web/',), ('web/early/',))
+        self.assertEqual(stop.exception.code,
+                         'deleted-php-files: these listed files are gone from the checkout, so '
+                         'nothing was written:\n  web/old.php\nIf #62 deleted one, name it or its '
+                         'folder in GONE in the tool. If not, delete its row from '
+                         'plan/deleted-php-files.tsv. Then run plan/bin/deleted-php-files.')
 
     def test_an_entry_that_names_no_file_here_or_on_the_list_is_refused(self):
         self.add({'web/a.php': '1\n'})
         with self.assertRaises(SystemExit) as stop:
-            self.tool.rows(self.root, '1\twebsite.php\n', ('web/', 'website/'))
+            self.tool.rows(self.root, '', ('web/', 'website/'), ())
         self.assertEqual(stop.exception.code,
-                         'deleted-php-files: website/ in DELETED names no tracked file and no '
-                         'row of plan/deleted-php-files.tsv, so nothing was written')
+                         'deleted-php-files: website/ names no tracked file and no row of '
+                         'plan/deleted-php-files.tsv, so nothing was written')
 
     def test_the_tool_writes_the_list_and_keeps_it_on_a_second_run(self):
-        """The second run finds demo/ deleted, and the list as it was."""
+        """The second run finds demo/ deleted and in GONE."""
         self.add({'web/a.php': '1\n', 'demo/b.php': '1\n2\n', 'plan/README.md': ''})
         out = io.StringIO()
         with (unittest.mock.patch.object(self.tool, 'DELETED', ('web/', 'demo/')),
               contextlib.redirect_stdout(out)):
             self.tool.main([], self.root)
             self.git('rm', '-q', '-f', 'demo/b.php')
-            self.tool.main([], self.root)
+            with unittest.mock.patch.object(self.tool, 'GONE', ('demo/',)):
+                self.tool.main([], self.root)
         self.assertEqual((self.root / 'plan' / 'deleted-php-files.tsv').read_text(),
                          '2\tdemo/b.php\n1\tweb/a.php\n')
         self.assertEqual(out.getvalue(), 'plan/deleted-php-files.tsv: 2 files\n' * 2)
@@ -133,10 +146,12 @@ class ScratchList(Tool):
 
 
 class TheList(Tool):
-    @unittest.skipUnless((ROOT / 'website').is_dir(),
+    # A file git tracks, since the built files .gitignore names keep the folder.
+    @unittest.skipUnless((ROOT / 'website' / 'index.php').exists(),
                          '#62 deleted website/, so there is nothing to compare the list with')
     def test_the_list_is_what_the_tool_writes(self):
         old = (ROOT / self.tool.LIST).read_text()
-        self.assertEqual(old.splitlines(), self.tool.rows(ROOT, old, self.tool.DELETED),
+        rows = self.tool.rows(ROOT, old, self.tool.DELETED, self.tool.GONE)
+        self.assertEqual(old, ''.join(f'{row}\n' for row in rows),
                          f'{self.tool.LIST} is out of date: run plan/bin/deleted-php-files and '
                          'commit what it writes')

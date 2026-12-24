@@ -42,7 +42,7 @@ the file with at least that many lines (#831). The list holds no text, so it
 shows no blank line, brace or comment: those are checked only while the file
 is in the checkout, as every PHP cite's was up to the deletion. A port file
 with the name of a deleted one (`vote.js`) is then checked less strictly too:
-a cite of the bare name passes on a line that either has.
+a cite of less than the whole path passes on a line that either has.
 """
 
 import re
@@ -138,43 +138,48 @@ def php_files() -> dict[str, list[Path]]:
     return found
 
 
-def deleted_files(root: Path = ROOT) -> dict[str, list[tuple[str, int]]]:
-    """By name, each file of plan/deleted-php-files.tsv that the checkout lacks,
-    and its line count."""
-    found = defaultdict(list)
-    for row in (root / "plan" / "deleted-php-files.tsv").read_text().splitlines():
-        count, path = row.split("\t")
-        if not (root / path).exists():
-            found[Path(path).name].append((path, int(count)))
-    return found
+def listed_files(text: str) -> dict[str, int]:
+    """The files of a plan/deleted-php-files.tsv that reads `text`, each with
+    its line count."""
+    rows = (row.split("\t") for row in text.splitlines())
+    return {path: int(count) for count, path in rows}
+
+
+def deleted_files(root: Path = ROOT) -> dict[str, int]:
+    """The listed files that the checkout lacks."""
+    text = (root / "plan" / "deleted-php-files.tsv").read_text()
+    return {
+        path: count
+        for path, count in listed_files(text).items()
+        if not (root / path).exists()
+    }
 
 
 def problem(
     cite: re.Match,
     files: dict[str, list[Path]],
-    deleted: dict[str, list[tuple[str, int]]],
+    deleted: dict[str, int],
     line: str,
 ) -> str | None:
     """Why the cite points nowhere, or None. `line` is the citing line."""
+    file = cite["file"]
     rel = (
-        cite["file"]
-        .removeprefix("website/")
-        .removeprefix("templates/")
-        .removeprefix("server/")
+        file.removeprefix("website/").removeprefix("templates/").removeprefix("server/")
     )
     first = int(cite["first"])
     last = int(cite["last"] or first)
-    matches = [
-        p for p in files.get(Path(rel).name, []) if p.as_posix().endswith("/" + rel)
-    ]
-    gone = [
-        count
-        for path, count in deleted.get(Path(rel).name, [])
-        if path.endswith("/" + rel)
-    ]
+    # A cite names a file by its path or by the end of it.
+    gone = {
+        path: count
+        for path, count in deleted.items()
+        if f"/{path}".endswith(f"/{file}")
+    }
     # Before the port's files, whose names a deleted file may share.
-    if any(0 < first <= last <= count for count in gone):
+    if any(0 < first <= last <= count for count in gone.values()):
         return None
+    # The whole path of a deleted file never means the port's.
+    named = [] if file in gone else files.get(Path(rel).name, [])
+    matches = [p for p in named if p.as_posix().endswith("/" + rel)]
     if not matches:
         return "past the end of the deleted file" if gone else "no such file"
     why = "no code on that line"
@@ -252,14 +257,14 @@ def test_a_cite_of_a_deleted_file_is_checked_against_its_listed_count(tmp_path):
     """The list says how many lines a deleted file had, not what they held."""
     (tmp_path / "plan").mkdir()
     (tmp_path / "plan" / "deleted-php-files.tsv").write_text(
-        "2\twebsite/here.php\n40\twebsite/js/vote.js\n3\twebsite/vote.php\n"
+        "2\twebsite/here.php\n4\twebsite/js/vote.js\n3\twebsite/vote.php\n"
     )
     here = tmp_path / "website" / "here.php"
     here.parent.mkdir()
     here.write_text("a();\n\n")
-    port = tmp_path / "server" / "vote.js"
-    port.parent.mkdir()
-    port.write_text("a();\n\n")
+    port = tmp_path / "server" / "js" / "vote.js"
+    port.parent.mkdir(parents=True)
+    port.write_text("\n\n\n\na();\n\n")
     files = {"here.php": [here], "vote.js": [port]}
     check = checker(files, deleted_files(tmp_path))
     assert check("vote.php:3") is None
@@ -273,13 +278,43 @@ def test_a_cite_of_a_deleted_file_is_checked_against_its_listed_count(tmp_path):
     assert check("never.php:1") == "no such file"
     assert check("inc/vote.php:1") == "no such file"
     assert check("s/vote.js:1") == "no such file"
-    # The port's vote.js has 2 lines.
-    assert check("js/vote.js:40") is None
-    assert check("vote.js:40") is None
-    assert check("vote.js:41") == "no code on that line"
+    # The port's js/vote.js has code on line 5, past the deleted one's count. A
+    # cite of the deleted one's whole path never means the port's.
+    assert check("website/js/vote.js:4") is None
+    assert check("website/js/vote.js:5") == past
+    assert check("js/vote.js:4") is None
+    assert check("js/vote.js:5") is None
+    assert check("vote.js:5") is None
+    assert check("vote.js:6") == "no code on that line"
     # The checkout still holds this one, so its text is read.
     assert check("here.php:1") is None
     assert check("here.php:2") == "no code on that line"
+
+
+def test_each_form_of_a_cite_finds_each_listed_file():
+    """Its whole path, its path without the top folder and its bare name, as
+    if every file on the list were deleted."""
+    listed = listed_files((ROOT / "plan" / "deleted-php-files.tsv").read_text())
+    check = checker({}, listed)
+    tops = set()
+    for path, count in listed.items():
+        for form in (path, path.partition("/")[2], Path(path).name):
+            # The pattern reads no name with a space or another suffix, and no
+            # .py with no folder.
+            if count and CITE.fullmatch(f"{form}:{count}"):
+                assert check(f"{form}:{count}") is None, form
+                tops.add(path.partition("/")[0])
+        if CITE.fullmatch(f"{path}:1"):
+            assert check(f"{path}:{count + 1}") == "past the end of the deleted file"
+    assert tops == {
+        "demo",
+        "extras",
+        "installer",
+        "server",
+        "templates",
+        "testing",
+        "website",
+    }
 
 
 def test_a_cite_to_the_port_or_the_timer_is_checked():
@@ -299,8 +334,11 @@ def test_a_cite_to_the_port_or_the_timer_is_checked():
     assert check("`kiosk.css` line 3") == COMMENT
 
 
-# unittest's skip, since plan/php_cites.py loads this module with no pytest.
-@unittest.skipUnless((ROOT / "website").is_dir(), "#62 deleted the PHP files")
+# unittest's skip, since plan/php_cites.py loads this module with no pytest, and
+# a file git tracks, since the built files .gitignore names keep the folder.
+@unittest.skipUnless(
+    (ROOT / "website" / "index.php").exists(), "#62 deleted the PHP files"
+)
 def test_a_cite_to_php_or_a_puppeteer_script_is_checked():
     check = checker(php_files(), deleted_files())
     assert check("website/inc/voterid.inc:34") == "no code on that line"

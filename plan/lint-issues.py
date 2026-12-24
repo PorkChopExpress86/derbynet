@@ -234,7 +234,7 @@ def with_folders(names):
 
 def listed(text):
     """Each file, and each folder of one, in the list of deleted files."""
-    return with_folders(row.split('\t')[1] for row in text.splitlines())
+    return with_folders(php_cites.listed_files(text))
 
 
 def base_paths(ref):
@@ -251,12 +251,13 @@ def base_paths(ref):
 
 
 # Every cited path must exist in this checkout or be on its list of deleted
-# files, so a PR that deletes or renames another fails its own plan-checks. A --file draft's paths must also be
-# on origin/master, the tree a reader of the new body and the issue-event
-# lint on master see: #307's draft, linted in #61's worktree, passed on
-# docs/dev-timer-protocol.md, which only that branch had (#61 retro). Live
-# bodies are left to the checkout, since a PR that adds a path a live issue
-# already cites passes then. LINT_BASE names another tree, for plan/tests.
+# files, so a PR that deletes or renames another fails its own plan-checks. A
+# --file draft's paths must also be on origin/master, the tree a reader of the
+# new body and the issue-event lint on master see: #307's draft, linted in
+# #61's worktree, passed on docs/dev-timer-protocol.md, which only that branch
+# had (#61 retro). Live bodies are left to the checkout, since a PR that adds a
+# path a live issue already cites passes then. LINT_BASE names another tree,
+# for plan/tests.
 BASE = os.environ.get('LINT_BASE', 'origin/master')
 on_base = base_paths(BASE) if drafts else None
 # A scratch repository of plan/tests may hold no list.
