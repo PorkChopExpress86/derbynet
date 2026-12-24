@@ -1480,6 +1480,21 @@ class Fallback(unittest.TestCase):
                       commands(out))
 
 
+class HandMutants(unittest.TestCase):
+    """#825 gave each hand mutant a call of its own, and ran every round again at its
+    commit for the header's SHA (#825 retro)."""
+
+    def test_a_source_file_gets_a_hand_round_and_no_rerun_at_the_commit(self):
+        out = before_hand_off(run('server/awards/editing.py'))
+        self.assertIn('\n  tools/dev.sh --git-write uv run python tools/mutate.py --hand '
+                      '<FILE.toml> --jobs 4, for the mutants you write yourself, should-pass ones too\n', out)
+        self.assertIn('A mutant round runs before the commit and not again at its head: '
+                      'quote its tally with [before run] (#825 retro):\n', out)
+
+    def test_a_test_file_alone_gets_no_hand_round(self):
+        self.assertNotIn('--hand', run('server/ui/tests/test_dashboard.py'))
+
+
 class BeforeTheHandOff(unittest.TestCase):
     """#312 restarted its hand-off run for a docstring number no assert read,
     which docstring_claims.py lists, and never ran operand_mutants.py."""
