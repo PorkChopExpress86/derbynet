@@ -70,8 +70,8 @@ Run `plan/bin/deleted-php-files` when #62's Scope changes, after changing `DELET
 
 When a listed file is gone while `website/` is still there, that test and the tool name it, and the tool writes nothing until you say why it went:
 
-- #62 deleted it ahead of the rest. Name it, or its folder, in the tool's `GONE`, and its row stays.
-- It was renamed, or removed for another reason. Delete its row from the list by hand, and correct the references to it.
+- #62 deleted it ahead of the rest. Name the file, not its folder, in the tool's `GONE`, and its row stays.
+- It was renamed, or removed for another reason. Delete its row from the list by hand, and its entry in the tool's `DELETED` if it has one, and correct the references to it.
 
 The deletion commit can take its files from the list:
 

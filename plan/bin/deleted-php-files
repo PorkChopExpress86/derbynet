@@ -13,9 +13,10 @@ file it names runs the tool too, which plan/tests/test_deleted_php_files.py
 asks for.
 
 A listed file that is gone while website/ is here was either deleted early
-for #62, and then its row stays once GONE names it, or renamed or removed for
-another reason, and then its row goes, by hand. The tool cannot tell the two
-apart, so until one is done it names the file and writes nothing.
+for #62, and then its row stays once GONE names the file, not its folder, or
+renamed or removed for another reason, and then its row goes by hand, and its
+entry in DELETED if it has one. The tool cannot tell the two apart, so until
+one is done it names the file and writes nothing.
 """
 import argparse
 import fnmatch
@@ -61,19 +62,14 @@ DELETED = (
     'server/tools/parity_tracking.py',
     'server/tests/test_parity_tracking.py',
 )
-# What #62 has deleted already, ahead of website/, in the same form.
-GONE = ()
+# The path of each file #62 has deleted already, ahead of website/.
+GONE = []
 
 
 def line_count(path):
     """The lines an editor numbers: a last one with no newline counts."""
     text = path.read_bytes()
     return text.count(b'\n') + (not text.endswith(b'\n') and text != b'')
-
-
-def named(entry, paths):
-    """The `paths` that an entry of DELETED or GONE names."""
-    return fnmatch.filter(paths, entry + '*' if entry.endswith('/') else entry)
 
 
 def rows(root, old, deleted, gone):
@@ -83,23 +79,27 @@ def rows(root, old, deleted, gone):
     tracked = subprocess.run(['git', '-C', root, 'ls-files', '-z'], capture_output=True,
                              text=True, check=True).stdout.split('\0')
     here = {path for path in tracked if (root / path).is_file()}
-    missing = {path: count for path, count in php_cites.listed_files(old).items()
-               if path not in here}
-    early = {path for entry in gone for path in named(entry, missing)}
-    lost = sorted(missing.keys() - early)
+    listed = php_cites.listed_files(old)
+    wrong = [path for path in gone if path in here or path not in listed]
+    if wrong:
+        sys.exit('deleted-php-files: GONE takes the path of a single file that is gone from the '
+                 f'checkout and has a row in {LIST}. These do not fit, so nothing was written:'
+                 f'\n  {"\n  ".join(wrong)}')
+    lost = sorted(listed.keys() - here - set(gone))
     if lost:
         sys.exit('deleted-php-files: these listed files are gone from the checkout, so nothing '
-                 f'was written:\n  {"\n  ".join(lost)}\nIf #62 deleted one, name it or its '
-                 f'folder in GONE in the tool. If not, delete its row from {LIST}. Then run '
+                 f'was written:\n  {"\n  ".join(lost)}\nIf #62 deleted one, name the file, not '
+                 'its folder, in GONE in the tool. If it went for another reason, delete its row '
+                 f'from {LIST}, and its entry in DELETED in the tool if it has one. Then run '
                  'plan/bin/deleted-php-files.')
-    found = set()
-    for entry in (*deleted, *gone):
-        paths = named(entry, here | missing.keys())
+    found = set(gone)
+    for entry in deleted:
+        paths = fnmatch.filter([*here, *gone], entry + '*' if entry.endswith('/') else entry)
         if not paths:
-            sys.exit(f'deleted-php-files: {entry} names no tracked file and no row of {LIST}, '
-                     'so nothing was written')
+            sys.exit(f'deleted-php-files: {entry}, in DELETED, names no file here or in GONE, so '
+                     'nothing was written')
         found.update(paths)
-    return [f'{missing[path] if path in missing else line_count(root / path)}\t{path}'
+    return [f'{listed[path] if path in gone else line_count(root / path)}\t{path}'
             for path in sorted(found)]
 
 
