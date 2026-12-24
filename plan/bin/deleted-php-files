@@ -1,0 +1,97 @@
+#!/usr/bin/env -S bash -c 'exec "${0%/*}/dev-python" "$0" "$@"'
+"""Writes plan/deleted-php-files.tsv, the list of the tracked files #62
+deletes at the cutover: a row for each, its line count, a tab and its path.
+
+After the deletion, a plan issue, an ADR, a guide or a comment may still name
+one of them (D171). plan/lint-issues.py, server/docs/adr/check-paths.sh and
+server/tests/test_php_cite_lines.py look a cited file up here once the
+checkout lacks it, and check a cited line against its count.
+
+DELETED below holds what #62's Scope deletes, so a change to that Scope is a
+change to it and a run of this tool. A pull request that adds, removes or
+changes a file it names runs the tool too, which
+plan/tests/test_deleted_php_files.py asks for.
+"""
+import argparse
+import fnmatch
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIST = Path('plan/deleted-php-files.tsv')
+
+# A folder (ending in `/`), a file, or a glob. #62's Scope leaves to its pull
+# request whether server/tools/parity_gate.py and parity-django.sh go (D172),
+# so neither is here.
+DELETED = (
+    'website/',
+    'demo/',
+    'templates/banner.inc',
+    'installer/debian/',
+    'installer/docker/',
+    'installer/mac/',
+    'installer/nginx-configs/',
+    'installer/win/',
+    'extras/facedetection/convert_haarcascade_data.php',
+    'extras/tools/update-photo-paths.sh',
+    'extras/websocket/',
+    'testing/js-syntax-check.sh',
+    'testing/puppeteer/',
+    'testing/suite-local-mac.sh',
+    'testing/test-face-detection.php',
+    'testing/test-face-detection.sh',
+    'testing/test-mac-postinstall.sh',
+    'docs/*.fodt',
+    'docs/DerbyNet Docs Template.ott',
+    'docs/build.xml',
+    'docs/obsolete/',
+    '.github/workflows/electron.yml',
+    '.github/workflows/golden-fixtures.yml',
+    '.github/workflows/jpackage-macos.yml',
+    '.github/workflows/parity.yml',
+    '.github/workflows/php-suite.yml',
+    'server/tools/parity_tracking.py',
+    'server/tests/test_parity_tracking.py',
+)
+
+
+def line_count(path):
+    """The lines an editor numbers: a last one with no newline counts."""
+    text = path.read_bytes()
+    return text.count(b'\n') + (not text.endswith(b'\n') and text != b'')
+
+
+def rows(root, old, deleted):
+    """The list's rows for the checkout at `root`, whose list reads `old`. An
+    entry with no file left keeps its rows there, since #62 deletes some
+    workflows ahead of website/."""
+    tracked = subprocess.run(['git', '-C', root, 'ls-files', '-z'], capture_output=True,
+                             text=True, check=True).stdout.split('\0')
+    here = [path for path in tracked if (root / path).is_file()]
+    listed = {row.split('\t')[1]: row for row in old.splitlines()}
+    found = {}
+    for entry in deleted:
+        pattern = entry + '*' if entry.endswith('/') else entry
+        named = {path: f'{line_count(root / path)}\t{path}'
+                 for path in fnmatch.filter(here, pattern)}
+        if not named:
+            named = {path: listed[path] for path in fnmatch.filter(listed, pattern)}
+        if not named:
+            sys.exit(f'deleted-php-files: {entry} in DELETED names no tracked file and no row '
+                     f'of {LIST}, so nothing was written')
+        found |= named
+    return [found[path] for path in sorted(found)]
+
+
+def main(argv, root=ROOT):
+    argparse.ArgumentParser(prog='plan/bin/deleted-php-files', description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args(argv)
+    path = root / LIST
+    found = rows(root, path.read_text() if path.exists() else '', DELETED)
+    path.write_text(''.join(f'{row}\n' for row in found))
+    print(f'{LIST}: {len(found)} files')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

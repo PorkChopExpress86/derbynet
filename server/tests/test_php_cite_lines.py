@@ -35,9 +35,18 @@ retro). A string that spans lines can still read as a comment, and a Python
 docstring reads as code. A comment is cited on purpose
 with "comment", "commented" or "TODO" within a few words of the cite
 (`action.photo.rotate.inc:5`, its header comment).
+
+#62 deletes the PHP tree at the cutover, and the cites of it stay (D171). A
+cite of a file the checkout lacks passes when plan/deleted-php-files.tsv lists
+the file with at least that many lines (#831). The list holds no text, so it
+shows no blank line, brace or comment: those are checked only while the file
+is in the checkout, as every PHP cite's was up to the deletion. A port file
+with the name of a deleted one (`vote.js`) is then checked less strictly too:
+a cite of the bare name passes on a line that either has.
 """
 
 import re
+import unittest
 from collections import defaultdict
 from pathlib import Path
 
@@ -129,7 +138,23 @@ def php_files() -> dict[str, list[Path]]:
     return found
 
 
-def problem(cite: re.Match, files: dict[str, list[Path]], line: str = "") -> str | None:
+def deleted_files(root: Path = ROOT) -> dict[str, list[tuple[str, int]]]:
+    """By name, each file of plan/deleted-php-files.tsv that the checkout lacks,
+    and its line count."""
+    found = defaultdict(list)
+    for row in (root / "plan" / "deleted-php-files.tsv").read_text().splitlines():
+        count, path = row.split("\t")
+        if not (root / path).exists():
+            found[Path(path).name].append((path, int(count)))
+    return found
+
+
+def problem(
+    cite: re.Match,
+    files: dict[str, list[Path]],
+    deleted: dict[str, list[tuple[str, int]]],
+    line: str,
+) -> str | None:
     """Why the cite points nowhere, or None. `line` is the citing line."""
     rel = (
         cite["file"]
@@ -137,13 +162,21 @@ def problem(cite: re.Match, files: dict[str, list[Path]], line: str = "") -> str
         .removeprefix("templates/")
         .removeprefix("server/")
     )
+    first = int(cite["first"])
+    last = int(cite["last"] or first)
     matches = [
         p for p in files.get(Path(rel).name, []) if p.as_posix().endswith("/" + rel)
     ]
+    gone = [
+        count
+        for path, count in deleted.get(Path(rel).name, [])
+        if path.endswith("/" + rel)
+    ]
+    # Before the port's files, whose names a deleted file may share.
+    if any(0 < first <= last <= count for count in gone):
+        return None
     if not matches:
-        return "no such file"
-    first = int(cite["first"])
-    last = int(cite["last"] or first)
+        return "past the end of the deleted file" if gone else "no such file"
     why = "no code on that line"
     near = line[max(cite.start() - 40, 0) : cite.end() + 20]
     for path in matches:
@@ -178,54 +211,113 @@ def sources():
             yield path
 
 
-def test_a_cite_to_a_blank_line_a_brace_or_no_file_is_found():
-    files = php_files()
-
+def checker(files, deleted):
     def check(text):
-        return problem(CITE.search(text), files, text)
+        return problem(CITE.search(text), files, deleted, text)
 
-    assert check("website/inc/voterid.inc:34") == "no code on that line"
-    assert check("vote.php:146") == "no code on that line"
-    assert check("vote.php:99999") == "no code on that line"
-    assert check("vote.php:0") == "no code on that line"
-    assert check("vote.php:67-99999") == "no code on that line"
+    return check
+
+
+COMMENT = "a comment, not code (cite the code, or say comment)"
+
+
+def test_a_cite_to_a_blank_line_a_brace_or_no_file_is_found(tmp_path):
+    page = tmp_path / "page.php"
+    page.write_text("<?php\n// The names.\n$a = 1;\n\nif ($a) {\n  show($a);\n}\n")
+    files = {"page.php": [page]}
+    check = checker(files, {})
+    assert check("page.php:3") is None
+    assert check("page.php:5-6") is None
+    assert check("page.php:4") == "no code on that line"
+    assert check("page.php:7") == "no code on that line"
+    assert check("page.php:8") == "no code on that line"
+    assert check("page.php:0") == "no code on that line"
+    assert check("page.php:3-8") == "no code on that line"
     assert check("no-such-page.php:3") == "no such file"
-    assert check("`website/vote.php:67`") is None
-    assert check("kiosks.inc:27-31") is None
-    # A replacement test cites the puppeteer script it replaces (#240 retro).
-    assert check("testing/puppeteer/ondeck-columns-test.js:1") is None
+    # A comment line, unless the citing line says so (#494 retro).
+    assert check("page.php:2") == COMMENT
+    assert check("page.php:2-3") is None
+    assert check("the comment, page.php:2") is None
+    assert check("its TODO, page.php:2") is None
+    assert check("`page.php:2` is commented out") is None
+    # The word is near the cite, so it excuses no other cite on the line;
+    # TODO is matched in capitals, so "mastodon" is no TODO (#512 review).
+    far = "a comment at `page.php:2`, and code at "
+    line = far + "x" * 40 + " page.php:2"
+    assert problem(CITE.search(line, len(far) + 40), files, {}, line) == COMMENT
+    assert check("mastodon, page.php:2") == COMMENT
+
+
+def test_a_cite_of_a_deleted_file_is_checked_against_its_listed_count(tmp_path):
+    """The list says how many lines a deleted file had, not what they held."""
+    (tmp_path / "plan").mkdir()
+    (tmp_path / "plan" / "deleted-php-files.tsv").write_text(
+        "2\twebsite/here.php\n40\twebsite/js/vote.js\n3\twebsite/vote.php\n"
+    )
+    here = tmp_path / "website" / "here.php"
+    here.parent.mkdir()
+    here.write_text("a();\n\n")
+    port = tmp_path / "server" / "vote.js"
+    port.parent.mkdir()
+    port.write_text("a();\n\n")
+    files = {"here.php": [here], "vote.js": [port]}
+    check = checker(files, deleted_files(tmp_path))
+    assert check("vote.php:3") is None
+    assert check("`website/vote.php:1-3`") is None
+    past = "past the end of the deleted file"
+    assert check("vote.php:4") == past
+    assert check("vote.php:3-4") == past
+    assert check("vote.php:0") == past
+    assert check("vote.php:3-2") == past
+    # Never there, and not in that folder.
+    assert check("never.php:1") == "no such file"
+    assert check("inc/vote.php:1") == "no such file"
+    assert check("s/vote.js:1") == "no such file"
+    # The port's vote.js has 2 lines.
+    assert check("js/vote.js:40") is None
+    assert check("vote.js:40") is None
+    assert check("vote.js:41") == "no code on that line"
+    # The checkout still holds this one, so its text is read.
+    assert check("here.php:1") is None
+    assert check("here.php:2") == "no code on that line"
+
+
+def test_a_cite_to_the_port_or_the_timer_is_checked():
+    check = checker(php_files(), deleted_files())
     # The browser timer the port serves unchanged (#307 retro).
     assert check("timer/derbynet-timer/src/js/host_poller.js:216-222") is None
     assert check("timer/derbynet-timer/src/js/no_such_poller.js:1") == "no such file"
-    assert check("testing/puppeteer/no-such-test.js:1") == "no such file"
     # The port's own files, and the prose form (#250 retro).
     assert check("`server/accounts/defaults.py:15`") is None
     assert check("accounts/no_such_module.py:1") == "no such file"
     assert check("`kiosk.css` line 7") is None
     assert check("kiosk.css, lines 6") == "no code on that line"
     assert check("`kiosk.css` lines 6-8") is None
-    assert (
-        check("`kiosk.css` line 1")
-        == "a comment, not code (cite the code, or say comment)"
-    )
+    assert check("`kiosk.css` line 1") == COMMENT
     assert check("ui/static/ui/kiosk.css:6") == "no code on that line"
-    # A comment line, unless the citing line says so (#494 retro).
-    comment = "a comment, not code (cite the code, or say comment)"
-    assert check("website/js/now-racing.js:11") == comment
+    # A block comment's middle line, with no `*` (#512 review).
+    assert check("`kiosk.css` line 3") == COMMENT
+
+
+# unittest's skip, since plan/php_cites.py loads this module with no pytest.
+@unittest.skipUnless((ROOT / "website").is_dir(), "#62 deleted the PHP files")
+def test_a_cite_to_php_or_a_puppeteer_script_is_checked():
+    check = checker(php_files(), deleted_files())
+    assert check("website/inc/voterid.inc:34") == "no code on that line"
+    assert check("vote.php:146") == "no code on that line"
+    assert check("vote.php:99999") == "no code on that line"
+    assert check("`website/vote.php:67`") is None
+    assert check("kiosks.inc:27-31") is None
+    # A replacement test cites the puppeteer script it replaces (#240 retro).
+    assert check("testing/puppeteer/ondeck-columns-test.js:1") is None
+    assert check("testing/puppeteer/no-such-test.js:1") == "no such file"
+    assert check("website/js/now-racing.js:11") == COMMENT
     assert check("website/js/now-racing.js:11-12") is None
     assert check("website/js/setup.js:41") is None
-    assert check("website/js/now-racing.js:6-7") == comment
+    assert check("website/js/now-racing.js:6-7") == COMMENT
     assert check("its TODO, now-racing.js:6-7") is None
     assert check("the header comment, `action.photo.rotate.inc:5`") is None
     assert check("the echo is commented out, `website/vote.php:152`") is None
-    # The word is near the cite, so it excuses no other cite on the line;
-    # TODO is matched in capitals, so "mastodon" is no TODO (#512 review).
-    far = "a comment at `action.photo.rotate.inc:5`, and code at "
-    line = far + "x" * 40 + " website/js/now-racing.js:11"
-    assert problem(CITE.search(line, len(far) + 40), files, line) == comment
-    assert check("mastodon, now-racing.js:11") == comment
-    # A block comment's middle line, with no `*` (#512 review).
-    assert check("`kiosk.css` line 3") == comment
 
 
 def test_comment_lines_are_read_by_suffix():
@@ -258,12 +350,12 @@ def test_the_testing_scripts_are_read():
 
 
 def test_every_php_cite_names_a_line_of_code():
-    files = php_files()
+    files, deleted = php_files(), deleted_files()
     wrong = [
         f"{path.relative_to(ROOT)}:{number}: {cite[0]}: {why}"
         for path in sources()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         for cite in CITE.finditer(line)
-        if (why := problem(cite, files, line))
+        if (why := problem(cite, files, deleted, line))
     ]
     assert wrong == []
