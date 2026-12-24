@@ -1487,7 +1487,7 @@ class HandMutants(unittest.TestCase):
     def test_a_source_file_gets_a_hand_round_and_no_rerun_at_the_commit(self):
         out = before_hand_off(run('server/awards/editing.py'))
         self.assertIn('\n  tools/dev.sh --git-write uv run python tools/mutate.py --hand '
-                      '<FILE.toml> --jobs 4, for every mutant you write yourself\n', out)
+                      '<FILE.toml> --jobs 4, for the mutants you write yourself, should-pass ones too\n', out)
         self.assertIn('A mutant round runs before the commit and not again at its head: '
                       'quote its tally with [before run] (#825 retro):\n', out)
 

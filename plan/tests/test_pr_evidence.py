@@ -2324,6 +2324,47 @@ def log_at(sha, *lines):
     return '\n'.join([f'cwd /x/server HEAD {sha} 0 modified', *lines]) + '\n'
 
 
+class MarkedTallies(unittest.TestCase):
+    """`[before run]` waives a tally's head and not its log: every mutant round
+    runs on staged edits, so every tally carries the mark (#825 retro)."""
+
+    TALLY = '12 listed: 11 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR'
+
+    def unlogged(self, body, *logs):
+        return TOOL.unlogged_results(body, list(logs), CURRENT, lambda head: [])
+
+    def test_a_marked_tally_no_log_prints_is_refused(self):
+        for body in (f'x\n\n- Mutants [before run]: {self.TALLY}.\n',
+                     f'x\n[before run], staged:\n`{self.TALLY}`\n',
+                     f'[before run]:\n```\n{self.TALLY}\n```\n'):
+            with self.subTest(body=body):
+                found = self.unlogged(body, log_at(CURRENT, self.TALLY.replace('11', '12')))
+                self.assertEqual(found, [f'line 3: `{self.TALLY}`: no log at any commit printed '
+                                         "it; [before run] waives a tally's head, not its log: "
+                                         'quote the tally line a mutate.py log ends in'])
+
+    def test_a_marked_tally_a_log_prints_at_any_commit_or_none_passes(self):
+        for log in (log_at(OLDER, self.TALLY), f'{self.TALLY}\n',
+                    f'cwd /x/server HEAD {CURRENT} 6 modified\n{self.TALLY}\n'):
+            for quote in (self.TALLY, '12 listed: 11 KILLED, 1 SURVIVED'):
+                with self.subTest(log=log, quote=quote):
+                    self.assertEqual(self.unlogged(f'[before run] {quote}\n', log), [])
+
+    def test_a_marked_pytest_summary_still_needs_no_log(self):
+        self.assertEqual(self.unlogged('- At the base [before run]: `3 failed, 5 passed`\n'), [])
+
+    def test_a_tally_in_a_claims_block_is_not_read(self):
+        self.assertEqual(self.unlogged('<details><summary>Claims</summary>\n\n'
+                                       f'- `test_a` [before run]: "{self.TALLY}"\n</details>\n'), [])
+
+    def test_a_round_with_should_pass_mutants_is_one_tally(self):
+        tally = '3 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR, 1 PASSED, 1 BROKE'
+        self.assertEqual([r.text for r in TOOL.results(f'`{tally}`')], [tally])
+        self.assertEqual(self.unlogged(f'{tally}\n', log_at(CURRENT, tally)), [])
+        off = tally.replace('1 PASSED, 1 BROKE', '2 PASSED, 0 BROKE')
+        self.assertEqual(len(self.unlogged(f'{off}\n', log_at(CURRENT, tally))), 1)
+
+
 class QuotedResults(IssueStandIn, unittest.TestCase):
     """With `--logs DIR`, a pytest summary or a mutate.py tally the body
     quotes must be one a log under DIR at the PR's head printed, or carry

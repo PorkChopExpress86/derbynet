@@ -3106,7 +3106,7 @@ def report(plan, tree):
                 '<the node ids of the tests that cover them>')
             # #825's 131 hand mutants, one call each, took 27 min.
             say(f'  {DEV} --git-write uv run python tools/mutate.py --hand <FILE.toml> --jobs 4, '
-                'for every mutant you write yourself')
+                'for the mutants you write yourself, should-pass ones too')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
         # mutate.py refuses a browser test's node id run without `-m

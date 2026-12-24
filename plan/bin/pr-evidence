@@ -247,7 +247,10 @@ read), whose rows quote a test's expected strings, and a line marked
 `[before run]`, on the line, on its caption, or on the nearest header above
 it in its fence: a run kept at another head on purpose, such as a
 reproduction on the base, #556's ranking runs at the code commit or a race's
-runs D122 keeps. The caption of a line outside a fence is the line right
+runs D122 keeps. A tally on a marked line must still be printed by a log
+under DIR, at any commit or at none: each mutant round runs on staged edits,
+so each tally carries the mark, and skipping it left none checked (PR 841's
+review). The caption of a line outside a fence is the line right
 above it when that is not blank, so a mark does not cross a blank line, and
 no table row captions the line below it; a line in a fence takes its fence's
 caption, as a hand-off header does. A caption that holds a header or a
@@ -546,7 +549,7 @@ RESULT_PAIR = (r"\d+ (?:subtests )?"
 RESULT = re.compile(rf"(?<![\w.,/:-]){RESULT_PAIR}(?:, {RESULT_PAIR})*(?: in \d+(?:\.\d+)?s\b)?"
                     r"(?! with the mutant in\b)")
 OUTCOME = re.compile(r"\d+ (?:passed|failed|skipped|errors?)\b")
-TALLY_WORD = r"\d+ (?:KILLED|SURVIVED|REFUSED|ERROR)\b"
+TALLY_WORD = r"\d+ (?:KILLED|SURVIVED|REFUSED|ERROR|PASSED|BROKE)\b"
 TALLY = re.compile(rf"(?<![\w.,/:-])\d+ listed: {TALLY_WORD}(?:, {TALLY_WORD})*"
                    r"(?:; \d+ skipped, not run)?")
 # A log line that is a run's result: a whole summary to the end of a line
@@ -972,7 +975,7 @@ def caption_of(lines: list[str], openers: dict[int, int], i: int) -> str:
                  if above.strip()), "")
 
 
-def quoted_results(body: str) -> list[tuple[int, Result]]:
+def quoted_results(body: str, marked: bool = False) -> list[tuple[int, Result]]:
     """Each result the body quotes, with its line, but in a claims block
     (CLAIMS_BLOCK) and on a line marked `[before run]`: on the line, on its
     caption, or on the nearest header above it in its fence. The caption of
@@ -981,13 +984,14 @@ def quoted_results(body: str) -> list[tuple[int, Result]]:
     (`caption_of`). A caption that holds a header or a result marks nothing,
     and neither does a list item for the item after it: PR 708's "Red first
     `[before run]`" item would otherwise mark the next item's tally. A
-    paragraph or a heading above a list item does caption it."""
+    paragraph or a heading above a list item does caption it. With `marked`,
+    the results of those marked lines alone."""
     lines = body.splitlines()
     openers = read_lines(body, strict=True)[1]
     headers = {h.number: h for h in handoff_headers(body)}
     claims = claims_lines(body)
     return [(i, r) for i, line in enumerate(lines, 1) if i not in claims
-            and not line_marked(lines, openers, headers, i) for r in results(line)]
+            and line_marked(lines, openers, headers, i) == marked for r in results(line)]
 
 
 def claims_lines(body: str) -> set[int]:
@@ -1121,7 +1125,8 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
     `<result>`: ` and why. A log is read with its colour codes (ANSI) taken
     out. A result is at `head` when the commit `log_results` gives it is, or
     is a commit before a merge at it (`chain`), as a hand-off header is; with
-    no head, each result is refused."""
+    no head, each result is refused. A mutate.py tally on a line marked
+    `[before run]` needs a log at any commit or none."""
     quoted = quoted_results(body)
     if not head:
         return [f"line {n}: `{r.text}`: no --head or --pr to check it at" for n, r in quoted]
@@ -1136,7 +1141,8 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
         return any(c.startswith(sha) for c in before)
 
     logs = [ANSI.sub("", log) for log in logs]
-    seen = [r for log in logs for sha, r in log_results(log) if sha and at_head(sha)]
+    kept = [pair for log in logs for pair in log_results(log)]
+    seen = [r for sha, r in kept if sha and at_head(sha)]
     indented = [(line, r) for log in logs for line, results in [indented_results(log)]
                 for sha, r in results if sha and at_head(sha)]
     found = []
@@ -1153,6 +1159,10 @@ def unlogged_results(body: str, logs: list[str], head: str | None,
                 "header, or run pytest without -q; print each summary whole at the end of its "
                 "line, after a label ending in `:` if any, never in parentheses), or mark the "
                 f"line {BEFORE_RUN} if it is at another head on purpose"))
+    found += [f"line {n}: `{r.text}`: no log at any commit printed it; {BEFORE_RUN} waives a "
+              "tally's head, not its log: quote the tally line a mutate.py log ends in"
+              for n, r in quoted_results(body, marked=True)
+              if r.kind == "tally" and not any(printed(r, p) for _sha, p in kept)]
     return found
 
 
