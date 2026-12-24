@@ -205,17 +205,17 @@ cleanup() {
     done
     [ -z "${DEVELOP_PROJECT:-}" ] || docker image rm -f "$DEVELOP_PROJECT-image" >/dev/null 2>&1 || true
 }
-# end_develop: ends readme-develop's `docker compose up`, which would start
-# its container after cleanup had looked for it.
+# end_develop: ends readme-develop's `docker compose up`, this script's one
+# background job, which would start its container after cleanup had looked
+# for it.  bash's own list of its jobs holds it from its start; a variable
+# set on the next line would miss a signal between the two (#833).
 end_develop() {
-    [ -n "${DEVELOP_UP:-}" ] || return 0
-    kill "$DEVELOP_UP" 2>/dev/null || true
+    kill $(jobs -rp) 2>/dev/null || true
     for _ in $(seq 60); do
-        kill -0 "$DEVELOP_UP" 2>/dev/null || break
+        [ -n "$(jobs -rp)" ] || return 0
         sleep 1
     done
-    kill -KILL "$DEVELOP_UP" 2>/dev/null || true
-    DEVELOP_UP=
+    kill -KILL $(jobs -rp) 2>/dev/null || true
 }
 # The names read on stdin but server/tools/dev.sh's, PREFIX-dev-*.
 own() { grep -v "^$PREFIX-dev-" || true; }
@@ -1171,11 +1171,14 @@ develop_commands() {
 
 # compose_left <project>: each container, volume and network of the Compose
 # project, as docker ps -a, docker volume ls and docker network ls list them.
+# It fails when one of the three does, which would read as nothing left: its
+# callers run it in `$(...)`, where bash turns `set -e` off.
 compose_left() {
     local of="label=com.docker.compose.project=$1"
-    docker ps -a --filter "$of" --format 'container {{.Names}}'
-    docker volume ls --filter "$of" --format 'volume {{.Name}}'
-    docker network ls --filter "$of" --format 'network {{.Name}}'
+    docker ps -a --filter "$of" --format 'container {{.Names}}' \
+        && docker volume ls --filter "$of" --format 'volume {{.Name}}' \
+        && docker network ls --filter "$of" --format 'network {{.Name}}' \
+        || fail "docker did not list what the Compose project $1 holds"
 }
 
 # develop_container: the container the README's command started, as its id,
@@ -1190,20 +1193,25 @@ develop_id() {
 }
 
 # develop_url <address>: the README's address as it is on a CI runner, and
-# elsewhere at the port Docker gave this run.
+# elsewhere at the port Docker gave this run.  It fails until Docker names
+# one: an address with no port is port 80's, where another program may answer.
 develop_url() {
     local port
     if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "$1"; return; fi
     port="$(docker port "$(develop_id)" 80/tcp 2>/dev/null)"
     port="${port%%$'\n'*}"
+    [ -n "$port" ] || return 1
     echo "${1%:*}:${port##*:}/"
 }
 
 # in_develop <script> [argument]...: bash runs the script on the host's
 # network, where the README's address answers, in the image the README's
 # command built, which has curl, so the host needs Docker alone.
+# Compose labels the image with its project, and the README's `up` prints the
+# lines of each container that has that label, so this one's is emptied.
 in_develop() {
     docker run --rm --init --pull never --network host --name "$PREFIX-develop-loads" \
+        --label com.docker.compose.project= \
         --entrypoint bash "$DEVELOP_PROJECT-image" -c "$1" bash "${@:2}"
 }
 
@@ -1264,6 +1272,9 @@ without a rebuild, but $3's edit never showed in 40 loads in a row"
 # from this run's prefix, since the commands name no project and would share
 # a server's containers and data on that computer, and
 # DERBYNET_IMAGE_HTTP_PORT, a free port unless the caller sets it.
+# DEVELOP_START_SECONDS (1500) bounds the wait for the first answer, which
+# holds the whole image build, and leaves room for the rest of the check in
+# the 40 min of image.yml's job; DEVELOP_SECONDS is develop_loads's.
 check_readme_develop() {
     local work="$RUNNER_TEMP_DIR/develop" log="$RUNNER_TEMP_DIR/develop-up.log" project=server
     local as=(env -u COMPOSE_PROJECT_NAME -u DERBYNET_IMAGE_HTTP_PORT) found start remove address url began left container
@@ -1290,11 +1301,10 @@ check_readme_develop() {
     git -C "$ROOT" ls-files -z | tar -C "$ROOT" --null -T - -cf - | tar -C "$work" -xf -
     say "README.md's first command: $start"
     (cd "$work" && exec "${as[@]}" bash -c "$start") >"$log" 2>&1 &
-    DEVELOP_UP=$!
     began=$SECONDS
     until url="$(develop_url "$address")" \
         && in_develop 'curl -m 10 -fsSL -o /dev/null "$1"' "$url" 2>/dev/null; do
-        kill -0 "$DEVELOP_UP" 2>/dev/null || {
+        [ -n "$(jobs -rp)" ] || {
             tail -n 60 "$log" >&2
             fail "README.md's first command ended before $address answered"
         }
