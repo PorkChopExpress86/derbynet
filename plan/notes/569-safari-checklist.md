@@ -12,13 +12,13 @@ VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django .claude/skills/verify/bin/se
 VERIFY_RUN=s1 VERIFY_PORT=8091 VERIFY_SERVER=django VERIFY_SUDO="sudo -A" VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 ```
 
-`phone` prints `https://<host>.ts.net/`, and with `VERIFY_PHONE_HTTP=1` a second line for plain HTTP. The phone must be on the tailnet. Log in on the phone as RaceCoordinator (`doyourbest`). Clean up afterwards with `bin/cleanup` and the same variables.
+`phone` prints `https://<host>.ts.net/`, and with `VERIFY_PHONE_HTTP=1` a second line for plain HTTP. It starts beside the `tailscale serve` of another program and leaves that one as it is, unless it is on port 443 or 80: then `phone` names the port, starts nothing, and exits 1. When it cannot check an address from the computer, it prints `phone-unchecked https://<host>.ts.net/` instead, with the reason and what listens on that port, and leaves the serve on. Open that address on the phone, and post the line with what the phone showed, with `<host>` in place of the computer's tailnet name. The phone must be on the tailnet. Log in on the phone as RaceCoordinator (`doyourbest`). Clean up afterwards with `bin/cleanup` and the same variables.
 
 To compare with PHP, run a second run with `VERIFY_SERVER=php` and its own `VERIFY_RUN` and `VERIFY_PORT`. `phone` serves Django only, so ask for a PHP address separately.
 
 ### Plain HTTP
 
-Paths 1 to 3 need a plain-HTTP page on a name that is not localhost. Add `VERIFY_PHONE_HTTP=1` to the `phone` command above. It also serves `http://<host>.ts.net/` on port 80, prints `phone-http http://<host>.ts.net/`, and trusts that origin, so logging in over plain HTTP passes CSRF. `bin/cleanup` turns both serves off.
+Paths 1 to 3 need a plain-HTTP page on a name that is not localhost. Add `VERIFY_PHONE_HTTP=1` to the `phone` command above. It also serves `http://<host>.ts.net/` on port 80, prints `phone-http http://<host>.ts.net/` (or `phone-http-unchecked http://<host>.ts.net/`, to open and post as above), and trusts that origin, so logging in over plain HTTP passes CSRF. `bin/cleanup` turns both serves off.
 
 ## Paths
 

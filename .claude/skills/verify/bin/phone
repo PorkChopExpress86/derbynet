@@ -7,6 +7,13 @@
 # "phone-http http://...".  Run it after bin/launch; cleanup turns the
 # serve off.  tailscale serve needs root: VERIFY_SUDO is the command
 # that grants it, with its options (default sudo).
+#
+# It starts beside the serves of other programs, and exits 1 when one of them
+# is on a port it needs.  When this run's server is not what answers this
+# computer at an address, the serve stays on, the line reads
+# "phone-unchecked https://... (why; what listens on the port)", or
+# "phone-http-unchecked http://...", and the exit code is 3: open that address
+# on the phone, which may reach the serve all the same.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 source "$BIN/env.sh"
@@ -16,49 +23,165 @@ tailscale=$(command -v tailscale) || { echo "no tailscale on this machine" >&2; 
 host=$("$tailscale" status --json \
   | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))') \
   || { echo "tailscale is not up" >&2; exit 1; }
-origin="https://$host"
-http_origin=""
+# This run's stylesheet, the last answer fetched, and curl's error.
+css="$DJANGO_STATE/phone-css"
+answer="$DJANGO_STATE/phone-answer"
+curl_error="$DJANGO_STATE/phone-curl"
+
+# `about PORT` sets what this run calls its serve on PORT.
+about() {
+  case "$1" in
+    443) origin="https://$host" option=--https=443 name=phone record="$SERVE_FILE" ;;
+    80) origin="http://$host" option=--http=80 name=phone-http record="$HTTP_SERVE_FILE" ;;
+  esac
+}
+
+# Sets `served` to a line "PORT<tab>PATH TARGET" for each thing tailscale serve
+# has on a port of this machine, a foreground serve's (one started without
+# --bg) included, or stops when it cannot tell.
+read_serves() {
+  local status
+  status=$("$tailscale" serve status --json) \
+    || { echo "tailscale serve status --json failed, so what it serves is unknown; stopping" >&2; exit 1; }
+  served=""
+  [ "$status" != "No serve config" ] || return 0
+  served=$(python3 -I -c '
+import json, sys
+
+def lines(config):
+    web = {}
+    for key, server in (config.get("Web") or {}).items():
+        handlers = web.setdefault(int(key.rpartition(":")[2]), [])
+        for path, handler in (server.get("Handlers") or {}).items():
+            handlers.append(path + " " + (handler.get("Proxy") or json.dumps(handler)))
+    tcp = {
+        int(port): json.dumps(handler)
+        for port, handler in (config.get("TCP") or {}).items()
+    }
+    for port in tcp.keys() | web.keys():
+        for target in web.get(port) or [tcp.get(port, "nothing")]:
+            yield f"{port}\t{target}"
+    for session in (config.get("Foreground") or {}).values():
+        yield from lines(session)
+
+try:
+    config = json.load(sys.stdin)
+    print("\n".join(lines({} if config is None else config)))
+except (ValueError, TypeError, AttributeError):
+    sys.exit(1)
+' <<<"$status") || {
+    echo "cannot read what tailscale serve status --json printed, so what it serves is unknown; stopping:" >&2
+    echo "$status" >&2
+    exit 1
+  }
+}
+
+# `on PORT`: what `served` has on PORT.
+on() {
+  awk -F '\t' -v port="$1" '$1 == port { print $2 }' <<<"$served"
+}
+
+# `ours PORT`: this run started the serve on PORT.
+ours() {
+  about "$1"
+  [ -f "$record" ] && [ "$(on "$1")" = "/ $BASE" ]
+}
+
+# `free_or_ours PORT...` stops when something this run did not start is served
+# on a PORT, which starting a serve there would replace.
+free_or_ours() {
+  local port taken=""
+  read_serves
+  for port in "$@"; do
+    if [ -n "$(on "$port")" ] && ! ours "$port"; then
+      taken=1
+      echo "tailscale serve has something on port $port that this run did not start; leaving it alone:" >&2
+      on "$port" >&2
+    fi
+  done
+  [ -z "$taken" ] || exit 1
+}
+
+# `fetch URL FILE` sets `code`, and `problem` when URL gave no whole answer.
+fetch() {
+  rm -f "$2"
+  problem=""
+  code=$(curl -sS -o "$2" -w '%{http_code}' --max-time 60 "$1" 2> "$curl_error") \
+    || problem="did not answer: $(paste -sd ' ' "$curl_error")"
+  if [ -z "$problem" ] && [ "$code" != 200 ]; then
+    problem="answered $code"
+  fi
+  echo "$1: ${problem:-200}" >> "$EVIDENCE/phone.log"
+}
+
+# `check ADDRESS` sets `why` when what answers at ADDRESS is not this run's
+# server.  Another server can answer 200 there, so the stylesheet's bytes tell.
+check() {
+  why=""
+  fetch "$1login/" "$answer"
+  [ -z "$problem" ] || { why="login/ $problem"; return; }
+  fetch "$1static/ui/app.css" "$answer"
+  [ -z "$problem" ] || { why="static/ui/app.css $problem"; return; }
+  cmp -s "$css" "$answer" || why="static/ui/app.css is not this run's"
+}
+
+# `listener PORT` says what listens on PORT of this computer at every address.
+# tailscale's own listener is on the tailnet address, and ss names another
+# user's program only to root.
+listener() {
+  local found
+  found=$(docker ps --filter "publish=$1" --format '{{.Names}}' | paste -sd ' ')
+  if [ -n "$found" ]; then
+    echo "container $found publishes port $1 of this computer"
+    return
+  fi
+  found=$(ss -ltn | awk -v port="$1" \
+    '$4 == "0.0.0.0:" port || $4 == "*:" port || $4 == "[::]:" port { print $4 }' | paste -sd ' ')
+  if [ -n "$found" ]; then
+    echo "a program that is no container listens on $found of this computer"
+  else
+    echo "found nothing else that listens on port $1 of this computer"
+  fi
+}
+
+ports=(443)
+[ -z "${VERIFY_PHONE_HTTP:-}" ] || ports+=(80)
+free_or_ours "${ports[@]}"
 # Also while an earlier run's port 80 is still served, which Django must
 # keep trusting.
-if [ -n "${VERIFY_PHONE_HTTP:-}" ] || [ -f "$HTTP_SERVE_FILE" ]; then
-  http_origin="http://$host"
+if [ -z "${VERIFY_PHONE_HTTP:-}" ] && ours 80; then
+  ports+=(80)
 fi
-# Serve only when nothing is served, or when this run started what is.
-served=$("$tailscale" serve status 2>&1)
-if [ "$served" = "No serve config" ]; then
-  start=1
-elif [ -f "$SERVE_FILE" ] && [[ $served == *"proxy $BASE"* ]]; then
-  start=0
-else
-  echo "tailscale serve serves something this run did not start; leaving it alone:" >&2
-  echo "$served" >&2
-  exit 1
-fi
-echo "$origin${http_origin:+,$http_origin}" > "$ORIGIN_FILE"
+origins="https://$host"
+[ ${#ports[@]} = 1 ] || origins+=",http://$host"
+echo "$origins" > "$ORIGIN_FILE"
 "$BIN/restart" >> "$EVIDENCE/phone.log" 2>&1 \
   || { tail -15 "$EVIDENCE/phone.log" >&2; exit 1; }
-if [ $start = 1 ]; then
-  "${SUDO[@]}" "$tailscale" serve --bg --https=443 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
-    || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
-  echo "$origin" > "$SERVE_FILE"
-fi
-# Plain http on port 80, for a run that asks for it, whether this run or an
-# earlier one started https.
-if [ -n "$http_origin" ] && [ ! -f "$HTTP_SERVE_FILE" ]; then
-  "${SUDO[@]}" "$tailscale" serve --bg --http=80 "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
-    || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
-  echo "$http_origin" > "$HTTP_SERVE_FILE"
-fi
 # A page whose stylesheet and icons 404 shows huge icons and dead links on a
 # phone (the first #42 and #54 phone checks, a runserver with no --insecure).
+for path in login/ static/ui/app.css; do
+  fetch "$BASE/$path" "$css"
+  [ -z "$problem" ] || { echo "FAIL $BASE/$path $problem" >&2; exit 1; }
+done
+for port in "${ports[@]}"; do
+  # Read again: the restart and sudo's prompt give another program time.
+  free_or_ours "$port"
+  ours "$port" && continue
+  "${SUDO[@]}" "$tailscale" serve --bg "$option" "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
+    || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
+  echo "$origin" > "$record"
+done
 # The first request after tailscale serve starts waits for its certificate:
 # 12.8 s on 2026-11-13.
-for served_at in "$origin" $http_origin; do
-  for path in login/ static/ui/app.css; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$served_at/$path" || true)
-    echo "$served_at/$path: $code" >> "$EVIDENCE/phone.log"
-    [ "$code" = 200 ] || { echo "FAIL $served_at/$path answered $code" >&2; exit 1; }
-  done
+status=0
+for port in "${ports[@]}"; do
+  about "$port"
+  check "$origin/"
+  if [ -z "$why" ]; then
+    echo "$name $origin/"
+  else
+    status=3
+    echo "$name-unchecked $origin/ ($why; $(listener "$port"))"
+  fi
 done
-echo phone "$origin/"
-[ -z "$http_origin" ] || echo phone-http "$http_origin/"
+exit $status
