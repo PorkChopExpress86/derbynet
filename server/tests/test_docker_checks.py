@@ -6,16 +6,19 @@ engine, postgres-password, bad-env, upgrade and backup. They ran only locally
 until 7391a51a, since the workflow's checks job named each check by hand and
 listed none of them (#58 retro).
 The checks job runs `checks.sh` with no arguments, which runs its default
-list, and names each check left out of that list in a step of its own. Only a
-step that runs counts: a `# run:` commented out, or a step with `if: false`,
-gave 4 passed in #58's retro review (tests/workflow_steps.py).
+list, and each check left out of that list is named in a step of its own, in
+that job or another. Only a step that runs counts: a `# run:` commented out,
+or a step with `if: false`, gave 4 passed in #58's retro review
+(tests/workflow_steps.py).
 """
 
+import itertools
 import os
 import re
 import shutil
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -90,7 +93,7 @@ def test_image_yml_runs_each_check():
     missing = sorted(set(arms(text)) - ran)
     assert missing == [], (
         f"image.yml never runs {missing}: add each to checks.sh's default list, "
-        "or give it a step of its own in image.yml's checks job"
+        "or give it a step of its own in image.yml"
     )
 
 
@@ -1460,6 +1463,472 @@ def test_every_up_of_checks_sh_runs_through_compose_up():
     assert ups
     outside = [up.group() for up in ups if not body.start() < up.start() < body.end()]
     assert outside == []
+
+
+# ----- checks.sh readme-develop (#833) ----------------------------------------
+
+
+def develop_commands(tmp_path: Path, readme: str) -> subprocess.CompletedProcess:
+    """checks.sh's develop_commands on a README holding `readme`."""
+    path = tmp_path / "README.md"
+    path.write_text(readme)
+    names = ("readme_block", "readme_section", "inline_code", "develop_commands")
+    functions = "\n".join([one_line_functions(), *map(shell_function, names)])
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -e -E -u -o pipefail\n{functions}\ndevelop_commands "$1"',
+            "bash",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_develop_commands_takes_the_readmes_two_commands_and_address(tmp_path):
+    """As the section writes them, the clean-up command wrapped over a line
+    end there."""
+    readme = (ROOT / "README.md").read_text()
+    assert "--profile image\n   down -v`" in readme
+    done = develop_commands(tmp_path, readme)
+    assert done.stdout.splitlines() == [
+        "docker compose -f server/compose.yaml --profile image up --build image",
+        "docker compose -f server/compose.yaml --profile image down -v",
+        "http://localhost:8081/",
+    ], done.stderr
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "lost"),
+    [
+        # Compose starts `image` whatever profile this names, since the
+        # command names the service, so only the text shows the slip.
+        ("--profile image up", "--profile dev up", "up"),
+        ("server/compose.yaml --profile image up", "compose.yaml up", "up"),
+        ("up --build image\n", "up --build image\n   docker ps\n", "up"),
+        ("```sh\n   docker", "```sh\n   sudo docker", "up"),
+        ("--profile image\n   down -v", "--profile dev\n   down -v", "down"),
+        ("--profile image\n   down -v", "--profile image\n   stop", "down"),
+        ("http://localhost:8081/", "http://localhost/", "address"),
+        ("# Developing locally\n", "# Developing\n", "section"),
+    ],
+)
+def test_develop_commands_names_the_readme_and_what_its_section_lost(
+    tmp_path, old, new, lost
+):
+    readme = (ROOT / "README.md").read_text()
+    before, heading, section = readme.partition("# Developing locally\n")
+    assert (heading + section).count(old) == 1
+    done = develop_commands(tmp_path, before + (heading + section).replace(old, new))
+    compose = "docker compose -f server/compose.yaml --profile image"
+    assert done.returncode == 1
+    assert done.stdout == ""
+    assert (
+        done.stderr
+        == {
+            "up": 'FAILED: README.md\'s "Developing locally" no longer holds a'
+            f" ```sh block of one line starting `{compose} up `\n",
+            "down": 'FAILED: README.md\'s "Developing locally" no longer holds the'
+            f" inline command `{compose} down ...`\n",
+            "address": 'FAILED: README.md\'s "Developing locally" no longer holds the'
+            " address `http://localhost:PORT/`\n",
+            "section": 'FAILED: README.md has no section "Developing locally"\n',
+        }[lost]
+    )
+
+
+def test_develop_commands_reads_its_own_section_alone(tmp_path):
+    """The commands in a section before or after it do not count, a `# ` line
+    in one of its code blocks ends nothing, and the first of each counts."""
+    up = "docker compose -f server/compose.yaml --profile image up"
+    down = "docker compose -f server/compose.yaml --profile image down"
+    done = develop_commands(
+        tmp_path,
+        f"# Before\n\n   ```sh\n   {up} before\n   ```\n`{down} before`"
+        " `http://localhost:1/`\n"
+        "# Developing locally\n\n1. Do:\n\n```sh\n# a comment\n```\n\n"
+        f"   ```sh\n   {up} here\n   ```\n   `{down}\n   here` `{down} later`"
+        " `http://localhost:22/` `http://localhost:23/`\n"
+        f"# After\n\n`{down} after` `http://localhost:3/`\n",
+    )
+    assert done.stdout == f"{up} here\n{down} here\nhttp://localhost:22/\n", done.stderr
+    done = develop_commands(
+        tmp_path,
+        f"# Before\n`{down} x`\n# Developing locally\n   ```sh\n   {up} x\n   ```\n"
+        f"# After\n`{down} x` `http://localhost:3/`\n",
+    )
+    assert done.returncode == 1
+    assert "no longer holds the inline command" in done.stderr
+
+
+def run_readme_develop(
+    tmp_path: Path, *also: str, started: bool = False, **env: str
+) -> subprocess.CompletedProcess | subprocess.Popen:
+    """checks.sh readme-develop with a docker that keeps the README's
+    container, volume and network as files in tmp_path/project.  Its `up` runs
+    until a `down` or a signal, and logs a reload when the template changes.
+    `docker run ... bash -c` runs the script here, with a curl that prints the
+    headings the check edits from the checkout `up` started in, or, for the
+    files STALE names, from what they held then.
+    Each docker call's folder, project name, port and arguments go to
+    docker.log.  With `started`, the run goes on in the background."""
+    project, bin_dir = tmp_path / "project", tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    log = tmp_path / "docker.log"
+    (bin_dir / "docker").write_text(
+        f"""#!/bin/bash
+P={project}
+named="${{COMPOSE_PROJECT_NAME:-none}} ${{DERBYNET_IMAGE_HTTP_PORT:-none}}"
+echo "$PWD $named $*" >> {log}
+listed() {{ [ ! -e "$P/$1" ] || echo "$2"; }}
+case "$*" in
+  "compose version"*) echo "Docker Compose version v2.30.0" ;;
+  "version "*) echo "Docker 29.0.0" ;;
+  "compose "*" up "*)
+    [ -z "${{UP_FAILS:-}}" ] || {{ echo "$UP_FAILS"; exit 17; }}
+    mkdir -p "$P"; touch "$P/container" "$P/volume" "$P/network"
+    echo "$PWD" > "$P/root"
+    cp server/ui/setup/state.py server/ui/templates/ui/setup/page.html "$P"
+    echo "$$" > {tmp_path / "up.pid"}
+    ended() {{ echo "$1" >> {tmp_path / "up.ended"}; }}
+    trap 'ended "up got a signal"; sleep "${{UP_LINGERS:-0}}"; exit 130' TERM INT
+    echo "a build step"
+    [ -z "${{REWORDED:-}}" ] ||
+        sed -i s/Set-up.checks/Checks/ server/ui/templates/ui/setup/page.html
+    page=server/ui/templates/ui/setup/page.html
+    while [ -e "$P/container" ] && [ "$SECONDS" -lt 200 ]; do
+        if [ ! -e "$P/reloaded" ] && ! cmp -s "$page" "$P/page.html"; then
+            echo "reloading page.html"; echo '"GET / HTTP/1.1" 200'
+            touch "$P/reloaded"
+        fi
+        sleep 0.05
+    done
+    ended "up ended itself" ;;
+  "compose "*" down "*)
+    rm "$P/container" "$P/network"; [ -n "${{KEEPS_VOLUME:-}}" ] || rm "$P/volume" ;;
+  "ps -a "*"label=com.docker.compose.project="*"container "*)
+    listed container "container up-image-1" ;;
+  "volume ls "*"label=com.docker.compose.project="*"volume "*)
+    listed volume "volume up_image-data" ;;
+  "network ls "*"label=com.docker.compose.project="*"network "*)
+    listed network "network up_default" ;;
+  "ps -a "*"label=com.docker.compose.project="*) listed container up-image-1 ;;
+  "volume ls "*"label=com.docker.compose.project="*) listed volume up_image-data ;;
+  "network ls "*"label=com.docker.compose.project="*) listed network up_default ;;
+  "ps -q "*) listed container 0123abc ;;
+  "rm -f "*) rm -f "$P/container" ;;
+  "volume rm "*) rm -f "$P/volume" ;;
+  "network rm "*) rm -f "$P/network" ;;
+  "port "*) echo 127.0.0.1:4321; echo "[::1]:4321" ;;
+  "inspect "*) echo "container ${{REPLACED:+$RANDOM$RANDOM}}" ;;
+  "run --rm "*" --entrypoint bash "*)
+    [ -e "$P/container" ] || exit 125
+    while [ "$1" != -c ]; do shift; done; shift; exec bash -c "$@" ;;
+esac
+"""
+    )
+    (bin_dir / "curl").write_text(
+        f"""#!/bin/bash
+P={project}
+[ -e "$P/container" ] || exit 7
+[ "${{@: -1}}" = "${{ADDRESS:-http://localhost:8081/}}" ] || exit 7
+kind=read
+[[ " $* " != *" -o /dev/null "* ]] || kind=unread
+echo "$kind" >> {tmp_path / "loads"}
+[ -z "${{LOADS_FAIL_AFTER:-}}" ] ||
+    [ "$(wc -l < {tmp_path / "loads"})" -le "$LOADS_FAIL_AFTER" ] || exit 22
+[ "$kind" = read ] || exit 0
+root="$(<"$P/root")" shown='(Set-up checks|Create or open an event)[^"<]*'
+for file in server/ui/templates/ui/setup/page.html server/ui/setup/state.py; do
+    held="$root/$file"
+    [[ " ${{STALE:-}} " != *" ${{file##*/}} "* ]] || held="$P/${{file##*/}}"
+    text="$(<"$held")"
+    [[ "$text" =~ $shown ]]
+    printf '    <h2 class="text-lg">%s</h2>\\n' "${{BASH_REMATCH[0]}}"
+done
+"""
+    )
+    for name in ("docker", "curl"):
+        (bin_dir / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "GITHUB_ACTIONS": "true",
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path),
+        "DERBYNET_TEST_PREFIX": "t833a",
+        "DEVELOP_SECONDS": "60",
+        **env,
+    }
+    command = [str(CHECKS), "readme-develop", *also]
+    if started:
+        with (tmp_path / "run.log").open("w") as out:
+            return subprocess.Popen(command, stdout=out, stderr=out, env=env)
+    # A cleanup that waits out its limit for `up`, which here ends at once,
+    # runs into this one.
+    return subprocess.run(command, capture_output=True, text=True, env=env, timeout=55)
+
+
+def readme_calls(tmp_path: Path) -> list[list[str]]:
+    """The folder, project name, port and arguments of each docker call that
+    is one of the section's commands."""
+    calls = [line.split(" ", 3) for line in docker_calls(tmp_path)]
+    return [call for call in calls if " --profile image " in call[3]]
+
+
+def test_readme_develop_runs_the_section_as_written_on_a_runner(tmp_path):
+    """From the root of a copy of the checkout, with no project name or port
+    of its own, and its log holds what #833's first acceptance box asks for."""
+    done = run_readme_develop(
+        tmp_path, COMPOSE_PROJECT_NAME="mine", DERBYNET_IMAGE_HTTP_PORT="5"
+    )
+    assert done.returncode == 0, done.stderr
+    up = "docker compose -f server/compose.yaml --profile image up --build image"
+    down = "docker compose -f server/compose.yaml --profile image down -v"
+    ran = readme_calls(tmp_path)
+    first, last = ran
+    assert f"docker {first[3]}" == up
+    assert f"docker {last[3]}" == down
+    assert {tuple(call[1:3]) for call in ran} == {("none", "none")}
+    [root] = {call[0] for call in ran}
+    assert root != str(ROOT) and root.startswith(str(tmp_path))
+    # Nothing comes from a registry but what the README's command pulls.
+    runs = [c for c in docker_calls(tmp_path) if " run --rm " in c]
+    assert runs and all(" --pull never " in c for c in runs)
+    os_name = re.search(r'PRETTY_NAME="(.*)"', Path("/etc/os-release").read_text())[1]
+    at = [
+        done.stdout.index(text)
+        for text in (
+            os_name,
+            up,
+            '<h2 class="text-lg">Set-up checks</h2>',
+            '<h2 class="text-lg">Set-up checks, edited</h2>',
+            '<h2 class="text-lg">Create or open an event</h2>',
+            '<h2 class="text-lg">Create or open an event, edited</h2>',
+            down,
+            "ok: readme-develop",
+        )
+    ]
+    assert at == sorted(at), done.stdout
+
+
+def test_readme_develop_loads_the_page_as_often_as_the_ticket_says(tmp_path):
+    """200 loads before each edit reach every gunicorn worker, and an edit
+    counts once 40 loads in a row show it (#833); then one load shows the page
+    before the edit, and 40 that the file is put back."""
+    done = run_readme_develop(tmp_path)
+    assert done.returncode == 0, done.stderr
+    loads = (tmp_path / "loads").read_text().split()
+    runs = [(kind, len(list(group))) for kind, group in itertools.groupby(loads)]
+    assert [kind for kind, _ in runs] == ["unread", "read"] * 2
+    waited, *counts = [count for _, count in runs]
+    assert counts == [81, 200, 81], "81 is 1 + 40 + 40"
+    # With the loads that waited for the first answer.
+    assert 200 < waited < 220
+
+
+def test_readme_develop_shows_the_servers_log_since_the_edit(tmp_path):
+    """So the run's log shows that no build step came between the page before
+    the edit and the page after it: the lines from before the edit and the
+    requests stay out."""
+    done = run_readme_develop(tmp_path)
+    [_, since, *_] = done.stdout.split("== the server's log since the edit")
+    assert since.splitlines()[1:2] == ["reloading page.html"]
+    assert "is put back" in since.splitlines()[2]
+
+
+def test_readme_develop_off_a_runner_takes_its_own_project_and_a_free_port(tmp_path):
+    """So it shares nothing with a server on that computer (D115): the page
+    loads go to the port Docker gave, and a port the caller names is kept."""
+    done = run_readme_develop(
+        tmp_path / "a", GITHUB_ACTIONS="", ADDRESS="http://localhost:4321/"
+    )
+    assert done.returncode == 0, done.stderr
+    ran = readme_calls(tmp_path / "a")
+    assert [call[1:3] for call in ran] == [["t833a-develop", "127.0.0.1:0"]] * 2
+    done = run_readme_develop(
+        tmp_path / "b",
+        GITHUB_ACTIONS="",
+        ADDRESS="http://localhost:4321/",
+        DERBYNET_IMAGE_HTTP_PORT="4321",
+    )
+    assert done.returncode == 0, done.stderr
+    ran = readme_calls(tmp_path / "b")
+    assert [call[1:3] for call in ran] == [["t833a-develop", "4321"]] * 2
+
+
+@pytest.mark.parametrize("stale", ["page.html", "state.py"])
+def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale):
+    """As with GUNICORN_RELOAD taken out of the image service: the workers go
+    on serving the file as it was when each first read it."""
+    done = run_readme_develop(tmp_path, STALE=stale, DEVELOP_SECONDS="10")
+    assert done.returncode == 1
+    assert re.search(
+        rf"^FAILED: README\.md's \"Developing locally\" says .*/{re.escape(stale)}'s"
+        r" edit never showed in 40 loads in a row$",
+        done.stderr,
+        re.M,
+    ), done.stderr
+    assert "\n0 of 40 loads in a row, after 1" in done.stdout
+    assert done.stderr.startswith("a build step\nreloading page.html\nFAILED: ")
+
+
+def test_readme_develop_fails_when_a_load_before_an_edit_fails(tmp_path):
+    """Else a worker may not have the page yet, and would read the edit."""
+    done = run_readme_develop(tmp_path, LOADS_FAIL_AFTER="100")
+    assert done.returncode == 1
+    assert done.stderr.endswith(
+        "FAILED: one of 200 parallel loads of http://localhost:8081/ failed\n"
+    ), done.stderr
+
+
+def test_readme_develop_fails_when_the_clean_up_leaves_the_volume(tmp_path):
+    done = run_readme_develop(tmp_path, KEEPS_VOLUME="1")
+    assert done.returncode == 1
+    assert done.stderr.endswith(
+        "FAILED: README.md's clean-up command left something of the project server:\n"
+        "volume up_image-data\n"
+    ), done.stderr
+
+
+def test_readme_develop_shows_the_log_of_a_first_command_that_ends(tmp_path):
+    done = run_readme_develop(tmp_path, UP_FAILS="no space left on device")
+    assert done.returncode == 1
+    assert done.stderr.endswith(
+        "no space left on device\nFAILED: README.md's first command ended before"
+        " http://localhost:8081/ answered\n"
+    ), done.stderr
+
+
+@pytest.mark.parametrize("name", ["DEVELOP_START_SECONDS", "DEVELOP_SECONDS"])
+@pytest.mark.parametrize("value", ["2m", "0"])
+def test_readme_develop_takes_whole_seconds_alone(tmp_path, name, value):
+    """Else bash drops the comparison, and the wait with it."""
+    done = run_readme_develop(tmp_path, **{name: value})
+    assert done.returncode == 1
+    assert "FAILED: DEVELOP_START_SECONDS and DEVELOP_SECONDS take whole seconds" in (
+        done.stderr
+    )
+    assert readme_calls(tmp_path) == []
+
+
+def test_readme_develop_gives_up_on_a_page_that_never_answers(tmp_path):
+    done = run_readme_develop(
+        tmp_path, ADDRESS="http://localhost:9/", DEVELOP_START_SECONDS="3"
+    )
+    assert done.returncode == 1
+    assert done.stderr.endswith(
+        "a build step\nFAILED: http://localhost:8081/ did not answer within 3 s of"
+        " README.md's first command\n"
+    ), done.stderr
+
+
+@pytest.mark.parametrize("held", ["container", "volume", "network"])
+def test_readme_develop_refuses_a_project_that_holds_something(tmp_path, held):
+    """The README's clean-up command would delete it: on a runner the project
+    is `server`, as on the computer of a developer who follows the section."""
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / held).touch()
+    done = run_readme_develop(tmp_path)
+    assert done.returncode == 1
+    assert "FAILED: the Compose project server already holds something, which" in (
+        done.stderr
+    )
+    assert f"\n{held} up" in done.stderr
+    assert readme_calls(tmp_path) == []
+    assert (tmp_path / "project" / held).exists()
+
+
+def test_readme_develop_fails_when_the_container_is_another_after_an_edit(tmp_path):
+    """A rebuild makes a new container, so the edit did not show without one."""
+    done = run_readme_develop(tmp_path, REPLACED="1")
+    assert done.returncode == 1
+    assert "FAILED: the image service's container is not the one that served" in (
+        done.stderr
+    )
+
+
+def test_readme_develop_needs_no_dev_image(tmp_path):
+    """The section says that Docker is all a developer needs, so the check
+    alone builds no dev image; beside another check it is built."""
+
+    def dev_image_runs(path: Path) -> list[str]:
+        return [c for c in docker_calls(path) if "run --rm -i --init " in c]
+
+    done = run_readme_develop(tmp_path / "a", UP_FAILS="x")
+    assert "the dev image is ready" not in done.stdout
+    assert dev_image_runs(tmp_path / "a") == []
+    done = run_readme_develop(tmp_path / "b", "nosuch", UP_FAILS="x")
+    assert "the dev image is ready" in done.stdout
+    assert len(dev_image_runs(tmp_path / "b")) == 1
+
+
+def left_by(tmp_path: Path) -> list[str]:
+    """What the run left: files of the stand-in's project, and its up."""
+    project = tmp_path / "project"
+    left = [n for n in ("container", "volume", "network") if (project / n).exists()]
+    pid = int((tmp_path / "up.pid").read_text())
+    if Path(f"/proc/{pid}/cwd").exists():
+        left.append("up")
+    return left
+
+
+def test_readme_develop_leaves_nothing_when_it_fails(tmp_path):
+    """The project's objects carry no name with the run's prefix on a runner,
+    its `up` would start its container after them, and its image goes too."""
+    done = run_readme_develop(tmp_path, STALE="page.html", DEVELOP_SECONDS="2")
+    assert done.returncode == 1
+    assert left_by(tmp_path) == []
+    assert (tmp_path / "up.ended").read_text() == "up got a signal\n"
+    calls = [line.split(" ", 3)[3] for line in docker_calls(tmp_path)]
+    assert "image rm -f server-image" in calls
+    assert not list(tmp_path.glob("t833a.*"))
+
+
+def test_readme_develop_edits_no_file_of_the_checkout(tmp_path):
+    files = [
+        ROOT / "server/ui/templates/ui/setup/page.html",
+        ROOT / "server/ui/setup/state.py",
+    ]
+    before = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in files]
+    done = run_readme_develop(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert [(p.stat().st_ino, p.stat().st_mtime_ns) for p in files] == before
+    assert done.stdout.count(" is put back\n") == 2
+
+
+def test_readme_develop_names_a_text_its_file_no_longer_holds(tmp_path):
+    """So a page that is reworded fails on the edit, not on a stale load."""
+    done = run_readme_develop(tmp_path, REWORDED="1")
+    assert done.returncode == 1
+    assert re.search(
+        r"^FAILED: server/ui/templates/ui/setup/page\.html no longer holds"
+        r' "Set-up checks", which this check edits$',
+        done.stderr,
+        re.M,
+    ), done.stderr
+
+
+def test_a_second_signal_does_not_cut_readme_develops_cleanup_short(tmp_path):
+    """The first ends `up`, which takes a while to stop its container; the
+    second comes while the cleanup waits for it."""
+    run = run_readme_develop(
+        tmp_path, started=True, ADDRESS="http://localhost:9/", UP_LINGERS="2"
+    )
+    ended = tmp_path / "up.ended"
+    for path in (tmp_path / "up.pid", ended):
+        for _ in range(600):
+            if path.exists():
+                break
+            time.sleep(0.05)
+        assert path.exists(), f"no {path.name} within 30 s"
+        assert left_by(tmp_path) == ["container", "volume", "network", "up"]
+        run.terminate()
+    assert run.wait(timeout=60) == 143
+    assert left_by(tmp_path) == []
+    assert not list(tmp_path.glob("t833a.*"))
 
 
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
