@@ -26,7 +26,7 @@ The shell suites in `testing/` run against Django one by one as their endpoints 
 
 ## Open questions for the owner
 
-- **The Electron desktop timer** likely sends `Origin: null`, which the Origin check refuses. It is untested. PHP sends no CORS header either. Test it only if the Electron build is ever used.
+- **The Electron desktop timer** likely sends `Origin: null`, which the Origin check refuses. It is untested. PHP sends no CORS header either. Test it only if the Electron build is ever used. Its CI workflow goes at the cutover (D172).
 
 ## How the work is run
 

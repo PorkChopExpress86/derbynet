@@ -1,6 +1,6 @@
 # #569: iPhone Safari checklist
 
-For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. Per D88 and D147 this runs beside #299's check, at the end of the migration.
+For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. This runs in one sitting with #299's check, and both can run now (D177).
 
 ## Set up (on the computer)
 
