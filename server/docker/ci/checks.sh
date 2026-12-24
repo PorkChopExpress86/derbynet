@@ -106,6 +106,16 @@
 #              the LAN address alone on a runner holding 443 elsewhere (D167);
 #              its media service takes RTMP only on the stream key's path
 #              (#736); docker compose is 2.23.1 or later
+#   readme-develop
+#              the top-level README's "Developing locally", followed as
+#              written (#833, D176): its first command builds the image and
+#              serves the address it names, an edited template and an edited
+#              Python file each show there with no rebuild, and its clean-up
+#              command leaves no container, volume or network.  It fails,
+#              naming the README, when the section no longer holds a command
+#              it runs.  Alone it builds no dev image, and it is left out of
+#              the default list, since it builds the image itself: image.yml
+#              runs it on a runner of its own
 #   acme       with DERBYNET_DOMAIN and DERBYNET_ACME_CA, Caddy gets a
 #              certificate for the domain from Pebble, over a pair in tls/
 #              (D119, D121)
@@ -183,16 +193,34 @@ running="$(docker ps --format '{{.Names}}' --filter "name=^$PREFIX-")"
     "DERBYNET_TEST_PREFIX that no other run uses"
 
 cleanup() {
+    local made
+    end_develop
     # The bind-mount and backup checks leave files owned by other uids.
-    [ -d "${RUNNER_TEMP_DIR:-}" ] && docker run --rm -v "$RUNNER_TEMP_DIR:/t" \
+    [ -d "${RUNNER_TEMP_DIR:-}" ] && docker run --rm --pull never -v "$RUNNER_TEMP_DIR:/t" \
         --entrypoint sh "$IMAGE" -c 'rm -rf /t/bind /t/backup' >/dev/null 2>&1 || true
-    docker ps -a --format '{{.Names}}' --filter "name=^$PREFIX-" | own | xargs -r docker rm -f >/dev/null
-    docker volume ls -q --filter "name=^$PREFIX-" | own | xargs -r docker volume rm >/dev/null
-    docker network ls --format '{{.Name}}' --filter "name=^$PREFIX-" | own | xargs -r docker network rm >/dev/null
+    for made in "name=^$PREFIX-" ${DEVELOP_PROJECT:+"label=com.docker.compose.project=$DEVELOP_PROJECT"}; do
+        docker ps -a --format '{{.Names}}' --filter "$made" | own | xargs -r docker rm -f >/dev/null
+        docker volume ls -q --filter "$made" | own | xargs -r docker volume rm >/dev/null
+        docker network ls --format '{{.Name}}' --filter "$made" | own | xargs -r docker network rm >/dev/null
+    done
+    [ -z "${DEVELOP_PROJECT:-}" ] || docker image rm -f "$DEVELOP_PROJECT-image" >/dev/null 2>&1 || true
+}
+# end_develop: ends readme-develop's `docker compose up`, this script's one
+# background job, which would start its container after cleanup had looked
+# for it.  bash's own list of its jobs holds it from its start; a variable
+# set on the next line would miss a signal between the two (#833).
+end_develop() {
+    kill $(jobs -rp) 2>/dev/null || true
+    for _ in $(seq 60); do
+        [ -n "$(jobs -rp)" ] || return 0
+        sleep 1
+    done
+    kill -KILL $(jobs -rp) 2>/dev/null || true
 }
 # The names read on stdin but server/tools/dev.sh's, PREFIX-dev-*.
 own() { grep -v "^$PREFIX-dev-" || true; }
-trap cleanup EXIT
+# A second signal does not cut the cleanup short.
+trap 'trap "" TERM INT; cleanup' EXIT
 trap 'exit 143' TERM INT
 
 # start <name> <volume or host dir> [docker run options...]: starts a
@@ -1107,6 +1135,202 @@ readme_media() {
         || fail "the media service logged no publish to live/$key"
 }
 
+# readme_section <heading> <file>: the text under the file's `# <heading>`, up
+# to the next `# ` heading outside a code block, with a list item's three
+# spaces taken off, so that readme_block finds a block in it.
+readme_section() {
+    awk -v heading="# $1" '
+        /^ *```/ {code = !code}
+        !code && /^# / {on = $0 == heading; next}
+        on {sub(/^   /, ""); print}' "$2"
+}
+
+# inline_code: each `...` of the Markdown text on stdin, on a line of its own;
+# one that is wrapped over a line end is joined.
+inline_code() { tr -s ' \n' '  ' | grep -o '`[^`]*`' | tr -d '`'; }
+
+# develop_commands <file>: what the README's "Developing locally" tells a
+# developer to run and open, a line each: the command that builds and starts
+# the image, the command that deletes its data, and the address.  Fails,
+# naming the README, when the section no longer holds one of them.
+develop_commands() {
+    local compose="docker compose -f server/compose.yaml --profile image" section start code remove address
+    local lost="README.md's \"Developing locally\" no longer holds"
+    section="$(readme_section "Developing locally" "$1")"
+    [ -n "$section" ] || fail 'README.md has no section "Developing locally"'
+    start="$(readme_block sh "$compose up " - <<<"$section")"
+    [[ "$start" == "$compose up "* && "$start" != *$'\n'* ]] \
+        || fail "$lost a \`\`\`sh block of one line starting \`$compose up \`"
+    code="$(inline_code <<<"$section")"
+    remove="$(grep -m 1 "^$compose down " <<<"$code")" \
+        || fail "$lost the inline command \`$compose down ...\`"
+    address="$(grep -m 1 -E '^http://localhost:[0-9]+/$' <<<"$code")" \
+        || fail "$lost the address \`http://localhost:PORT/\`"
+    printf '%s\n' "$start" "$remove" "$address"
+}
+
+# compose_left <project>: each container, volume and network of the Compose
+# project, as docker ps -a, docker volume ls and docker network ls list them.
+# It fails when one of the three does, which would read as nothing left: its
+# callers run it in `$(...)`, where bash turns `set -e` off.
+compose_left() {
+    local of="label=com.docker.compose.project=$1"
+    docker ps -a --filter "$of" --format 'container {{.Names}}' \
+        && docker volume ls --filter "$of" --format 'volume {{.Name}}' \
+        && docker network ls --filter "$of" --format 'network {{.Name}}' \
+        || fail "docker did not list what the Compose project $1 holds"
+}
+
+# develop_container: the container the README's command started, as its id,
+# its image's and the time it started, which a rebuild would change.
+develop_container() {
+    docker inspect -f 'container {{.Id}}, image {{.Image}}, started {{.State.StartedAt}}' "$(develop_id)"
+}
+
+develop_id() {
+    docker ps -q --filter "label=com.docker.compose.project=$DEVELOP_PROJECT" \
+        --filter label=com.docker.compose.service=image
+}
+
+# develop_url <address>: the README's address as it is on a CI runner, and
+# elsewhere at the port Docker gave this run.  It fails until Docker names
+# one: an address with no port is port 80's, where another program may answer.
+develop_url() {
+    local port
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "$1"; return; fi
+    port="$(docker port "$(develop_id)" 80/tcp 2>/dev/null)"
+    port="${port%%$'\n'*}"
+    [ -n "$port" ] || return 1
+    echo "${1%:*}:${port##*:}/"
+}
+
+# in_develop <script> [argument]...: bash runs the script on the host's
+# network, where the README's address answers, in the image the README's
+# command built, which has curl, so the host needs Docker alone.
+# Compose labels the image with its project, and the README's `up` prints the
+# lines of each container that has that label, so this one's is emptied.
+in_develop() {
+    docker run --rm --init --pull never --network host --name "$PREFIX-develop-loads" \
+        --label com.docker.compose.project= \
+        --entrypoint bash "$DEVELOP_PROJECT-image" -c "$1" bash "${@:2}"
+}
+
+# develop_loads <url> <up log> <loads> <holds> <lacks> <message>: loads the
+# page until <loads> loads in a row held <holds> and not <lacks>, and prints
+# the last page's line with either.  Past DEVELOP_SECONDS (120) it fails with
+# <message>, under the server's last lines that are no request's.
+develop_loads() {
+    in_develop '
+        url="$1" loads="$2" holds="$3" lacks="$4" DEVELOP_SECONDS="$5" row=0 page=
+        while [ "$row" != "$loads" ] && [ "$SECONDS" -lt "$DEVELOP_SECONDS" ]; do
+            if page="$(curl -m 10 -fsSL "$url")" && [[ "$page" == *"$holds"* && "$page" != *"$lacks"* ]]; then
+                row=$((row + 1))
+            else
+                row=0
+                sleep 0.2
+            fi
+        done
+        grep -F -e "$holds" -e "$lacks" <<<"$page"
+        echo "$row of $loads loads in a row, after $SECONDS s"
+        [ "$row" = "$loads" ]' "$1" "${@:3:3}" "$DEVELOP_SECONDS" || {
+        grep -v '"GET /' "$2" | tail -n 40 >&2
+        fail "$6"
+    }
+}
+
+# develop_edit <url> <up log> <file> <text>: edits <text>, which the page
+# shows, in <file> of the copy of the checkout, waits until the page shows the
+# edit, and puts the file back.
+# A gunicorn worker that has not served the page yet reads the edited file
+# even without GUNICORN_RELOAD, so 200 parallel loads reach every worker
+# first, and an edit counts as shown once 40 loads in a row show it (#833).
+develop_edit() {
+    local url="$1" log="$2" file="$RUNNER_TEMP_DIR/develop/$3" old="$4<" new="$4, edited<" lines
+    grep -qF "$4" "$file" || fail "$3 no longer holds \"$4\", which this check edits"
+    say "$3: the page before the edit, once 200 parallel loads reached every worker"
+    in_develop 'seq 200 | xargs -P 40 -I{} curl -m 120 -fsSL -o /dev/null "$1"' "$url" \
+        || fail "one of 200 parallel loads of $url failed"
+    develop_loads "$url" "$log" 1 "$old" "$new" "$url does not show \"$4\" before the edit"
+    lines="$(wc -l < "$log")"
+    cp "$file" "$RUNNER_TEMP_DIR/develop-before"
+    sed -i "s/$4/$4, edited/" "$file"
+    say "the page after the edit, with no rebuild"
+    develop_loads "$url" "$log" 40 "$new" "$old" "README.md's \"Developing locally\" says an edit shows \
+without a rebuild, but $3's edit never showed in 40 loads in a row"
+    say "the server's log since the edit, but its requests"
+    tail -n "+$((lines + 1))" "$log" | grep -v '"GET /' || true
+    cp "$RUNNER_TEMP_DIR/develop-before" "$file"
+    say "$3 is put back"
+    develop_loads "$url" "$log" 40 "$old" "$new" "$url still shows the edit of $3, which is put back"
+}
+
+# The README's "Developing locally" (#833, D176), followed as a developer
+# would: its commands, run as written from the root of a fresh copy of the
+# checkout's tracked files, so that a killed run leaves no edit in the
+# checkout, its address, and an edit of a template and of a Python file.  Off
+# a CI runner two things come from the run, not the README: COMPOSE_PROJECT_NAME,
+# from this run's prefix, since the commands name no project and would share
+# a server's containers and data on that computer, and
+# DERBYNET_IMAGE_HTTP_PORT, a free port unless the caller sets it.
+# DEVELOP_START_SECONDS (1500) bounds the wait for the first answer, which
+# holds the whole image build, and leaves room for the rest of the check in
+# the 40 min of image.yml's job; DEVELOP_SECONDS is develop_loads's.
+check_readme_develop() {
+    local work="$RUNNER_TEMP_DIR/develop" log="$RUNNER_TEMP_DIR/develop-up.log" project=server
+    local as=(env -u COMPOSE_PROJECT_NAME -u DERBYNET_IMAGE_HTTP_PORT) found start remove address url began left container
+    DEVELOP_START_SECONDS="${DEVELOP_START_SECONDS:-1500}"
+    DEVELOP_SECONDS="${DEVELOP_SECONDS:-120}"
+    [[ $DEVELOP_START_SECONDS =~ ^[1-9][0-9]*$ && $DEVELOP_SECONDS =~ ^[1-9][0-9]*$ ]] \
+        || fail "DEVELOP_START_SECONDS and DEVELOP_SECONDS take whole seconds," \
+            "not '$DEVELOP_START_SECONDS' and '$DEVELOP_SECONDS'"
+    if [ "${GITHUB_ACTIONS:-}" != true ]; then
+        project="$PREFIX-develop"
+        as=(env COMPOSE_PROJECT_NAME="$project"
+            DERBYNET_IMAGE_HTTP_PORT="${DERBYNET_IMAGE_HTTP_PORT:-127.0.0.1:0}")
+    fi
+    say "the computer: $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release), $(uname -srm)"
+    docker version --format 'Docker {{.Server.Version}}'
+    docker compose version
+    found="$(develop_commands "$ROOT/README.md")"
+    { read -r start; read -r remove; read -r address; } <<<"$found"
+    left="$(compose_left "$project")"
+    [ -z "$left" ] || fail "the Compose project $project already holds something, which" \
+        "README.md's clean-up command would delete:"$'\n'"$left"
+    DEVELOP_PROJECT="$project"
+    mkdir "$work"
+    git -C "$ROOT" ls-files -z | tar -C "$ROOT" --null -T - -cf - | tar -C "$work" -xf -
+    say "README.md's first command: $start"
+    (cd "$work" && exec "${as[@]}" bash -c "$start") >"$log" 2>&1 &
+    began=$SECONDS
+    until url="$(develop_url "$address")" \
+        && in_develop 'curl -m 10 -fsSL -o /dev/null "$1"' "$url" 2>/dev/null; do
+        [ -n "$(jobs -rp)" ] || {
+            tail -n 60 "$log" >&2
+            fail "README.md's first command ended before $address answered"
+        }
+        [ $((SECONDS - began)) -lt "$DEVELOP_START_SECONDS" ] || {
+            tail -n 60 "$log" >&2
+            fail "$address did not answer within $DEVELOP_START_SECONDS s of README.md's first command"
+        }
+        sleep 1
+    done
+    say "the image is built and serves, after $((SECONDS - began)) s"
+    say "README.md's address: $address"
+    container="$(develop_container)"
+    echo "$container"
+    develop_edit "$url" "$log" "server/ui/templates/ui/setup/page.html" "Set-up checks"
+    develop_edit "$url" "$log" "server/ui/setup/state.py" "Create or open an event"
+    [ "$(develop_container)" = "$container" ] || fail "the image service's container is not the one that served" \
+        "the page before the edits: $(develop_container)"
+    say "the same container still serves: $container"
+    say "README.md's clean-up command: $remove"
+    (cd "$work" && "${as[@]}" bash -c "$remove")
+    say "the containers, volumes and networks of the project $project, by docker ps -a, docker volume ls and docker network ls"
+    left="$(compose_left "$project")"
+    echo "${left:-none}"
+    [ -z "$left" ] || fail "README.md's clean-up command left something of the project $project:"$'\n'"$left"
+}
+
 # DERBYNET_DOMAIN gets a certificate from an ACME server (D119, D121):
 # Pebble, through server/docker/ci/compose.pebble.yaml, stands in for
 # Let's Encrypt.
@@ -1754,8 +1978,10 @@ readme_ports_free() {
     caddy old-cert readme-compose acme
 [[ " $* " != *" readme-compose "* ]] || readme_ports_free
 RUNNER_TEMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$PREFIX.XXXXXX")"
-trap 'cleanup; rm -rf "$RUNNER_TEMP_DIR"' EXIT
-dev_image
+trap 'trap "" TERM INT; cleanup; rm -rf "$RUNNER_TEMP_DIR"' EXIT
+# readme-develop shows that Docker is all the section needs, so alone it runs
+# on a computer with no dev image, and saves a CI job of its own that build.
+[ "$*" = readme-develop ] || dev_image
 for check in "$@"; do
     case "$check" in
         tls) check_tls ;;
@@ -1783,6 +2009,7 @@ for check in "$@"; do
         caddy) check_caddy ;;
         old-cert) check_old_cert ;;
         readme-compose) check_readme_compose ;;
+        readme-develop) check_readme_develop ;;
         acme) check_acme ;;
         docs) check_docs ;;
         timer) check_timer ;;
