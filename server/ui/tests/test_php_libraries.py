@@ -2,14 +2,17 @@
 (#52 retro).
 
 `fullscreen.php` loads `js/screenfull.min.js`; #52's port left it out until
-review found it (`website/js/` had it all along). This reads the
-`<script src="js/...">` tags of every PHP page the port has built, and
-fails a third-party library with no entry in `LIBRARIES`: the static file
-the port loads in its place, or why it needs none.
+review found it (`website/js/` had it all along). `data/page_scripts.json`
+holds the `<script src="js/...">` tags of every PHP page the port has built
+(#824), and a third-party library there with no entry in `LIBRARIES` fails:
+the static file the port loads in its place, or why it needs none.
 """
 
+import json
 import re
 from pathlib import Path
+
+import pytest
 
 from kiosks.pages import PAGES as KIOSK_PAGES
 from ui.navigation import ENTRIES
@@ -18,6 +21,9 @@ SERVER = Path(__file__).resolve().parents[2]
 WEBSITE = SERVER.parent / "website"
 STATIC = SERVER / "ui" / "static"
 TEMPLATES = SERVER / "ui" / "templates"
+SCRIPTS = json.loads(
+    (Path(__file__).parent / "data" / "page_scripts.json").read_text()
+)["pages"]
 
 # The files of `website/js/` that DerbyNet did not write. DerbyNet's own
 # scripts are rebuilt with each page.
@@ -60,22 +66,31 @@ def scripts(source: str) -> set[str]:
     return set(SCRIPT.findall(COMMENT.sub("", source)))
 
 
-def unported(pages: dict[str, str], libraries: dict[str, str]) -> list[str]:
+def unported(pages: dict[str, list[str]], libraries: dict[str, str]) -> list[str]:
     return sorted(
         f"{page}: js/{lib}"
-        for page, source in pages.items()
-        for lib in scripts(source) & THIRD_PARTY
+        for page, loaded in pages.items()
+        for lib in THIRD_PARTY.intersection(loaded)
         if lib not in libraries
     )
 
 
-def test_every_built_page_has_its_php_file():
-    assert [p for p in built_pages() if not (WEBSITE / p).is_file()] == []
+def test_every_built_page_has_its_scripts_recorded():
+    assert sorted(SCRIPTS) == built_pages()
+
+
+def test_the_recorded_scripts_are_those_of_the_php_pages():
+    if not (WEBSITE / "index.php").exists():
+        pytest.skip("website/ is gone (#62); data/page_scripts.json is the record")
+    php = {
+        page: sorted(scripts((WEBSITE / page).read_text(errors="replace")))
+        for page in built_pages()
+    }
+    assert php == SCRIPTS
 
 
 def test_every_library_of_a_built_page_is_ported_or_replaced():
-    pages = {p: (WEBSITE / p).read_text(errors="replace") for p in built_pages()}
-    assert unported(pages, LIBRARIES) == []
+    assert unported(SCRIPTS, LIBRARIES) == []
 
 
 def test_every_ported_library_is_served_and_loaded():
@@ -89,7 +104,7 @@ def test_every_ported_library_is_served_and_loaded():
 
 
 def test_a_library_left_out_is_found():
-    fullscreen = (WEBSITE / "fullscreen.php").read_text()
+    fullscreen = SCRIPTS["fullscreen.php"]
     without = {k: v for k, v in LIBRARIES.items() if k != "screenfull.min.js"}
     assert unported({"fullscreen.php": fullscreen}, without) == [
         "fullscreen.php: js/screenfull.min.js"

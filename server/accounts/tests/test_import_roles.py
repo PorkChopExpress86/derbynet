@@ -14,10 +14,28 @@ from accounts.models import Role
 
 DATA = Path(__file__).parent / "data"
 INPUTS = ["default", "postinst", "hand-edited"]
+WRITER = (
+    Path(__file__).resolve().parents[3] / "website" / "inc" / "write-config-files.inc"
+)
 
 
 def php(name):
     return json.loads((DATA / f"config-roles-{name}.json").read_text())
+
+
+def test_the_default_file_is_the_text_phps_setup_writes():
+    """`capture-php.sh` had `write_config_roles_file()` write
+    `config-roles-default.inc` from its heredoc
+    (`website/inc/write-config-files.inc:49-71`).
+    `transfer/tests/php_layouts.py` puts the file in each install it builds."""
+    if not WRITER.exists():
+        pytest.skip("website/ is gone (#62); config-roles-default.inc is the record")
+    text = WRITER.read_text()
+    body = text[text.index("function write_config_roles_file") :]
+    heredoc = body[body.index("<<<END\n") + len("<<<END\n") : body.index("\nEND;")]
+    assert (DATA / "config-roles-default.inc").read_text() == heredoc.replace(
+        "\\$", "$"
+    )
 
 
 @pytest.mark.parametrize("name", INPUTS)
