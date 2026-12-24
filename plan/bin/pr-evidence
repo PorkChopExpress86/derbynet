@@ -155,16 +155,19 @@ goes on into a clause ("Hand-off: queued by detach.sh") passes, since
 "Tradeoffs: pending the owner's decision" and "Follow-up: queued as #9"
 are prose; so does such a word elsewhere in a line.
 
-With `--pr N`, `--check` also refuses a body that names a commit of PR N
-(a hex token of 7 to 40 characters that starts one of its SHAs) but none at
-or after the PR's last commit that is no merge: the body then describes code
-the PR has since changed. A body that names none of the PR's commits passes,
-as do merges of master after the body was written. #347's draft named
-c355c7c5 and described its CDP-only barrier after 9ae2c6a4 had routed the
-barrier where a route already intercepts, and its new test went unmentioned
-(#347 retro). The limits left: naming the last commit once anywhere passes,
+`--check` also refuses a body that names a commit of the PR (a hex token of
+7 to 40 characters that starts one of its SHAs) but none at or after the
+PR's last commit that is no merge: the body then describes code the PR has
+since changed. A body that names none of the PR's commits passes, as do
+merges of master after the body was written. #347's draft named c355c7c5 and
+described its CDP-only barrier after 9ae2c6a4 had routed the barrier where a
+route already intercepts, and its new test went unmentioned (#347 retro).
+With `--pr N` the commits are GitHub's, else those of this checkout's HEAD
+that its origin/master lacks (`branch_commits`): #831's body passed with
+`--head`, and `--pr` refused it once its comment was posted (#831 retro).
+The limits left: naming the last commit once anywhere passes,
 though the rest of the body may still describe an older one, and only a
-PR's first 100 commits are read (`per_page=100`).
+PR's first 100 commits are read with `--pr` (`per_page=100`).
 
 `--check` also refuses a hand-off header that names a head other than the
 PR's (#427). A hand-off log starts with the line the brief asks for, which the
@@ -397,7 +400,7 @@ A body the tool cannot open is refused with the folders dev.sh mounts:
 Exits 1 on a key the body gives no evidence for, on a ticket PR's body over
 40 lines, on a `--comment` file no comment on PR N holds or one a check
 above refuses, on a line whose result is a run not ended, on a local file the
-prose cites or evidence kept on the owner's machine, on a body that names only commits of PR N older than its last
+prose cites or evidence kept on the owner's machine, on a body that names only commits of the PR older than its last
 that is no merge, on a ranking row of #556 it does not name, on a CI load
 item not
 accepted or given with no head, on a hand-off header that is not at the PR's
@@ -949,17 +952,34 @@ def handoff_headers(body: str) -> list[Header]:
     return found
 
 
+def own_git(root: str, *args: str) -> str:
+    """What `git *args` prints in `root`, whose own repository it reads under
+    a hook's GIT_DIR too. Nothing when it fails."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                          env=env).stdout
+
+
+def branch_commits() -> list[dict]:
+    """The commits of this checkout's HEAD that CLAIMS_BASE lacks, as
+    `pr_commits` gives a PR's, by first parents: a merge of a master newer
+    than CLAIMS_BASE brings none of master's. Empty when git cannot read
+    CLAIMS_BASE. The claims check refuses that, and a `--head` that is not
+    HEAD."""
+    listed = own_git(ROOT, "rev-list", "--first-parent", "--reverse", "--parents",
+                     f"{CLAIMS_BASE}..HEAD")
+    return [{"sha": sha, "parents": parents}
+            for sha, *parents in map(str.split, listed.splitlines())]
+
+
 def merge_chain(head: str, root: str = ROOT) -> list[str]:
     """The commits D113 lets a header name for a `head` that is a merge: its
     first parent while the commit is a merge, down to the first that is none,
     which is the branch's own last commit. Empty when git cannot read `head`,
     and for a commit that is no merge."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     chain, commit = [], head
     for _ in range(100):
-        done = subprocess.run(["git", "-C", root, "rev-list", "--parents", "-n", "1", commit],
-                              capture_output=True, text=True, env=env)
-        parents = done.stdout.split()[1:]
+        parents = own_git(root, "rev-list", "--parents", "-n", "1", commit).split()[1:]
         if len(parents) < 2:
             break
         commit = parents[0]
@@ -1603,7 +1623,7 @@ def main(argv: list[str]) -> int:
                      "--check")
     if not (args.issue or args.check):
         parser.error("give an issue, or --check BODY.md")
-    head, commits, chain = args.head, [], merge_chain
+    head, chain = args.head, merge_chain
     if args.pr:
         real = pr_head(args.pr)
         if head and not at_head(real, head):
@@ -1614,6 +1634,8 @@ def main(argv: list[str]) -> int:
 
         def chain(_head):
             return since_last_code(commits)
+    else:
+        commits = branch_commits()
     issue_text = issue_body(args.issue) if args.issue else ""
     asked = keys(issue_text)
     if not args.check:
@@ -1727,7 +1749,7 @@ def main(argv: list[str]) -> int:
         print(line)
     stale = stale_commits(body, commits)
     if stale:
-        print(f"names commits of PR #{args.pr} only before its last that is no merge, "
+        print("names commits of the PR only before its last that is no merge, "
               f"{stale[1][:8]} (the newest it names is {stale[0][:8]}): describe the code "
               f"at {stale[1][:8]} and name it")
     loads = check_ci_load(body, head, args.flake_ticket)
