@@ -275,19 +275,25 @@ there, and that each parses.
 `race-with-derby-timer.sh` races one round with the real `derby-timer.jar` and
 its simulated timer, as the `server` workflow does, and fails unless every heat
 gets a result.  It needs `java`, and the jar built first.  The workflow builds
-the jar and the Electron app from a tree with no `website/` (#765):
-`build-timer-without-website.sh` runs Ant there and fails, naming the file,
+the jar and the Electron app's files with the root `build.xml`, in a git clone
+whose `website/` and `docs/` are deleted in a commit (#765, #822):
+`build-timer-without-website.sh` runs Ant there.  It fails, naming the file,
 unless the jar holds its four status icons and the app's `src/` each file the
-timer loads.  Start the Django server as `server/README.md` ("Run the shell
+timer loads.  It also fails, naming the line, unless the jar's manifest and the
+app's `timer.html` hold a revision of digits only and a series, and `timer.html`
+a build date.  It packages no app: `true` stands in for `yarn`, so nothing is
+downloaded.  Start the Django server as `server/README.md` ("Run the shell
 suites against Django") does, then from the repository's top folder:
 
     tree="$(mktemp -d)"
-    git archive HEAD timer lib templates server/ui/static/timer | tar -x -C "$tree"
+    git clone -q . "$tree"
+    git -C "$tree" rm -rq website docs
+    git -C "$tree" -c user.name=ci -c user.email=ci@example.invalid commit -qm "Delete website/ and docs/"
     bash testing/build-timer-without-website.sh "$tree"
     bash testing/race-with-derby-timer.sh http://127.0.0.1:8000 "$tree/timer/dist/lib/derby-timer.jar"
 
-The build script needs `ant` and a JDK.  On a host with neither, run it in the
-harness image that `DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh harness`
+The build script needs `git`, `ant` and a JDK.  On a host with no `ant` or JDK,
+run it in the harness image that `DERBYNET_TEST_PREFIX=P testing/docker/run-suite.sh harness`
 builds as `P-harness`:
 
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \

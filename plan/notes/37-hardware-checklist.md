@@ -21,8 +21,10 @@ Build `derby-timer.jar` in the harness image, as `testing/README.md` ("Race a ro
 
 ```bash
 testing/docker/run-suite.sh harness
-mkdir -p "$tree" "$tree/logs"
-git archive HEAD timer lib templates server/ui/static/timer | tar -x -C "$tree"
+git clone -q . "$tree"
+git -C "$tree" rm -rq website docs
+git -C "$tree" -c user.name=ci -c user.email=ci@example.invalid commit -qm "Delete website/ and docs/"
+mkdir -p "$tree/logs"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD:/derbynet:ro" -v "$tree:/tree" "$DERBYNET_TEST_PREFIX-harness" \
     bash testing/build-timer-without-website.sh /tree

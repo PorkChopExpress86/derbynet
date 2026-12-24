@@ -57,22 +57,9 @@ step_harness() {
 }
 
 step_assets() {
-  # The "generated" target, which timer-jar depends on, copies the quick
-  # reference PDF into place, but that PDF needs LibreOffice to build.  Satisfy
-  # the copy with an empty file, and don't leave it where the image would pick
-  # it up.
-  mkdir -p "$ROOT/docs/dist"
-  local stub="$ROOT/docs/dist/Quick Reference.pdf"
-  local made_stub=
-  [ -e "$stub" ] || { touch "$stub"; made_stub=1; }
-  local status=0
   harness_run "$HARNESS_IMAGE" ant banner generated-version.inc \
          generated-build-date.inc generated-commit-hash.inc timer-in-browser \
-    || status=$?
-  if [ -n "$made_stub" ]; then
-    rm -f "$stub" "$ROOT/website/quickref.pdf"
-  fi
-  return $status
+         webrtc-adapter
 }
 
 step_server() {
