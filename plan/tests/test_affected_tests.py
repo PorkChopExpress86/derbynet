@@ -330,9 +330,9 @@ class PlanTools(unittest.TestCase):
         """#373's hook found a made-up path read as a cite late in its run,
         a push round later (#373 retro). #833 read the line below the mutant
         rounds, so they ran on a tree it then refused (#833 retro)."""
-        quick = ('\nFirst, before the mutant rounds, and again before each push, from server/ '
-                 '(about a minute: the pre-push hook runs the whole script, 2 to 4 min under '
-                 'load, #609):\n  tools/dev.sh tools/source-checks.sh --quick\n\n')
+        quick = ('\nFirst, and again before each push, from server/ (about a minute: the '
+                 'pre-push hook runs the whole script, 2 to 4 min under load, #609):\n'
+                 '  tools/dev.sh tools/source-checks.sh --quick\n\n')
         for path, rounds in (('server/awards/editing.py', True), ('plan/bin/pr-merge', False),
                              ('server/docs/x.md', False)):
             with self.subTest(path=path):

@@ -500,7 +500,9 @@ def test_cleanup_fails_naming_what_is_left(repo):
     )
 
 
-@pytest.mark.parametrize("listing", ["ps -aq", "volume ls", "network ls"])
+@pytest.mark.parametrize(
+    "listing", ["ps -aq", "volume ls", "network ls", "images --format"]
+)
 def test_cleanup_fails_when_docker_does_not_list_a_kind(repo, listing):
     """A listing that failed read as nothing left, and the cleanup said it
     had cleaned (#833 retro)."""

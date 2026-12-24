@@ -269,33 +269,56 @@ def offenders_in(
     return out
 
 
+def reached(place: str, defs: dict[str, tuple[int, str]]) -> list[str]:
+    """The code a `$(...)` runs: its own text, then the body of each function
+    it calls, directly or through another."""
+    left, codes = dict(defs), [place]
+    for code in codes:
+        lines = _code(code)
+        for name in [n for n in left if any(calls(line, n) for line in lines)]:
+            codes.append(left.pop(name)[1])
+    return codes
+
+
 def dropped_listings(text: str, defs: dict[str, tuple[int, str]]) -> list[str]:
     """Each Docker listing in a `$(...)` of the script, or in a function it
-    calls, whose failure nothing reads. Bash turns `set -e` off there and
-    returns the last command's status alone, so a listing that fails before
-    another command reads as nothing listed: checks.sh's compose_left did
-    (#833 review), and guide-commands.sh's `taken`, whose guard then let the
-    cleanup remove a daemon's own `derbynet` volumes (#833 retro)."""
+    reaches, that another command follows whatever the listing's status. Bash
+    turns `set -e` off there and returns the last command's status alone, so
+    such a listing's failure reads as nothing listed: checks.sh's
+    compose_left did (#833 review), and guide-commands.sh's `taken`, whose
+    guard then let the cleanup remove a daemon's own `derbynet` volumes (#833
+    retro).
+
+    It reads steps, not a bash parse, and misses a failure lost after the
+    listing's own text: by a caller that drops the status (`local x=$(...)`,
+    a script with no `set -e`, a command after the function's call), by a
+    last `|| true`, and by a command after the whole `if` or `case` whose
+    branch the listing ends. It reads no other tool's listing."""
     listing = re.compile(
-        r"(?:(?:\{|then|do|else)\s+)?docker\s+(?:ps|images|(?:\w+\s+)?ls)\b"
+        r"(?:(?:\{|then|do|else)\s+)?docker\s+(?:compose\s+(?:-\S+\s+(?:[^-\s]\S*\s+)??)*)?"
+        r"(?:ps|images|(?:(?!compose\b)\w+\s+)?ls)\b"
     )
     # What closes a block and runs nothing: `then docker ps; fi` ends on `ps`.
     closers = {"", "}", "fi", "done", "esac"}
+    # What hands on the status before it, or starts another branch.
+    kept = re.compile(r"(?:return|exit)(?:\s+\$\?)?$|(?:else|elif)\b|[^\s()]+\)")
+    # A `||` that reads the status, not one that drops it.
+    handled = re.compile(r"\|\|(?!\s*(?:true|:)(?:\s|$))")
     out = []
     for _, line in logical_lines(text):
         for place in substitutions(line):
-            called = [body for name, (_, body) in defs.items() if calls(place, name)]
-            for code in [place, *called]:
+            for code in reached(place, defs):
                 steps = [
                     step.strip()
-                    for each in _code(unquoted(code))
+                    for each in _code(unquoted(code.replace('"$?"', "$?")))
                     for step in each.split(";")
                     if step.strip() not in closers
                 ]
                 out += [
                     step
-                    for step in steps[:-1]
-                    if listing.match(step) and "||" not in step
+                    for step, after in zip(steps, steps[1:], strict=False)
+                    if any(listing.match(part.strip()) for part in step.split("&&"))
+                    if not handled.search(step) and not kept.match(after)
                 ]
     return list(dict.fromkeys(out))
 
@@ -523,6 +546,22 @@ left="$(compose_left p)"
         ("x=$(for i in 1; do docker ps; done; echo)", ["do docker ps"]),
         ("f() {\n    { docker ps\n    } | sort\n}\nx=$(f)", ["{ docker ps"]),
         ("x=$(docker ps -q && a; b)", ["docker ps -q && a"]),
+        ("x=$(true && docker ps -q; b)", ["true && docker ps -q"]),
+        ("x=$(docker ps -q || true; b)", ["docker ps -q || true"]),
+        ("x=$(docker ps -q || :; b)", ["docker ps -q || :"]),
+        ("x=$(docker compose ps -q; b)", ["docker compose ps -q"]),
+        (
+            "x=$(docker compose -p a --profile b ps -q; b)",
+            ["docker compose -p a --profile b ps -q"],
+        ),
+        # Reached through another function, or through two.
+        ("g() {\n    docker ps\n    b\n}\nf() {\n    g\n}\nx=$(f)", ["docker ps"]),
+        (
+            "h() {\n    docker ps\n    b\n}\ng() { h; }\nf() { g; }\nx=$(f)",
+            ["docker ps"],
+        ),
+        ("f() {\n    docker ps\n    return 0\n}\nx=$(f)", ["docker ps"]),
+        ("f() {\n    docker ps\n    b\n    return\n}\nx=$(f)", ["docker ps"]),
         # Each status is read: joined, followed by its own `||`, or the last.
         ("x=$(docker ps -q && docker volume ls -q)", []),
         ("x=$(docker ps -q || exit; docker volume ls -q)", []),
@@ -531,7 +570,18 @@ left="$(compose_left p)"
         ("x=$(for i in 1; do docker ps; done)", []),
         ("f() {\n    { docker ps\n    }\n}\nx=$(f)", []),
         ("f() {\n    case a in a)\n    docker ps ;;\n    esac\n}\nx=$(f)", []),
+        # What follows hands on the listing's status, or is another branch.
+        ("f() {\n    docker ps\n    return\n}\nx=$(f)", []),
+        ("f() {\n    docker ps\n    return $?\n}\nx=$(f)", []),
+        ('x=$(docker ps; exit "$?")', []),
+        ("x=$(if a; then docker ps; exit; fi; docker volume ls)", []),
+        ("x=$(if a; then docker ps; else docker volume ls; fi)", []),
+        ("x=$(if a; then docker ps; elif b; then docker volume ls; fi)", []),
+        ("f() {\ncase a in\na) docker ps ;;\n*) b ;;\nesac\n}\nx=$(f)", []),
+        ("f() {\ncase a in\na)\ndocker ps ;;\n*) b ;;\nesac\n}\nx=$(f)", []),
         # No listing, and a function no `$(...)` calls.
+        ("x=$(docker compose exec -T a ls; b)", []),
+        ("f() { f; }\nx=$(f)", []),
         ("x=$(docker rm -f a; echo)", []),
         ("f() {\n    docker ps\n    echo\n}\nf\nx=$(g)", []),
     ],

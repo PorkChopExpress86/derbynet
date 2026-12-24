@@ -3055,9 +3055,8 @@ def report(plan, tree):
     # its run, a push round later (#373 retro).  It prints above the mutant
     # rounds: #833 ran two of them, 24 min, before this line, printed last,
     # failed twice, and its fixes took a third (#833 retro).
-    say('First, before the mutant rounds, and again before each push, from server/ '
-        '(about a minute: the pre-push hook runs the whole script, 2 to 4 min '
-        'under load, #609):')
+    say('First, and again before each push, from server/ (about a minute: the '
+        'pre-push hook runs the whole script, 2 to 4 min under load, #609):')
     say(f'  {DEV} tools/source-checks.sh --quick')
     say('')
     # #312 restarted its hand-off run for a docstring's numbers no assert

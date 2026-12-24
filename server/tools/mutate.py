@@ -149,11 +149,11 @@ error during collection, a usage error) or when the run passes `--timeout`
 timed on the restored file. Where three times that is more, it is the bound
 from there on, and the mutant runs again; where it is not, the `ERROR` row
 gives the tests' own time, so a mutant that hangs reads apart from slow
-tests: 19 mutants of #802's and #833's rounds read `ERROR`, and each round
-ran again with a `--timeout` picked by hand (#833 retro). The file is
-restored, and checked against its saved bytes, on every exit, a SIGTERM,
-SIGINT or SIGHUP included; a SIGKILL leaves it mutated, and the next run
-refuses it.
+tests. Each copy of `--jobs` times them, and has a bound, of its own. 19
+mutants of #802's and #833's rounds read `ERROR`, and each round ran again
+with a `--timeout` picked by hand (#833 retro). The file is restored, and
+checked against its saved bytes, on every exit, a SIGTERM, SIGINT or SIGHUP
+included; a SIGKILL leaves it mutated, and the next run refuses it.
 
 A second SIGTERM, SIGINT or SIGHUP waits while the file is written or put
 back and the lock is taken or removed, so it can't leave either half done
@@ -913,7 +913,8 @@ _own_seconds: dict[tuple[str, ...], float | None] = {}
 def _raised_bound(args) -> bool:
     """Whether a listed mutant past its bound gets another run: the call
     gave no --timeout, and OWN_TIMES what the tests take on the restored
-    file is more than the bound, which becomes that. Once a round."""
+    file is more than the bound, which becomes that. Once a process, so once
+    in each copy of --jobs."""
     key = tuple(args.pytest_args)
     if args.given_timeout or key in _own_seconds:
         return False

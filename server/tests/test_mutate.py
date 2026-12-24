@@ -1583,7 +1583,7 @@ def test_a_listed_mutant_past_its_bound_runs_again_when_the_tests_are_slow(
 ):
     """#802's and #833's rounds ran again with a --timeout picked by hand
     (#833 retro). The mutant after it runs at the raised bound at once, and
-    the tests are timed for the round, not for each mutant."""
+    the tests are not timed again."""
     from tools import mutate as tool
 
     path = tmp_path / "mod.py"
@@ -1629,7 +1629,8 @@ def test_each_copy_raises_its_bound_unless_the_call_gives_one(
     project, tmp_path_factory, monkeypatch, jobs, given
 ):
     """The tool's copy here has a bound so short that a test's sleep alone
-    passes it, whatever the mutant."""
+    passes it, whatever the mutant. With --jobs each copy of the tree times
+    the tests for itself (#833 retro's review)."""
     import shutil
 
     tools = tmp_path_factory.mktemp("copy") / "tools"
@@ -1639,8 +1640,17 @@ def test_each_copy_raises_its_bound_unless_the_call_gives_one(
     (tools / "mutate.py").write_text(
         text.replace("\nLISTED_TIMEOUT = 120\n", "\nLISTED_TIMEOUT = 1\n")
     )
-    slow = PICK_TESTS.replace("():\n", "():\n    time.sleep(1)\n")
-    commit(project, MODULE + PICK, slow)
+    seen = tmp_path_factory.mktemp("seen")
+    (seen / "clean.py").write_text(MODULE + PICK)
+    # A line for each whole run with no mutant in, not a kill's rerun.
+    note = f"""():
+    from pathlib import Path
+    clean = Path("mod.py").read_text() == Path("{seen}/clean.py").read_text()
+    if clean and "DERBYNET_MUTATE_ONLY" not in os.environ:
+        Path("{seen}", str(os.getpid())).touch()
+    time.sleep(1)
+"""
+    commit(project, MODULE + PICK, PICK_TESTS.replace("():\n", note))
     monkeypatch.setattr(sys.modules[__name__], "TOOL", tools / "mutate.py")
     run = listed(project, "test_mod.py::test_pick", tool=("--jobs", jobs, *given))
     if given:
@@ -1648,6 +1658,8 @@ def test_each_copy_raises_its_bound_unless_the_call_gives_one(
         assert run.stdout.count("(timed out after 1 s)") == 6, run.stdout
     else:
         assert "6 listed: 5 KILLED, 1 SURVIVED" in run.stdout, run.stdout
+    timed = len(list(seen.iterdir())) - 1
+    assert timed == (0 if given else int(jobs)), run.stdout
 
 
 def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
