@@ -16,7 +16,8 @@ Reads every issue labeled django-migration, then checks each body for:
 - in an open kind:ticket that names a CI Postgres job (`pytest (postgres)`),
   an open box asking for a run under load that names no database (#412)
 - cited repository paths that exist in this checkout, and for a --file
-  draft on origin/master too (LINT_BASE)
+  draft on origin/master too (LINT_BASE); one the checkout lacks passes when
+  plan/deleted-php-files.tsv lists it or a file under it (D171)
 - #N references that name an existing issue
 - forward-only ## Dependencies, with no cycles across the plan
 - open kind:ticket and kind:spec issues that a merged PR closes, unless a
@@ -217,29 +218,52 @@ def section(text, name):
     return m.group(1) if m else None
 
 
-def base_paths(ref):
-    """Every file and folder in `ref`'s tree, or None when `ref` is not
-    fetched."""
-    done = subprocess.run(['git', '-C', ROOT, 'ls-tree', '-r', '--name-only', '-z', ref],
-                          capture_output=True, text=True)
-    if done.returncode:
-        return None
+# The files #62 deletes, which a body may still name (D171): a row each, its
+# line count, a tab and its path. plan/bin/deleted-php-files writes it.
+DELETED = 'plan/deleted-php-files.tsv'
+
+
+def with_folders(names):
+    """Each path in `names`, and each folder of one."""
     paths = set()
-    for name in done.stdout.split('\0'):
+    for name in names:
         parts = name.split('/')
         paths.update('/'.join(parts[:i]) for i in range(1, len(parts) + 1))
     return paths - {''}
 
 
-# Every cited path must exist in this checkout, so a PR that deletes or
-# renames one fails its own plan-checks. A --file draft's paths must also be
-# on origin/master, the tree a reader of the new body and the issue-event
-# lint on master see: #307's draft, linted in #61's worktree, passed on
-# docs/dev-timer-protocol.md, which only that branch had (#61 retro). Live
-# bodies are left to the checkout, since a PR that adds a path a live issue
-# already cites passes then. LINT_BASE names another tree, for plan/tests.
+def listed(text):
+    """Each file, and each folder of one, in the list of deleted files."""
+    return with_folders(php_cites.listed_files(text))
+
+
+def base_paths(ref):
+    """Every file and folder in `ref`'s tree and on its list of deleted files,
+    or None when `ref` is not fetched."""
+    done = subprocess.run(['git', '-C', ROOT, 'ls-tree', '-r', '--name-only', '-z', ref],
+                          capture_output=True, text=True)
+    if done.returncode:
+        return None
+    # Nothing on stdout where `ref` holds no list.
+    shown = subprocess.run(['git', '-C', ROOT, 'show', f'{ref}:{DELETED}'],
+                           capture_output=True, text=True)
+    return with_folders(done.stdout.split('\0')) | listed(shown.stdout)
+
+
+# Every cited path must exist in this checkout or be on its list of deleted
+# files, so a PR that deletes or renames another fails its own plan-checks. A
+# --file draft's paths must also be on origin/master, the tree a reader of the
+# new body and the issue-event lint on master see: #307's draft, linted in
+# #61's worktree, passed on docs/dev-timer-protocol.md, which only that branch
+# had (#61 retro). Live bodies are left to the checkout, since a PR that adds a
+# path a live issue already cites passes then. LINT_BASE names another tree,
+# for plan/tests.
 BASE = os.environ.get('LINT_BASE', 'origin/master')
 on_base = base_paths(BASE) if drafts else None
+# A scratch repository of plan/tests may hold no list.
+deleted = set()
+if os.path.exists(os.path.join(ROOT, DELETED)):
+    deleted = listed(open(os.path.join(ROOT, DELETED), encoding='utf-8').read())
 
 
 # A --file draft's path under the drafts folder must exist on this machine,
@@ -282,7 +306,8 @@ def check_path(n, tok):
         findings.append(f'#{n}: path `{p}` is in this checkout but not on {BASE}; '
                         f'cite it once it merges, or the lint on master fails')
         return
-    findings.append(f'#{n}: missing path `{p}`')
+    if not any(c.rstrip('/') in deleted for c in cands):
+        findings.append(f'#{n}: missing path `{p}`')
 
 
 # Words that mark an observation or a cause as not yet checked, in the
