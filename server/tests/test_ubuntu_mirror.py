@@ -8,7 +8,11 @@ On 2026-11-14 the same download hung for 49 min after a probe that passed
 that sends a byte every few seconds holds apt-get for as long as it likes
 (the trickling-mirror test below).  So the script bounds each
 apt-get with a shim, which takes the mirror out and runs apt-get again,
-and writes an apt.conf drop-in so a silent mirror costs seconds."""
+and writes an apt.conf drop-in so a silent mirror costs seconds.
+
+It also takes packages.microsoft.com, which the runner's image lists, out of
+apt's sources: when that host answers 403, `apt-get update` fails and the
+job with it (#825)."""
 
 import hashlib
 import os
@@ -236,6 +240,15 @@ def test_the_script_writes_apt_timeouts_whether_or_not_the_mirror_goes_first(
             'Acquire::https::Timeout "7";',
             'Acquire::Retries "1";',
         ]
+
+
+def stand_in(tmp_path, program, text):
+    """A PATH on which `program` is a shell script of `text`."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / program).write_text(f"#!/bin/sh\n{text}\n")
+    (folder / program).chmod(0o755)
+    return f"{folder}:/usr/bin:/bin"
 
 
 def fake_apt_get(tmp_path, script):
@@ -485,14 +498,14 @@ def test_apt_held_by_a_trickling_mirror_is_ended_and_runs_without_it(tmp_path, s
 
 
 @needs_apt
-@pytest.mark.parametrize("form", ["list", "sources"])
+@pytest.mark.parametrize("kind", ["list", "sources"])
 @pytest.mark.parametrize(
     ("drop_host", "status", "runs"),
     [("127.0.0.1", 0, 0), ("packages.microsoft.com", 100, 2)],
     ids=["taken out", "left in"],
 )
 def test_an_apt_update_beside_a_source_that_answers_403(
-    tmp_path, server, form, drop_host, status, runs
+    tmp_path, server, kind, drop_host, status, runs
 ):
     """The runner's Microsoft source, with this server for its host.  Left
     in, it fails the update with the mirror listed and again without it, for
@@ -503,13 +516,13 @@ def test_an_apt_update_beside_a_source_that_answers_403(
         "list": f"deb [arch=amd64 signed-by=/k/microsoft.gpg] {url} resolute main\n",
         "sources": f"Types: deb\nURIs: {url}\nSuites: resolute\n"
         "Components: main\nSigned-By: /k/microsoft.gpg\n",
-    }[form]
+    }[kind]
 
     done, _, _ = real_update(
         tmp_path,
         server,
         "missing",
-        sources={f"sources.list.d/microsoft-prod.{form}": text},
+        sources={f"sources.list.d/microsoft-prod.{kind}": text},
         APT_DROP_HOST=drop_host,
     )
 
@@ -633,15 +646,51 @@ def test_a_file_that_only_mentions_the_host_is_left_as_it_is(tmp_path, server):
     assert {name: (etc / name).stat().st_ino for name in files} == before
 
 
+@needs_apt
+def test_the_script_looks_in_the_machines_apt_folder_by_default(tmp_path, server):
+    """A stand-in for awk notes the file it is given and opens none, so the
+    machine's own sources are neither read nor changed."""
+    given = tmp_path / "given"
+    given.touch()
+    path = stand_in(tmp_path, "awk", f'for last; do :; done; echo "$last" >> {given}')
+
+    done = script(tmp_path, f"{server}/fast/ubuntu/", PATH=path, APT_FOLDER="")
+
+    assert done.returncode == 0, done.stderr
+    assert {name[:9] for name in given.read_text().splitlines()} == {"/etc/apt/"}
+
+
+def test_a_changed_file_keeps_its_mode_and_the_link_to_it(tmp_path, server):
+    other = "deb https://cli.github.com/packages stable main\n"
+    shared = tmp_path / "shared.list"
+    shared.write_text(f"deb https://packages.microsoft.com/a b c\n{other}")
+    shared.chmod(0o666)
+    link = apt_folder(tmp_path, {}) / "sources.list.d" / "microsoft-prod.list"
+    link.symlink_to(shared)
+
+    run(tmp_path, f"{server}/fast/ubuntu/", None)
+
+    assert link.is_symlink()
+    assert shared.read_text() == other
+    assert shared.stat().st_mode & 0o777 == 0o666
+
+
 @pytest.mark.parametrize(
     ("program", "fails", "status"),
     [
+        ("cp", "exit 1", 1),
         ("mv", 'case $2 in *.list) kill -KILL "$PPID"; exit 1 ;; esac', -9),
         ("mv", "case $2 in *.list) exit 1 ;; esac", 1),
         ("awk", "case $* in *want=drop*) exit 2 ;; esac", 2),
         ("awk", 'case $* in *want=keep*) printf "half a l"; exit 2 ;; esac', 2),
     ],
-    ids=["killed at the rename", "no rename", "no reading it", "no writing it"],
+    ids=[
+        "no copy",
+        "killed at the rename",
+        "no rename",
+        "no reading it",
+        "no writing it",
+    ],
 )
 def test_a_run_that_stops_short_leaves_the_file_whole_for_the_next(
     tmp_path, server, program, fails, status
@@ -650,13 +699,10 @@ def test_a_run_that_stops_short_leaves_the_file_whole_for_the_next(
     other = "deb https://cli.github.com/packages stable main\n"
     etc = apt_folder(tmp_path, {"sources.list.d/microsoft-prod.list": line + other})
     source = etc / "sources.list.d" / "microsoft-prod.list"
-    stand_in = tmp_path / "bin" / program
-    stand_in.parent.mkdir()
-    stand_in.write_text(f'#!/bin/sh\n{fails}\nexec /usr/bin/{program} "$@"\n')
-    stand_in.chmod(0o755)
+    path = stand_in(tmp_path, program, f'{fails}\nexec /usr/bin/{program} "$@"')
     mirror = f"{server}/fast/ubuntu/"
 
-    done = script(tmp_path, mirror, PATH=f"{stand_in.parent}:/usr/bin:/bin")
+    done = script(tmp_path, mirror, PATH=path)
 
     assert done.returncode == status
     assert source.read_text() == line + other
@@ -672,42 +718,71 @@ def test_a_run_that_stops_short_leaves_the_file_whole_for_the_next(
 def test_the_script_takes_out_the_sources_apt_would_fetch_from_the_host(
     tmp_path, server, kind
 ):
-    """Each form is a Microsoft source with one printable character put in at
-    one place, or with its URL written another way.  `apt-get update
-    --print-uris` names what apt would fetch for it and for a source on
-    another host after it.  apt refuses some forms whole, and those are left
-    out here."""
+    """Each form is a source with one character dropped, one printable
+    character put in at a `^`, or its URL written another way.  `apt-get
+    update --print-uris` names what apt would fetch for it and for a source
+    on another host after it.  apt refuses some forms whole, and those are
+    left out here."""
     from concurrent.futures import ThreadPoolExecutor
 
-    source, other = {
+    sources, other = {
         "list": (
-            "^deb ^[^arch=amd64^ ^trusted=yes^]^ "
-            "^https^:^//^pack^ages.microsoft.com^/a^ ^noble^ main\n",
+            [
+                "^deb ^[^arch=amd64^ ^trusted=yes^]^ "
+                "^https^:^//^pack^ages.microsoft.com^/a^ ^noble^ main\n",
+                "deb [ trusted=yes ] https://packages.microsoft.com/a noble main\n",
+                "deb [ trusted=yes ] https://third.example/a noble main"
+                " # [x] https://packages.microsoft.com/a\n",
+                "deb [ ]https://third.example/a noble main"
+                " # [x] https://packages.microsoft.com/a\n",
+            ],
             "deb [trusted=yes] https://other.example/ noble main\n",
         ),
         "sources": (
-            "^Types: deb\n^URI^s^:^ ^https^:^//^pack^ages.microsoft.com^/a^\n"
-            "^Suites: noble\nComponents: main\nTrusted: yes^\n^\n",
+            [
+                "^Types: deb\n^URI^s^:^ ^https^:^//^pack^ages.microsoft.com^/a^\n"
+                "^Suites: noble\nComponents: main\nTrusted: yes^\n^\n",
+                "Types: deb\nURIs:\n https://third.example/a\n"
+                "# https://packages.microsoft.com/a\n"
+                " https://packages.microsoft.com/b\n"
+                "Suites: noble\nComponents: main\nTrusted: yes\n\n",
+                "Types: deb\nURIs: https://third.example/a\n"
+                "# https://packages.microsoft.com/a\n"
+                "X-Home: https://packages.microsoft.com/b\n"
+                "Suites: noble\nComponents: main\nTrusted: yes\n\n",
+            ],
             "Types: deb\nURIs: https://other.example/\nSuites: noble\n"
             "Components: main\nTrusted: yes\n\n",
         ),
     }[kind]
-    pieces = source.split("^")
+    plain = [source.replace("^", "") for source in sources]
     spelled = [
-        "".join(pieces).replace("https://packages.microsoft.com", url)
+        plain[0].replace("https://packages.microsoft.com", url)
         for url in (
             "https://packages.microsoft.com:8090",
             "https://me@packages.microsoft.com",
             "https://me:pw@packages.microsoft.com:443",
             "https://Packages.Microsoft.COM",
+            "https:packages.microsoft.com",
             "mirror+https://packages.microsoft.com",
         )
     ]
-    forms = spelled + [
+    # A stanza's last colon stays: without it apt runs the stanza on into the
+    # next, and reads that one's URIs alone, with this stanza there or gone.
+    # So does the last newline, or the source after it would join its line.
+    dropped = [
+        source[:at] + source[at + 1 :]
+        for source in plain
+        for at in range(len(source) - 1)
+        if source[at:] != ": yes\n\n"
+    ]
+    pieces = sources[0].split("^")
+    put_in = [
         "".join([*pieces[:at], new, *pieces[at:]])
         for at in range(1, len(pieces))
         for new in [*map(chr, range(ord(" "), ord("~") + 1)), *"\t\r\v\f"]
     ]
+    forms = plain + spelled + dropped + put_in
     etc = apt_folder(tmp_path, {})
 
     def hosts(number):

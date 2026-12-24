@@ -110,7 +110,7 @@ folder=${APT_FOLDER:-/etc/apt}
 apt_sources() {
   awk -v want="$1" -v drop_host="$drop_host" '
     function on_host(url) {
-      if (!sub(/^[^:]*:+\/\//, "", url)) return 0
+      if (!sub(/^[^:]*:+(\/\/)?/, "", url)) return 0
       sub(/\/.*/, "", url)
       sub(/^.*@/, "", url)
       sub(/:.*/, "", url)
@@ -130,8 +130,8 @@ apt_sources() {
       if (!/^ ?#/) {
         $1 = ""
         sub(/^ +/, "")
-        # The options end at the first word that ends in a ].
-        if (/^\[/ && match($0, /\] /)) $0 = substr($0, RSTART + RLENGTH)
+        # The options end at the first ] that starts or ends a word.
+        if (/^\[/ && match($0, /^\[\]| \]|\] /)) $0 = substr($0, RSTART + RLENGTH)
         hit = on_host($1)
       }
       flush()
@@ -158,8 +158,11 @@ for file in "$folder/sources.list" "$folder"/sources.list.d/*.list \
   [ -f "$file" ] || continue
   dropped=$(apt_sources drop "$file")
   [ -n "$dropped" ] || continue
-  apt_sources keep "$file" > "$file.new"
-  mv "$file.new" "$file"
+  # The copy has the file's mode, and goes where a link leads.
+  target=$(readlink -f "$file")
+  cp -p "$target" "$target.new"
+  apt_sources keep "$file" > "$target.new"
+  mv "$target.new" "$target"
   printf 'ubuntu-mirror.sh: %s loses its source on %s:\n%s\n' \
     "$file" "$drop_host" "$dropped"
 done
