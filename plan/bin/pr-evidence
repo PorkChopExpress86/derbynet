@@ -962,9 +962,12 @@ def own_git(root: str, *args: str) -> str:
 
 def branch_commits() -> list[dict]:
     """The commits of this checkout's HEAD that CLAIMS_BASE lacks, as
-    `pr_commits` gives a PR's. Empty when git cannot read CLAIMS_BASE. The
-    claims check refuses that, and a `--head` that is not HEAD."""
-    listed = own_git(ROOT, "rev-list", "--reverse", "--parents", f"{CLAIMS_BASE}..HEAD")
+    `pr_commits` gives a PR's, by first parents: a merge of a master newer
+    than CLAIMS_BASE brings none of master's. Empty when git cannot read
+    CLAIMS_BASE. The claims check refuses that, and a `--head` that is not
+    HEAD."""
+    listed = own_git(ROOT, "rev-list", "--first-parent", "--reverse", "--parents",
+                     f"{CLAIMS_BASE}..HEAD")
     return [{"sha": sha, "parents": parents}
             for sha, *parents in map(str.split, listed.splitlines())]
 

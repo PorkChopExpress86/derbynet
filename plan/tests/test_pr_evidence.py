@@ -1744,27 +1744,34 @@ class ClaimsCheck(unittest.TestCase):
     def test_a_body_that_names_only_an_older_commit_of_the_branch_is_refused_with_no_pr(self):
         """#831's body passed with --head, and --pr refused it once its
         comment was posted (#831 retro). The commits come from the checkout,
-        and neither the base nor what a merge of master brings is one."""
+        and neither the base nor what a merge of master brings is one, with
+        an origin/master older than the merge too."""
         base = self.git('rev-parse', 'origin/master')
         self.git('commit', '-q', '--allow-empty', '-m', 'More lanes (#1)')
         last = self.git('rev-parse', 'HEAD')
         self.git('checkout', '-q', 'master')
         self.git('commit', '-q', '--allow-empty', '-m', 'Other (#9)')
-        self.git('update-ref', 'refs/remotes/origin/master', 'HEAD')
         merged = self.git('rev-parse', 'HEAD')
         self.git('checkout', '-q', 'issue-1-lanes')
         self.git('merge', '-q', '--no-ff', '-m', 'Merge master', 'master')
         head = self.git('rev-parse', 'HEAD')
         for named, refused in ((self.head, True), (last, False), (head, False),
                                (base, False), (merged, False)):
-            for argv in ([], ['--head', head]):
-                with self.subTest(named=named, argv=argv):
+            for master, argv in ((merged, []), (merged, ['--head', head]), (base, [])):
+                self.git('update-ref', 'refs/remotes/origin/master', master)
+                with self.subTest(named=named, master=master, argv=argv):
                     code, out = self.check([LANES_ROW, f'All at {named[:8]}.'], *argv)
                     self.assertEqual(code, 1 if refused else 0, out)
                     line = ('names commits of the PR only before its last that is no merge, '
                             f'{last[:8]} (the newest it names is {self.head[:8]}): describe '
                             f'the code at {last[:8]} and name it\n')
                     self.assertEqual(line in out, refused, out)
+
+    def test_a_checkout_with_no_origin_master_exits_with_gits_message(self):
+        self.git('update-ref', '-d', 'refs/remotes/origin/master')
+        with self.assertRaises(SystemExit) as stop:
+            self.check([LANES_ROW])
+        self.assertIn(f'origin/master...HEAD failed in {self.repo}:\n', stop.exception.code)
 
     def test_an_edited_or_untracked_test_file_is_refused_at_a_head(self):
         """With no head the working tree is what the check reads, as
