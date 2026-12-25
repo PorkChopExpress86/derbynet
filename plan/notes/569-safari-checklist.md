@@ -1,6 +1,6 @@
 # #569: iPhone Safari checklist
 
-For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. This runs in one sitting with #299's check, and both can run now (D177). #299's steps are [the last section](#299s-five-steps-on-the-docker-image-over-https). Do them first: their server also serves paths 1, 4, 5 and 6 below. Before you post a picture, crop out the computer's address and tailnet name: Safari's bar shows them, and so do the links of paths 2 and 3.
+For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. This runs in one sitting with #299's check, and both can run now (D177). #299's steps are [the last section](#299s-five-steps-on-the-docker-image-over-https). Do them first: their server also serves paths 1, 4, 5 and 6 below. Look at each picture or recording before you post it, and crop out the computer's address and tailnet name. They show in Safari's bar, in the links of paths 2 and 3, and in the "Kiosk" box of `/replay/`. Post nothing of a page opened with `?debug`: its log can show your home's internet address.
 
 ## Set up (on the computer)
 
@@ -42,15 +42,16 @@ Each path says what Chromium's test asserts, so the same thing is looked for on 
 ### Over HTTPS (the address `phone` printed, or #299's server)
 
 4. **Remote replay camera stream** (`test_replay.py`, the `REMOTE_STREAM` tests). You need two devices that reach the server, over the tailnet with `phone` or on the computer's network with #299's: the iPhone as the camera, any laptop browser as the replay page.
-   - On the iPhone, open `/replay/camera/?debug`, allow the camera. The page shows a size like `640 × 480`.
-   - On the laptop, open `/replay/?debug`, choose Camera: Remote Camera.
-   - "Waiting for remote" goes away within 20 s, the stream shows a size greater than 0x0, and the log has `ontrack`.
+   - On the iPhone, open `/replay/camera/`, allow the camera. The page shows a size like `640 × 480`.
+   - On the laptop, open `/replay/`, choose Camera: Remote Camera.
+   - "Waiting for remote" goes away within 20 s, and the stream shows a size greater than 0x0. Take the picture now.
+   - Then open both pages again with `?debug` at the end, and choose Remote Camera again. Note in words, with no picture: whether the replay page's log has `ontrack`, and which kinds the camera's log names in brackets, such as `(host)`, `(srflx)` or `(relay)`. A `(srflx)` line holds your home's internet address.
    - Reverse the roles if Safari is also to be the receiver: the replay page on the iPhone, the camera on the laptop. The failing case in WebKit was the receiver.
 5. **Replay clip upload** (`test_replay.py::test_a_heat_replays_with_the_clip_window_and_uploads[uploads]`, `test_a_slow_upload_fits_the_upload_limit`). The replay page runs on the iPhone.
    - Turn replay uploads on in Settings, open `/replay/` with a camera, drive a heat (the fake timer at `/timer/fake/` sends the messages).
    - A clip is recorded and uploaded under the heat's name, which the Replay settings or the server's video folder shows.
    - If the page says "This browser does not support MediaRecorder", record that, with the iOS version.
-6. **Touch held across a kiosk board swap** (`test_kiosks.py`, three tests: a touch across a swap waits for its click, a cancelled press applies only the newest held board, a second finger keeps the hold). On the iPhone, open `/kiosk-dashboard.php` as RaceCoordinator, with one kiosk open on another device.
+6. **Touch held across a kiosk board swap** (`test_kiosks.py`, three tests: a touch across a swap waits for its click, a cancelled press applies only the newest held board, a second finger keeps the hold). On the iPhone, open `/kiosk-dashboard.php` as RaceCoordinator, with one kiosk open on another device, at `/kiosk.php?address=tv`. Without `address=tv` the board shows that device's own address.
    - Rename that kiosk from another tab while a finger rests on a scene button. The board does not swap under the finger. On lift, the scene is posted (the button shows pressed) and the board then shows the new name.
    - Press a scene button, drag off it and lift. No scene is posted, and the board swaps.
    - Press with one finger, press a second button with another finger, lift both. No scene is posted, and the board swaps once.
@@ -98,11 +99,14 @@ EOF
 **2. Check** the address and the four ports.
 
 ```bash
-(source server/var/iphone-check.env && echo "the computer's address: $DERBYNET_ADDRESS" &&
+(source server/var/iphone-check.env &&
+  : "${DERBYNET_ADDRESS:?}" "${DERBYNET_HTTP_PORT:?}" "${DERBYNET_HTTPS_PORT:?}" "${DERBYNET_RTMP_PORT:?}" "${DERBYNET_WEBRTC_PORT:?}" &&
+  echo "the computer's address: $DERBYNET_ADDRESS" &&
   { ss -Hlntu | grep -E ":($DERBYNET_HTTP_PORT|$DERBYNET_HTTPS_PORT|$DERBYNET_RTMP_PORT|$DERBYNET_WEBRTC_PORT) " || echo "the four ports are free"; })
 ```
 
 - The address is the one phones reach, such as `192.168.1.20`. The steps call it `<LAN address>`. If it is another, as with a VPN, `hostname -I` lists them all: put the right one in the file.
+- If it says "parameter null or not set", the file lacks that setting: write it again, as in 1.
 - If a line names a port in place of "the four ports are free", that port is taken. Put another number in the file, such as one higher.
 - If this server already runs, the ports are its own. To start over, do the clean-up first.
 - After an edit, check again. If you change 8088 or 8448, use your number in every address below.
@@ -124,6 +128,7 @@ DERBYNET_IMAGE=iphone-check-server docker compose -p iphone-check -f server/dock
 ```bash
 DERBYNET_TEST_PREFIX=iphone-check server/tools/dev.sh --network host bash -e -o pipefail -c '
   source server/var/iphone-check.env
+  : "${DERBYNET_ADDRESS:?}" "${DERBYNET_HTTP_PORT:?}" "${DERBYNET_HTTPS_PORT:?}"
   BASE_URL=http://$DERBYNET_ADDRESS:$DERBYNET_HTTP_PORT
   reply=$(curl -sS -d "action=setup.nodata&ez-new=iphone-check" $BASE_URL/action.php)
   echo "$reply"
