@@ -4,6 +4,7 @@ records the tree it is started in and then runs a command the test gives, and
 a `jar` that unpacks the test's manifest."""
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,9 +38,16 @@ BOTH = ("docs", "website")
 
 def git(folder, *args):
     """Runs git in `folder`, with none of the caller's variables: a GIT_DIR
-    there would name another repository."""
+    there would name another repository. `git commit` would start maintenance,
+    which works in the repository after the commit has returned (#864)."""
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        [
+            "git",
+            *("-c", "user.name=t"),
+            *("-c", "user.email=t@example.invalid"),
+            *("-c", "maintenance.auto=false"),
+            *args,
+        ],
         cwd=folder,
         env={"PATH": os.environ["PATH"], "HOME": str(folder)},
         check=True,
@@ -55,6 +63,19 @@ def commit(folder, *folders):
     git(folder, "init", "-q")
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", "All")
+
+
+def test_a_commit_starts_no_background_maintenance(tmp_path):
+    folder, trace = tmp_path / "folder", tmp_path / "trace"
+    folder.mkdir()
+    # `git()` makes `folder` its HOME, so git reads this as the user's settings.
+    (folder / ".gitconfig").write_text(f"[trace2]\n\tnormalTarget = {trace}\n")
+
+    commit(folder)
+
+    # Each git process traces its command's name, a child of the commit too.
+    seen = re.findall(r"cmd_name (\S+)", trace.read_text())
+    assert seen == ["init", "add", "commit"]
 
 
 @pytest.fixture
