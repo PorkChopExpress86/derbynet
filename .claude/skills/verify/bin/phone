@@ -17,6 +17,7 @@
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 source "$BIN/env.sh"
+source "$BIN/serves.sh"
 [ "$KIND" = django ] || { echo "phone applies to VERIFY_SERVER=django" >&2; exit 2; }
 "$BIN/doctor" > /dev/null || { echo "doctor fails; run bin/launch first" >&2; exit 1; }
 tailscale=$(command -v tailscale) || { echo "no tailscale on this machine" >&2; exit 1; }
@@ -28,70 +29,23 @@ css="$DJANGO_STATE/phone-css"
 answer="$DJANGO_STATE/phone-answer"
 curl_error="$DJANGO_STATE/phone-curl"
 
-# `about PORT` sets what this run calls its serve on PORT.
-about() {
-  case "$1" in
-    443) origin="https://$host" option=--https=443 name=phone record="$SERVE_FILE" ;;
-    80) origin="http://$host" option=--http=80 name=phone-http record="$HTTP_SERVE_FILE" ;;
-  esac
+# `stop` ends a run that cannot go on, naming each serve of it that stays on.
+stop() {
+  local port still=()
+  for port in 443 80; do
+    ! has_ours "$port" || still+=("$port")
+  done
+  [ ${#still[@]} = 0 ] || echo "this run's serve on port ${still[*]} is still on;" \
+    "turn it off with: VERIFY_RUN=$RUN VERIFY_PORT=${VERIFY_PORT:-8090} VERIFY_SERVER=django" \
+    "VERIFY_SUDO=$(printf %q "${SUDO[*]}") $(printf %q "$BIN/cleanup")" >&2
+  exit 1
 }
 
-# Sets `served` to a line "PORT<tab>PATH TARGET" for each thing tailscale serve
-# has on a port of this machine, a foreground serve's (one started without
-# --bg) included, or stops when it cannot tell.
-read_serves() {
-  local status
-  status=$("$tailscale" serve status --json) \
-    || { echo "tailscale serve status --json failed, so what it serves is unknown; stopping" >&2; exit 1; }
-  served=""
-  [ "$status" != "No serve config" ] || return 0
-  served=$(python3 -I -c '
-import json, sys
-
-def lines(config):
-    web = {}
-    for key, server in (config.get("Web") or {}).items():
-        handlers = web.setdefault(int(key.rpartition(":")[2]), [])
-        for path, handler in (server.get("Handlers") or {}).items():
-            handlers.append(path + " " + (handler.get("Proxy") or json.dumps(handler)))
-    tcp = {
-        int(port): json.dumps(handler)
-        for port, handler in (config.get("TCP") or {}).items()
-    }
-    for port in tcp.keys() | web.keys():
-        for target in web.get(port) or [tcp.get(port, "nothing")]:
-            yield f"{port}\t{target}"
-    for session in (config.get("Foreground") or {}).values():
-        yield from lines(session)
-
-try:
-    config = json.load(sys.stdin)
-    print("\n".join(lines({} if config is None else config)))
-except (ValueError, TypeError, AttributeError):
-    sys.exit(1)
-' <<<"$status") || {
-    echo "cannot read what tailscale serve status --json printed, so what it serves is unknown; stopping:" >&2
-    echo "$status" >&2
-    exit 1
-  }
-}
-
-# `on PORT`: what `served` has on PORT.
-on() {
-  awk -F '\t' -v port="$1" '$1 == port { print $2 }' <<<"$served"
-}
-
-# `ours PORT`: this run started the serve on PORT.
-ours() {
-  about "$1"
-  [ -f "$record" ] && [ "$(on "$1")" = "/ $BASE" ]
-}
-
-# `free_or_ours PORT...` stops when something this run did not start is served
-# on a PORT, which starting a serve there would replace.
+# `free_or_ours PORT...` reads the serves, and stops when something this run
+# did not start is on a PORT, which starting a serve there would replace.
 free_or_ours() {
   local port taken=""
-  read_serves
+  read_serves || stop
   for port in "$@"; do
     if [ -n "$(on "$port")" ] && ! ours "$port"; then
       taken=1
@@ -99,12 +53,12 @@ free_or_ours() {
       on "$port" >&2
     fi
   done
-  [ -z "$taken" ] || exit 1
+  [ -z "$taken" ] || stop
 }
 
-# `fetch URL FILE` sets `code`, and `problem` when URL gave no whole answer.
+# `fetch URL FILE` sets `problem` when URL gave no whole answer.
 fetch() {
-  rm -f "$2"
+  local code
   problem=""
   code=$(curl -sS -o "$2" -w '%{http_code}' --max-time 60 "$1" 2> "$curl_error") \
     || problem="did not answer: $(paste -sd ' ' "$curl_error")"
@@ -161,29 +115,38 @@ echo "$origins" > "$ORIGIN_FILE"
   || { tail -15 "$EVIDENCE/phone.log" >&2; exit 1; }
 # A page whose stylesheet and icons 404 shows huge icons and dead links on a
 # phone (the first #42 and #54 phone checks, a runserver with no --insecure).
-for path in login/ static/ui/app.css; do
-  fetch "$BASE/$path" "$css"
-  [ -z "$problem" ] || { echo "FAIL $BASE/$path $problem" >&2; exit 1; }
-done
+fetch "$BASE/login/" "$answer"
+[ -z "$problem" ] || { echo "FAIL $BASE/login/ $problem" >&2; exit 1; }
+fetch "$BASE/static/ui/app.css" "$css"
+[ -z "$problem" ] || { echo "FAIL $BASE/static/ui/app.css $problem" >&2; exit 1; }
+# Read again, since the restart gave another program time.  A port that is
+# taken by now stops the run before it starts a serve on the other.
+free_or_ours "${ports[@]}"
+start=()
 for port in "${ports[@]}"; do
-  # Read again: the restart and sudo's prompt give another program time.
+  [ "$(on "$port")" = "/ $BASE" ] || start+=("$port")
+done
+[ ${#start[@]} = 0 ] || ask_root || stop
+for port in "${start[@]}"; do
   free_or_ours "$port"
-  ours "$port" && continue
+  about "$port"
+  # The record comes first, so that a run killed here knows its serve.
+  echo "$scheme://$host $BASE" > "$record"
   "${SUDO[@]}" "$tailscale" serve --bg "$option" "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
-    || { tail -5 "$EVIDENCE/phone.log" >&2; exit 1; }
-  echo "$origin" > "$record"
+    || { tail -5 "$EVIDENCE/phone.log" >&2; stop; }
+  served+=$'\n'"$port"$'\t'"/ $BASE"
 done
 # The first request after tailscale serve starts waits for its certificate:
 # 12.8 s on 2026-11-13.
 status=0
 for port in "${ports[@]}"; do
   about "$port"
-  check "$origin/"
+  check "$scheme://$host/"
   if [ -z "$why" ]; then
-    echo "$name $origin/"
+    echo "$name $scheme://$host/"
   else
     status=3
-    echo "$name-unchecked $origin/ ($why; $(listener "$port"))"
+    echo "$name-unchecked $scheme://$host/ ($why; $(listener "$port"))"
   fi
 done
 exit $status

@@ -35,7 +35,7 @@ The kiosk laptop reaches the server over the tailnet, as #569's checklist serves
 VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 ```
 
-It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. When it cannot check an address from the desktop, it prints `phone-unchecked https://<host>.ts.net/` or `phone-http-unchecked http://<host>.ts.net/` instead, with the reason and what listens on that port, and leaves the serve on. Open that address on the laptop, and post the line with what the laptop showed, with `<host>` in place of the computer's tailnet name. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
+It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. When it cannot check an address from the desktop, it prints `phone-unchecked https://<host>.ts.net/` or `phone-http-unchecked http://<host>.ts.net/` instead, with the reason and what listens on that port, and leaves the serve on. Open that address on the laptop, and post the line with what the laptop showed, with `<host>` in place of the computer's tailnet name, which the line can hold twice. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
 
 Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"`, `rm -f testing/{cookies,debug,output}.curl` (step 6 writes them), and `rm -rf "$tree"` once the log is attached.
 
