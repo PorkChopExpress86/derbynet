@@ -318,14 +318,18 @@ When the package itself is gone, install the version you wrote down again, with 
 sudo apt install PACKAGE=VERSION
 ```
 
-The package's install script ends by reloading nginx. When nginx is stopped, `apt` ends with "E: Sub-process /usr/bin/dpkg returned an error code (1)", and the package is left half installed. Start nginx, and finish the install:
+The package's install script ends by reloading nginx. When nginx is stopped, `apt` ends with "E: Sub-process /usr/bin/dpkg returned an error code (1)", and the install is left unfinished. Start nginx, and finish it:
 
 ```sh
 sudo systemctl start nginx
 sudo dpkg --configure -a
 ```
 
-Then put the folders back from the backup, as above.
+Then put the folders back from the backup, as above, and hold the package again, since a package installed again is not held:
+
+```sh
+sudo apt-mark hold PACKAGE
+```
 
 Once the import is checked, the new server has run a race, and you will not roll back, release the hold, so the package can be removed or upgraded again:
 
@@ -456,7 +460,7 @@ A snapshot leaves out the number of trophies of each class and rank, racer notes
 
 ## What was tried
 
-Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section, the import after it, and a login on the new server with a RaceCoordinator password changed on the old one ran in a Debian 12 container with systemd, by a user with `sudo`, on a `derbynet-server` package built from the project's sources (#826): the hold, with a newer version in the apt repository; the rollback; an upgrade once the hold was released; and the reinstall from a local apt repository, with nginx running and with nginx stopped, each followed by the restore. `docker cp` stood in for the USB drive. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
+Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section, the import after it, and a login on the new server with a RaceCoordinator password changed on the old one ran in a Debian 12 container with systemd, by a user with `sudo`, on a `derbynet-server` package built from the project's sources (#826): the hold, with a newer version in a local apt repository; the rollback; an upgrade once the hold was released, the package's removal, and its reinstall from that repository followed by the restore, each with nginx running and with nginx stopped; and the hold on the reinstalled package. `docker cp` stood in for the USB drive, and a listener on port 80 for a new server on the old server's computer. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
 
 - the Debian section on a real computer or a Raspberry Pi, on another Debian release, or with an older package, such as one named `derbynet`;
 - Several volumes with an image older than 2022-05-29, with its settings folders;
