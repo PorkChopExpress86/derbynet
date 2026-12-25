@@ -105,26 +105,19 @@
             tofile="website/js/adapter.js" overwrite="true"/>
   </target>
 
-  <target name="generated-version.inc">
+  <!-- The revision, the build date and the commit, as properties.  It writes
+       no file, so timer-jar and timer-electron build without website/ (#822).
+       tstamp runs here because timer/build.xml fills timer.html with TODAY
+       before its own init runs tstamp. -->
+  <target name="version-properties">
+      <tstamp/>
+
       <exec executable="git" outputproperty="git-rev-count">
           <arg value="rev-list"/>
           <arg value="HEAD"/>
           <arg value="--count"/>
       </exec>
 
-      <concat destfile="website/inc/generated-version.inc">
-          <propertyresource name="git-rev-count"/>
-      </concat>
-  </target>
-
-  <target name="generated-build-date.inc">
-      <tstamp/>
-      <concat destfile="website/inc/generated-build-date.inc">
-          <propertyresource name="TODAY"/>
-      </concat>
-  </target>
-
-  <target name="generated-commit-hash.inc">
       <exec executable="git" outputproperty="git-hash">
           <arg value="rev-parse"/>
           <arg value="HEAD"/>
@@ -146,7 +139,21 @@
           </filterchain>
       </loadresource>
       <property name="git-dirty" value=""/>
+  </target>
 
+  <target name="generated-version.inc" depends="version-properties">
+      <concat destfile="website/inc/generated-version.inc">
+          <propertyresource name="git-rev-count"/>
+      </concat>
+  </target>
+
+  <target name="generated-build-date.inc" depends="version-properties">
+      <concat destfile="website/inc/generated-build-date.inc">
+          <propertyresource name="TODAY"/>
+      </concat>
+  </target>
+
+  <target name="generated-commit-hash.inc" depends="version-properties">
       <concat destfile="website/inc/generated-commit-hash.inc">
           <propertyresource name="git-hash"/>
           <propertyresource name="git-dirty"/>
@@ -256,14 +263,13 @@
       <copy file="docs/dist/Quick Reference.pdf" tofile="website/quickref.pdf" overwrite="true"/>
   </target>
 
-  <target name="timer-jar" depends="generated"
+  <target name="timer-jar" depends="version-properties, release-series"
           description="Builds the jar file for derby-timer">
       <ant dir="${timer-dir}" target="clean"/>
       <ant dir="${timer-dir}" target="timer-jar"/>
   </target>
 
-  <target name="timer-electron" depends="banner, generated-version.inc,
-                                    generated-build-date.inc, release-series"
+  <target name="timer-electron" depends="version-properties, release-series"
           description="Builds the stand-alone timer application">
       <ant dir="${timer-dir}" target="electron-app"/>
   </target>
