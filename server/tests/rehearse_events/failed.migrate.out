@@ -1,0 +1,10 @@
+PHP config dir /tmp/rehearsal, data dir /tmp/rehearsal: 1 event folders
+no /tmp/rehearsal/config-database.inc: importing every event folder, and marking none active beyond the first event on an empty server
+event 'event': /tmp/rehearsal/event/derbynet.sqlite3: import
+  photo-directory '/var/lib/derbynet/2019/Pack Nimbus/racers': not found: nothing to copy
+  car-photo-directory '/var/lib/derbynet/2019/Pack Nimbus/cars': not found: nothing to copy
+  video-directory '/var/lib/derbynet/2019/Pack Nimbus/videos': not found: nothing to copy
+  logs-directory '/var/lib/derbynet/2019/Pack Nimbus/logs': not found: nothing to copy
+  racers/: /tmp/rehearsal/event/racers, 0 files
+  cars/: /tmp/rehearsal/event/cars, 0 files
+no /tmp/rehearsal/config-roles.inc: keeping the roles this server has

@@ -1,0 +1,73 @@
+racers: PHP 82, Django 82
+racers passed: PHP 82, Django 82
+racers by car number and name: PHP 82, Django 82
+heats scheduled in all: PHP 83, Django 82
+DIFFERS heats scheduled in all: PHP 83, Django 82
+heats raced in all: PHP 82, Django 82
+heats scheduled in Wombat Den 1 round 1: PHP 18, Django 17
+DIFFERS heats scheduled in Wombat Den 1 round 1: PHP 18, Django 17
+heats raced in Wombat Den 1 round 1: PHP 17, Django 17
+heats scheduled in Wombat Den 2
+  racechart: 90001 of 90001 round 1: PHP 17, Django 17
+heats raced in Wombat Den 2
+  racechart: 90001 of 90001 round 1: PHP 17, Django 17
+heats scheduled in Wombat Den 3 round 1: PHP 16, Django 16
+heats raced in Wombat Den 3 round 1: PHP 16, Django 16
+heats scheduled in Wombat Den 4 round 1: PHP 16, Django 16
+heats raced in Wombat Den 4 round 1: PHP 16, Django 16
+heats scheduled in Wombat Den 5 round 1: PHP 16, Django 16
+heats raced in Wombat Den 5 round 1: PHP 16, Django 16
+heats scheduled in Wombat Den 7 round 1: PHP 0, Django 0
+heats raced in Wombat Den 7 round 1: PHP 0, Django 0
+result rows in Wombat Den 1 round 1: PHP 68, Django 68
+DIFFERS result in Wombat Den 1 round 1 heat 1 lane 1: PHP car 90101 time 3.488 place 2, Django car 90101 time 3.656 place 4
+DIFFERS result in Wombat Den 1 round 1 heat 1 lane 2: PHP car 90111 time 3.656 place 4, Django car 90111 time 3.488 place 2
+result rows in Wombat Den 2
+  racechart: 90001 of 90001 round 1: PHP 68, Django 68
+result rows in Wombat Den 3 round 1: PHP 64, Django 64
+result rows in Wombat Den 4 round 1: PHP 64, Django 64
+result rows in Wombat Den 5 round 1: PHP 64, Django 64
+result rows in Wombat Den 7 round 1: PHP 0, Django 0
+standings ladders: PHP 6, Django 6
+standings Wombat Den 1 round 1: PHP 17 rungs, Django 17 rungs
+DIFFERS standings Wombat Den 1 round 1 rung 2: PHP cars 90101, Django cars 90111
+DIFFERS standings Wombat Den 1 round 1 rung 4: PHP cars 90111, Django cars 90101
+standings Wombat Den 2
+  racechart: 90001 of 90001 round 1: PHP 17 rungs, Django 17 rungs
+standings Wombat Den 3 round 1: PHP 16 rungs, Django 16 rungs
+standings Wombat Den 4 round 1: PHP 16 rungs, Django 16 rungs
+standings Wombat Den 5 round 1: PHP 16 rungs, Django 16 rungs
+standings full field: PHP 82 rungs, Django 82 rungs
+DIFFERS standings full field rung 5: PHP cars 90262, Django cars 90111
+DIFFERS standings full field rung 6: PHP cars 90358, Django cars 90262
+DIFFERS standings full field rung 7: PHP cars 90101, Django cars 90358
+DIFFERS standings full field rung 11: PHP cars 90111, Django cars 90445
+DIFFERS standings full field rung 12: PHP cars 90445, Django cars 90101
+awards: PHP 3, Django 3
+award Loudest Paint 1 (overall): PHP car 90101, Django car 90101
+award Loudest Paint 2 (Wombat Den 1): PHP none, Django none
+award Loudest Paint 3 (Wombat Den 3 subgroup Marmot Rank 3): PHP none, Django none
+speed awards: PHP 18, Django 18
+speed award place 1 Wombat Den 1: PHP car 90126, Django car 90126
+speed award place 1 Wombat Den 2
+  racechart: 90001 of 90001: PHP car 90262, Django car 90262
+speed award place 1 Wombat Den 3: PHP car 90358, Django car 90358
+speed award place 1 Wombat Den 4: PHP car 90514, Django car 90514
+speed award place 1 Wombat Den 5: PHP car 90420, Django car 90420
+speed award place 1 overall: PHP car 90514, Django car 90514
+speed award place 2 Wombat Den 1: PHP car 90101, Django car 90111
+DIFFERS speed award place 2 Wombat Den 1: PHP car 90101, Django car 90111
+speed award place 2 Wombat Den 2
+  racechart: 90001 of 90001: PHP car 90247, Django car 90247
+speed award place 2 Wombat Den 3: PHP car 90363, Django car 90363
+speed award place 2 Wombat Den 4: PHP car 90504, Django car 90504
+speed award place 2 Wombat Den 5: PHP car 90445, Django car 90445
+speed award place 2 overall: PHP car 90420, Django car 90420
+speed award place 3 Wombat Den 1: PHP car 90131, Django car 90131
+speed award place 3 Wombat Den 2
+  racechart: 90001 of 90001: PHP car 90217, Django car 90217
+speed award place 3 Wombat Den 3: PHP car 90318, Django car 90318
+speed award place 3 Wombat Den 4: PHP car 90515, Django car 90515
+speed award place 3 Wombat Den 5: PHP car 90450, Django car 90450
+speed award place 3 overall: PHP car 90504, Django car 90504
+event-parity: differences found
