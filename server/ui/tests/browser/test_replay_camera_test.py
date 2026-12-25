@@ -928,8 +928,9 @@ SLOW_CAMERA = """(() => {
 # before the page's own `on_done`. The first time it sends the second REPLAY,
 # with a post-roll of its own. `clip_ends` keeps what each end saw: the
 # page's state, the camera that is open, whether the clip had been on for its
-# whole length (by the animation frames' own times, so exact on a busy page),
-# and whether the page's `on_done` left the ring empty.
+# whole length, and whether the page's `on_done` left the ring empty. The
+# length goes by the animation frames' own times, as the page's playback does,
+# so a busy page changes nothing; the 1 ms is for rounding between the clocks.
 SECOND_REPLAY_AS_THE_FIRST_ENDS = """(post_roll_ms) => {
   const ring = g_recorder;
   const playback = ring.playback;
@@ -977,14 +978,14 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
 
     The ring starts again empty there, so the second clip holds only what
     its own post-roll records, and a page busy for all of a 500 ms one
-    recorded nothing (#890). The second post-roll is 3000 ms: three times
-    the longest gap between two reads of the ring that #756 saw on a loaded
-    page, 988 ms (circular-frame-buffer.js), 3 * 988 = 2964.
-
-    A clip of 3000 ms at 30 fps is 90 frames. The slowest showing #890 saw
-    under load took 14.73 s for 47 frames, so 90 take 14.73 / 47 * 90 =
-    28.2 s, and the wait for the clip's end is 60 s: 60 - 28.2 = 31.8 s of
-    slack."""
+    recorded nothing (#890). The second post-roll is 3000 ms: the longest
+    stall #890's probe saw on a loaded page, plus the longest the ring took
+    to keep a frame once it started again, plus over 500 ms of slack. The
+    wait for the clip's end is 60 s, four times the longest that probe saw a
+    clip with a 3000 ms post-roll take to show, so three quarters of it is
+    slack. The wait for that clip to start is 60 s too: it covers the showing
+    of the first clip, which is shorter, and the post-roll. The probe and
+    what it printed are in #890's pull request."""
     RaceSettings.objects.filter(event=event).update(
         replay_num_showings=1,
         replay_rate=100,
@@ -1000,7 +1001,9 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
     page.evaluate(SECOND_REPLAY_AS_THE_FIRST_ENDS, 3000)
     page.evaluate("handle_replay_message('REPLAY 1000 1 100')")
     page.wait_for_function(
-        "g_last_clip.root == 'Wolves_Round1_Heat06' && g_last_clip.frames !== undefined"
+        "g_last_clip.root == 'Wolves_Round1_Heat06'"
+        " && g_last_clip.frames !== undefined",
+        timeout=60000,
     )
     expect(page.locator("#replay")).to_have_attribute(
         "data-replay-state", "setup", timeout=60000
