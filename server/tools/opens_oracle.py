@@ -151,17 +151,20 @@ def load_tool(repo):
     return module
 
 
-def imported_files(server, rel):
-    """The server/ .py files `rel` imports, at any depth and inside
-    functions too: the oracle's own graph, not affected-tests'. A relative
-    import is not followed."""
-    seen, todo = set(), [rel]
+def imported_files(server, *rels):
+    """The server/ .py files that `rels` import, at any depth and inside
+    functions too: the oracle's own graph, not affected-tests'."""
+    seen, todo = set(), list(rels)
     while todo:
-        for node in ast.walk(ast.parse((server / todo.pop()).read_text())):
+        rel = todo.pop()
+        package = ".".join(Path(rel).parts[:-1])
+        for node in ast.walk(ast.parse((server / rel).read_text())):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level:
-                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                name = "." * node.level + (node.module or "")
+                name = importlib.util.resolve_name(name, package)
+                names = [name] + [f"{name}.{a.name}" for a in node.names]
             else:
                 continue
             for name in names:

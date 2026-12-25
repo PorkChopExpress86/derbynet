@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from core.models import RaceSettings
 from media.models import PhotoRotation
 from roster.models import Racer
+from tools.race_day_screens import LANDSCAPE, PORTRAIT, placeholders
 from ui.tests.browser.conftest import (
     assert_accessible,
     dismiss_toasts,
@@ -28,7 +29,6 @@ from ui.tests.browser.test_checkin import CAR_PHOTO, open_checkin, take_photo
 from ui.tests.browser.test_checkin import card as checkin_card
 from ui.tests.race import add_racers
 
-HEADSHOTS = Path(__file__).resolve().parents[4] / "testing" / "data" / "headshots"
 FAILED_UPLOAD = r"Failed to load resource: the server responded with a status of 503"
 # How long the bulk upload test holds the retried file's request, and how
 # long it waits for the uploads, the retry's included, to finish (#565).
@@ -663,6 +663,7 @@ def test_a_missing_folder_hides_upload(login, event, folders):
 @pytest.mark.sizes("phone", reason="this acceptance check is at 390x844")
 def test_take_photo_from_a_racer_card(login, event, folders):
     racer = add_racers(event, "Scouts", 1, 101)[0]
+    [photo] = placeholders(folders, [("Scouts1", "Racer")])
     page = login("RaceCrew")
     open_photos(page)
     card(page, racer).get_by_role(
@@ -670,7 +671,7 @@ def test_take_photo_from_a_racer_card(login, event, folders):
     ).click()
     capture = sheet(page).locator('[data-photo-sheet="head"]')
     expect(capture).to_be_visible()
-    capture.locator("[data-pick]").set_input_files(str(min(HEADSHOTS.glob("*.jpg"))))
+    capture.locator("[data-pick]").set_input_files(str(photo))
     expect(capture.locator("[data-preview]")).to_be_visible()
     capture.get_by_label("Autocrop to the face").uncheck()
     capture.get_by_role("button", name="Save photo").click()
@@ -690,10 +691,13 @@ def test_take_photo_from_a_racer_card(login, event, folders):
 def test_screenshots_and_accessibility(login, event, folders):
     racers = add_racers(event, "Scouts", 4, 101)
     add_racers(event, "Siblings", 2, 201)
-    for n, path in enumerate(sorted(HEADSHOTS.glob("*.jpg"))[:4]):
-        (folders / "racers" / path.name).write_bytes(path.read_bytes())
-        if n < 2:
-            Racer.objects.filter(pk=racers[n].pk).update(headshot=path.name)
+    photos = placeholders(
+        folders / "racers",
+        [(racer.first_name, racer.last_name) for racer in racers],
+        (PORTRAIT, LANDSCAPE, PORTRAIT, PORTRAIT),
+    )
+    for racer, photo in zip(racers[:2], photos, strict=False):
+        Racer.objects.filter(pk=racer.pk).update(headshot=photo.name)
     Racer.objects.filter(pk=racers[2].pk).update(headshot="gone.jpg")
     page = open_photos(login("RaceCrew"))
     shoot(page, "photos-racer-list")
