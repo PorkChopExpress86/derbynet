@@ -316,6 +316,7 @@ body[data-thumbnail] .k-row[hidden] { display: grid !important; }
 .k-wanted h2 { margin: 0 0 .6vh; padding: .4vh 1vw; border-radius: .8vh; background: var(--k-accent); color: var(--k-accent-ink); font-size: 1.3em; text-align: center; }
 .k-wanted ul { list-style: none; margin: 0; padding: 0; }
 .k-wanted li { padding: .2vh 1vw; overflow-wrap: anywhere; animation: k-fade 400ms both; }
+.k-wanted li.k-kept { animation: none; }
 
 /* ----- awards ---------------------------------------------------------------- */
 .k-award { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2vh; }

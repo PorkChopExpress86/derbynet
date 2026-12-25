@@ -1,5 +1,5 @@
 // What every kiosk page shares (#52): the kiosk poll, the content polls,
-// the one entry point that runs them at once, the replay handshake and the
+// the event stream that runs them early, the replay handshake and the
 // lost-contact banner.
 //
 // - The kiosk poll is `KioskPoller` of website/js/kiosk-poller.js: every 5 s
@@ -11,9 +11,14 @@
 //   with the interval its PHP page polls at, cited where each page calls
 //   it: `after` queues the next fetch `ms` after each reply
 //   (now-racing-poller.js:33-43); `every` runs on a fixed timer.
-// - `kioskNudge()` runs the kiosk poll and every content poll at once. #56
-//   calls it when the push stream says something changed (D21, ADR-15); a
-//   browser with no EventSource keeps the polls above.
+// - The page listens to `/events` (#818), which says that something it
+//   polls for changed (D21, ADR-15, #820): a `kiosk` notice runs the kiosk
+//   poll, and a `race` notice the content polls, but for one registered with
+//   `{notices: false}`. A notice carries no data, and the polls above go on
+//   as they are, so a page with no stream, or a browser with no
+//   EventSource, only hears later.
+// - `kioskNudge()` runs the kiosk poll and every content poll at once, for
+//   the tests.
 // - `Kiosk.paused` holds the content polls: each queues its next turn and
 //   fetches nothing until it clears. Only the now-racing pages set it,
 //   through a replay (kiosk-now-racing.js, D137); the other pages run
@@ -109,14 +114,26 @@
     });
   }
 
+  // A notice asks beside the 5 s timer, so two of these can be out at once.
+  // The page takes no reply that was asked for before one it took already,
+  // but for its reload, which the server says in one reply alone.
+  var asked = 0;
+  var taken = 0;
+
   Kiosk.pollKiosk = function () {
     if (!config.address) return Promise.resolve();
+    var turn = ++asked;
     return Kiosk.action({query: 'poll.kiosk', address: config.address}).then(function (data) {
+      var setting = data['kiosk-setting'];
+      if (turn < taken) {
+        if (setting.reload) reload();
+        return;
+      }
+      taken = turn;
       if (data.cease) {
         location.href = config.home;
         return;
       }
-      var setting = data['kiosk-setting'];
       setName(setting.name);
       if (setting.page !== config.loaded || setting.reload) {
         reload();
@@ -129,9 +146,14 @@
     }).catch(function () {});
   };
 
-  // Register a content poll. `fetch` returns a promise (or nothing).
-  Kiosk.poll = function (fetchFn, ms, mode) {
-    var poll = {fetch: fetchFn, ms: ms, mode: mode || 'after', timer: 0, busy: false};
+  // Register a content poll. `fetch` returns a promise (or nothing). With
+  // `{notices: false}` as `options`, no notice of the stream runs it.
+  Kiosk.poll = function (fetchFn, ms, mode, options) {
+    var poll = {
+      fetch: fetchFn, ms: ms, mode: mode || 'after', timer: 0, busy: false,
+      notices: !options || options.notices !== false,
+      again: false,  // a notice came while it was out
+    };
     polls.push(poll);
     if (poll.mode === 'every') {
       poll.timer = setInterval(function () { run(poll); }, ms);
@@ -152,15 +174,67 @@
       return;
     }
     poll.busy = true;
-    var done = function () { poll.busy = false; queue(poll); };
+    var done = function () {
+      poll.busy = false;
+      if (poll.again) {
+        poll.again = false;
+        run(poll);
+      } else {
+        queue(poll);
+      }
+    };
     Promise.resolve().then(poll.fetch).then(done, done);
   }
 
-  // The one entry point: fetch every poll endpoint now.
+  // Fetch every poll endpoint now.
   window.kioskNudge = function () {
     Kiosk.pollKiosk();
     polls.forEach(run);
   };
+
+  // A `race` notice. The reply of a poll that is out may have been read
+  // before the change, so that poll runs once more after it, however many
+  // notices came.
+  function runForNotice(poll) {
+    if (!poll.notices) return;
+    if (poll.busy) poll.again = true;
+    else run(poll);
+  }
+
+  // The browser reconnects a stream that dropped by itself. It gives up on
+  // a reply that is no event stream, such as nginx's 502 or the 204 of a
+  // server that cannot stream, and the page then opens a new one after
+  // REOPEN_MS and up to as long again, at random, so that ten kiosks do not
+  // come back together. No banner: the polls tell whether the server answers.
+  var REOPEN_MS = 5000;
+
+  function listen() {
+    if (!window.EventSource) return;
+    // The last token of each topic. A new one is only different, not larger:
+    // an event switch can make it smaller.
+    var tokens = {};
+    var stream = new EventSource(
+      config.events + '?topics=' + (config.address ? 'kiosk,race' : 'race'));
+
+    function on(topic, act) {
+      stream.addEventListener(topic, function (e) {
+        if (tokens[topic] === e.data) return;
+        tokens[topic] = e.data;
+        act();
+      });
+    }
+
+    // The server sends every topic's token on each connection, and the first
+    // ones all count as new, whatever they say: a change made while the page
+    // was not connected brought no notice.
+    stream.onopen = function () { tokens = {}; };
+    on('kiosk', Kiosk.pollKiosk);
+    on('race', function () { polls.forEach(runForNotice); });
+    stream.onerror = function () {
+      if (stream.readyState !== EventSource.CLOSED) return;
+      setTimeout(listen, REOPEN_MS + Math.random() * REOPEN_MS);
+    };
+  }
 
   Kiosk.start = function () {
     polls.forEach(run);
@@ -220,5 +294,6 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     if (config.address) setInterval(Kiosk.pollKiosk, 5000);
+    listen();
   });
 }());

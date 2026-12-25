@@ -18,6 +18,7 @@ import pytest
 from django.core.signals import request_started
 from playwright.sync_api import Error, Route, expect
 
+from tools.network_changed import STREAM_ENDED
 from ui.tests.browser import conftest
 from ui.tests.browser.conftest import (
     BLOCKED,
@@ -28,9 +29,10 @@ from ui.tests.browser.conftest import (
     font_config,
     stop_timers,
 )
-from ui.tests.browser.helpers import pause_clock_at
+from ui.tests.browser.helpers import pause_clock_at, wait_until
 from ui.tests.browser.renderer_guard import RendererGuard, renderers
 from ui.tests.browser.tab_closing import after_the_stop, at_the_server
+from ui.tests.event_streams import readers
 
 
 def test_an_aborted_htmx_request_is_no_page_error(page, page_errors, event):
@@ -477,8 +479,8 @@ NAVIGATES_AFTER_THE_STOP = """if (location.search == '?nav') {
 
 @pytest.mark.parametrize("how", ["href", "reload"])
 def test_close_tab_closes_a_tab_whose_reply_navigates(page, event, how):
-    """A reply's handler can reload the page or set `location.href`, as
-    kiosk.js does on a `poll.kiosk` reply (kiosk.js:103, kiosk.js:116), and
+    """A reply's handler can reload the page or set `location.href`
+    (kiosk.js's `Kiosk.pollKiosk` has both), and
     the new document sends afresh. Here the reply to the fetch out at the
     stop navigates, and each new document keeps sending. When `close_tab`
     returns, the server has no request of the tab in hand, and none arrives
@@ -1371,16 +1373,6 @@ def test_the_collection_hook_runs_the_harness_check():
     here = Path(conftest.__file__).parent
     with pytest.raises(pytest.UsageError, match=r"^test_b\.py::t lost "):
         conftest.pytest_collection_modifyitems([collected(here / "test_b.py", "page")])
-
-
-def wait_until(page, check, what):
-    """Wait until `check()` holds, reading Playwright's events every 20 ms,
-    for at most `InFlight.TIMEOUT_MS`."""
-    for _ in range(InFlight.TIMEOUT_MS // 20):
-        if check():
-            return
-        page.wait_for_timeout(20)
-    raise AssertionError(f"{what} not within {InFlight.TIMEOUT_MS} ms")
 
 
 class Sent:
@@ -2658,3 +2650,308 @@ def test_the_settle_runs_inside_the_renderer_guards_bound(monkeypatch, body):
             call_hook(page, RuntimeError("the test's own"))
     assert seen == ["bound", "settle", "end"]
     assert bounds == [f"{conftest.SETTLE_BOUND_S} s, the settle"]
+
+
+# ----- event streams (#820) -----
+
+EVENTS = "**/events?*"
+
+# Opens an `EventSource` on `/events`, as a kiosk page does.
+OPEN_STREAM = "() => { window.stream = new EventSource('/events?topics=race'); }"
+CLOSED = "stream.readyState === 2"
+
+
+def open_stream(frame):
+    """Open a stream in `frame`, a page or a frame of one, and wait until the
+    server has answered it."""
+    frame.evaluate(OPEN_STREAM)
+    frame.wait_for_function("stream.readyState === EventSource.OPEN")
+
+
+def streams_asked_for(page) -> list[str]:
+    """The URL of each stream the page's context asks for from now on."""
+    urls = []
+    page.context.on(
+        "request",
+        lambda r: r.resource_type == InFlight.STREAM and urls.append(r.url),
+    )
+    return urls
+
+
+def frame_of(page, url):
+    """`/login/` with a frame on `url`, which it returns once it has loaded."""
+    page.goto("/login/")
+    page.evaluate(
+        """url => new Promise((done) => {
+          const frame = document.createElement('iframe');
+          frame.name = 'inner';
+          frame.onload = done;
+          frame.src = url;
+          document.body.append(frame); })""",
+        url,
+    )
+    return page.frame("inner")
+
+
+def test_an_open_stream_is_no_request_in_flight(page, event):
+    page.goto("/login/")
+    open_stream(page)
+
+    assert page.in_flight.drain(page) == []
+
+    # one read: the drain neither closes the stream nor waits for its end.
+    assert page.evaluate("stream.readyState") == 1
+
+
+@pytest.mark.parametrize(
+    "before, after, error",
+    [
+        ([], "a-request", True),
+        ([], "the-test-s-end", True),
+        ([same(A + "#x")], "a-request", True),
+        ([failed(B)], "a-request", True),
+        ([new(A)], "a-request", False),
+        ([], "a-navigation", False),
+        ([], "its-frame-goes", False),
+    ],
+    ids=[
+        "it-stays",
+        "it-stays-to-the-end",
+        "it-moves-to-a-fragment",
+        "its-navigation-failed",
+        "a-new-document-came-first",
+        "a-navigation-comes-next",
+        "its-frame-goes",
+    ],
+)
+def test_a_cut_stream_is_an_error_only_while_its_document_stays(before, after, error):
+    """The orders in which its document can go, `before` and `after` the
+    failure. A frame's next document can ask for its own files before
+    Chromium fails the last one's stream."""
+    in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
+    gone = []
+    frame = _Fake(url=A, is_detached=lambda: bool(gone))
+
+    def request(kind, navigation=False):
+        return _Fake(
+            resource_type=kind,
+            url=A,
+            headers={},
+            frame=frame,
+            redirected_from=None,
+            is_navigation_request=lambda: navigation,
+        )
+
+    in_flight.moved(frame, new(A))
+    stream = request(InFlight.STREAM)
+    in_flight.sent(stream)
+    for event in before:
+        in_flight.moved(frame, event)
+    reported = []
+
+    in_flight.stream_cut(stream, lambda: reported.append("cut"))
+    if after == "a-request":
+        in_flight.sent(request("fetch"))
+    elif after == "a-navigation":
+        in_flight.sent(request("document", navigation=True))
+    elif after == "its-frame-goes":
+        gone.append(True)
+    in_flight.report_held()
+
+    assert reported == (["cut"] if error else [])
+
+
+# How a page takes its stream with it, or a frame of the page its own. The
+# frame's pages are a kiosk's, which the server lets a page frame.
+FRAMED = "/kiosk.php?page=kiosks/welcome.kiosk"
+LEAVES_ITS_STREAM = {
+    "reload": lambda page: page.reload(),
+    "goto": lambda page: page.goto("/login/?next"),
+    "by-its-script": lambda page: page.evaluate(
+        "() => { setTimeout(() => location.assign('/login/?next')); }"
+    ),
+}
+
+
+@pytest.mark.parametrize("how", LEAVES_ITS_STREAM)
+def test_a_stream_a_page_leaves_is_no_page_error(page, page_errors, event, how):
+    page.goto("/login/")
+    open_stream(page)
+    page.evaluate("window.old = true")
+
+    LEAVES_ITS_STREAM[how](page)
+
+    page.wait_for_function("!window.old")
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+@pytest.mark.parametrize("around", [True, False], ids=["with-its-page", "alone"])
+def test_a_stream_a_frame_leaves_is_no_page_error(page, page_errors, event, around):
+    """The replay page holds a kiosk in a frame. WebKit cuts the frame's
+    stream as the page around it leaves, and both engines as the frame goes
+    on alone."""
+    frame = frame_of(page, FRAMED)
+    open_stream(frame)
+
+    if around:
+        page.goto("/login/?next")
+        assert frame.is_detached()
+    else:
+        frame.goto(FRAMED + "&next")
+
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+def test_a_stream_the_page_closes_is_a_page_error(page, page_errors, event):
+    """The same failure text as a stream its page left, but the page stays:
+    its next request, no navigation, reports it."""
+    page.goto("/login/")
+    open_stream(page)
+
+    with page.expect_event("requestfailed"):
+        page.evaluate("stream.close()")
+    page.evaluate("() => { fetch('/login/').catch(() => {}); }")
+
+    wait_until(page, lambda: page_errors.errors, "the page error")
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [
+        f"request failed: {origin}/events?topics=race net::ERR_ABORTED"
+    ]
+    page_errors.errors.clear()
+
+
+@pytest.mark.parametrize("status", [204, 502])
+def test_a_stream_the_server_refuses_is_a_page_error(page, page_errors, event, status):
+    """Also when the page leaves next, which WebKit's failure of such a
+    request reads as."""
+    page.route(EVENTS, lambda route: route.fulfill(status=status))
+    page.goto("/login/")
+    with page.expect_console_message(lambda m: "event stream refused" in m.text):
+        page.evaluate(OPEN_STREAM)
+
+    page.goto("/login/?next")
+
+    origin = page.url.rsplit("/", 2)[0]
+    refused = f"console: event stream refused: {origin}/events?topics=race"
+    assert refused in page_errors.errors
+    page_errors.errors.clear()
+
+
+def test_a_stream_the_server_ends_is_a_page_error(page, page_errors, event):
+    """The network's own events say that the request finished. A load run
+    lost to a changed network is run again only if `network_changed.py`
+    reads this line."""
+    ends = {"content_type": "text/event-stream", "body": "retry: 60000\n\n"}
+    page.route(EVENTS, lambda route: route.fulfill(**ends))
+    page.goto("/login/")
+    with page.expect_console_message(lambda m: "event stream ended" in m.text):
+        page.evaluate(OPEN_STREAM)
+
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [
+        f"console: event stream ended: {origin}/events?topics=race"
+    ]
+    assert STREAM_ENDED.fullmatch(repr(page_errors.errors[0]))
+    page_errors.errors.clear()
+
+
+def test_a_stream_the_network_drops_is_a_page_error(page, page_errors, event):
+    page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
+    page.route(EVENTS, lambda route: route.abort())
+    page.goto("/login/")
+    with page.expect_event("requestfailed"):
+        page.evaluate(OPEN_STREAM)
+    # The browser would try again in a few seconds.
+    page.evaluate("stream.close()")
+
+    text = ABORT_TEXTS[engine(page)]["failed"]
+    origin = page.url.rsplit("/", 2)[0]
+    both = {
+        f"request failed: {origin}/events?topics=race {text}",
+        f"console: event stream ended: {origin}/events?topics=race",
+    }
+    wait_until(page, lambda: len(page_errors.errors) == 2, "the page errors")
+    assert set(page_errors.errors) == both
+    page_errors.errors.clear()
+
+
+@pytest.mark.parametrize("framed", [False, True], ids=["page", "frame"])
+def test_the_settle_closes_a_stream_and_opens_no_other(
+    page, page_errors, event, framed
+):
+    """A kiosk page would open a new stream 5 to 10 s after it lost one."""
+    frame = page
+    if framed:
+        frame = frame_of(page, FRAMED)
+    else:
+        page.goto("/login/")
+    asked = streams_asked_for(page)
+    open_stream(frame)
+    before = [*asked]
+    assert before
+
+    with page.expect_event("requestfailed", lambda r: "/events" in r.url):
+        assert _settle(page) == []
+
+    # one read: the settle closed it before it returned.
+    assert frame.evaluate(CLOSED)
+    frame.evaluate(OPEN_STREAM)
+    page.wait_for_timeout(300)
+    assert asked == before
+    page.in_flight.report_held()
+    assert page_errors.errors == []
+
+
+def test_close_tab_closes_a_stream_and_opens_no_other(page, event):
+    page.goto("/login/")
+    tab = page.context.new_page()
+    tab.goto("/login/")
+    asked = streams_asked_for(page)
+    open_stream(tab)
+    before = [*asked]
+    assert before
+    found = []
+    close = tab.close
+
+    def look_and_close():
+        # one read: `close_tab` has stopped the tab, and closes it next.
+        found.append(tab.evaluate(CLOSED))
+        tab.evaluate(OPEN_STREAM)
+        tab.wait_for_timeout(300)
+        close()
+
+    tab.close = look_and_close
+    close_tab(page, tab)
+
+    assert found == [True]
+    assert asked == before
+    assert page.in_flight.closed_with == []
+
+
+def test_a_tab_closed_with_its_stream_open_left_no_request_out(page, event):
+    page.goto("/login/")
+    tab = page.context.new_page()
+    tab.goto("/login/")
+    open_stream(tab)
+
+    tab.close()
+
+    assert page.in_flight.closed_with == []
+
+
+def test_a_test_s_streams_end_before_the_flush(page, event):
+    """The browser has closed the stream, and the server would find out only
+    at a later write."""
+    page.goto("/login/")
+    open_stream(page)
+    page.goto("/login/?next")
+    assert len(readers()) == 1
+
+    fixture = conftest._database.__wrapped__(None, None)
+    next(fixture)
+    with pytest.raises(StopIteration):
+        next(fixture)
+
+    assert readers() == []

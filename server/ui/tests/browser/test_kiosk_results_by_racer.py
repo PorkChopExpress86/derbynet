@@ -24,6 +24,10 @@ from ui.tests.browser.helpers import pause_clock_at
 from ui.tests.browser.test_kiosk_pages import day, open_kiosk  # noqa: F401
 from ui.tests.race import run_heat
 
+# These tests run the page's clock by hand and count its requests, and a
+# notice of the event stream sends one with no clock (#820).
+pytestmark = pytest.mark.usefixtures("no_stream")
+
 PAUSED_AT = datetime(2026, 11, 9, 12, 0, 0)
 # Past kiosk.js's `GIVE_UP_MS`, after which the page aborts a request
 # (`test_the_page_gives_a_poll_up_between_14_and_16_s`).

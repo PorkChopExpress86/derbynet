@@ -20,7 +20,7 @@ Preconditions:
 
 - **Idle.** Open `/kiosk.php` in a new tab. It shows a large random name (for example `great stage`), the window size, and the address.
 - **Assign.** In the coordinator tab, open `/kiosk-dashboard.php`. The new kiosk is listed. Choose a page for it, for example `Now Racing`.
-- **Switch.** Select the kiosk tab and wait up to 5 s, the poll interval. The kiosk shows the chosen page.
+- **Switch.** Select the kiosk tab and wait. The kiosk shows the chosen page within 1 s where the server sends the event stream, and within 5 s, the poll interval, where it does not.
 - **Proof.** Screenshot the kiosk before and after, and the dashboard row.
 
 ## Driving it with bin/drive
@@ -29,6 +29,6 @@ Preconditions:
 
 ## Gotchas
 
-- The kiosk polls every 5 s. Wait for it before asserting. ADR-15 asks the Django port for under 1 s.
+- PHP's kiosk, and Django's with no event stream, polls every 5 s. Wait that long before asserting.
 - `/awards-presentation.php` alerts `There are NO kiosks ready for award presentation` until a kiosk shows the awards page.
 - A kiosk tab in the background is throttled and may miss a poll. Select it before waiting.

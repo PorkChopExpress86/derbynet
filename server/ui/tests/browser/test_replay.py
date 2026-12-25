@@ -1616,6 +1616,7 @@ def test_a_ring_video_given_its_stream_again_gives_up_no_live_track(login, event
     assert page.evaluate("window.live_give_ups") == []
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, event):
     """#52, #494: now-racing inside the replay page stops polling on
     `replay-started` and keeps heat 1 on the board; no animation pauses
@@ -1654,6 +1655,7 @@ def test_now_racing_lingers_through_a_replay_and_lands_again_after_it(login, eve
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.usefixtures("no_stream")
 def test_now_racing_columns_take_the_next_lineup_at_the_first_poll_after_a_replay(
     login, event
 ):
@@ -1674,6 +1676,7 @@ def test_now_racing_columns_take_the_next_lineup_at_the_first_poll_after_a_repla
 
 
 @pytest.mark.sizes("desktop", reason="the kiosk is a TV")
+@pytest.mark.usefixtures("no_stream")
 def test_a_poll_reply_that_lands_during_a_replay_is_applied(login, event):
     """#494: a `query=poll` reply still out when `replay-started` comes is
     applied, so heat 2's lineup shows during the replay, since PHP's
