@@ -20,6 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from tests import file_kinds
+from tests.file_kinds import server_tests
+
 SERVER = Path(__file__).resolve().parents[1]
 SCRIPT = SERVER / "tools" / "source-checks.sh"
 SIGN = re.compile(r"^import ast\b|\.rglob\(", re.M)
@@ -62,12 +65,20 @@ def test_every_listed_test_exists():
     assert sorted(p for p in listed() if not (SERVER / p).is_file()) == []
 
 
+def test_the_tests_listed_leave_out_the_packages_installed_there(tmp_path, monkeypatch):
+    """CI's runner has server/.venv, whose packages carry tests of their own."""
+    for name in ("app/tests", ".venv/lib", "node_modules/x"):
+        (tmp_path / "server" / name).mkdir(parents=True)
+        (tmp_path / "server" / name / "test_a.py").touch()
+    monkeypatch.setattr(file_kinds, "ROOT", tmp_path)
+    assert server_tests() == [tmp_path / "server/app/tests/test_a.py"]
+
+
 def test_every_module_that_reads_the_source_is_run_or_exempt():
     signed = {
         str(path.relative_to(SERVER))
-        for path in SERVER.rglob("test_*.py")
-        if not {".venv", "node_modules", "browser"}
-        & set(path.relative_to(SERVER).parts)
+        for path in server_tests()
+        if "browser" not in path.relative_to(SERVER).parts
         and SIGN.search(path.read_text())
     }
     missing = signed - listed() - set(EXEMPT)

@@ -61,6 +61,10 @@ its span, which can hold a newline, printed on one line; the line printed
 is the span's first. A loop whose header touches an added line gets a
 mutant whose body never runs: a `while` its condition made False, a `for`
 its iterable made `()` (#345's scanner loop survived `break` in review).
+A call made as a statement, `self._woken.notify_all()` or `await f()`, is
+taken out (made `pass`), outside the test modules: #818's was on no list, and
+review found that every test passed without it. One that only prints, or adds
+an argument to a parser or a folder to `sys.path`, is left in (CALLS_LEFT_IN).
 The rest is read one line at a time, so a JavaScript call or condition that
 spans lines, a ternary, and a condition in a `while`, a `return` or an
 arrow function outside `.filter()` are left out, and so is every branch
@@ -764,6 +768,27 @@ def bounds(tree: ast.AST, text: str, at, touches) -> list[tuple]:
     return out
 
 
+# Calls whose result nobody reads and no test is owed: the last name of each.
+CALLS_LEFT_IN = {"print", "add_argument"}
+
+
+def statement_calls(tree: ast.AST) -> list[ast.Expr]:
+    """Each statement that is a call alone, awaited or not, its parentheses
+    included."""
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Expr):
+            continue
+        call = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if not isinstance(call, ast.Call):
+            continue
+        name = ast.unparse(call.func)
+        if name.rpartition(".")[2] in CALLS_LEFT_IN or name.startswith("sys.path."):
+            continue
+        found.append(node)
+    return found
+
+
 def python_conditions(
     text: str, added: set[int], test: bool = False
 ) -> list[tuple[int, str, str, str, tuple[int, int]]]:
@@ -778,14 +803,14 @@ def python_conditions(
     def at(line: int, col: int) -> int:
         return ast_offset(lines, starts, line, col)
 
-    def entry(node: ast.expr, kind: str, new: str):
+    def entry(node: ast.expr | ast.Expr, kind: str, new: str):
         span = (
             at(node.lineno, node.col_offset),
             at(node.end_lineno, node.end_col_offset),
         )
         return (node.lineno, kind, text[span[0] : span[1]], new, span)
 
-    def touches(node: ast.expr) -> bool:
+    def touches(node: ast.expr | ast.Expr) -> bool:
         return any(n in added for n in range(node.lineno, node.end_lineno + 1))
 
     tests, ops, loops = [], [], []
@@ -822,6 +847,9 @@ def python_conditions(
             if id(node) not in true_in_assert:
                 out.append(entry(node, "operand", "True"))
             out.append(entry(node, "operand", "False"))
+    if not test:
+        calls = filter(touches, statement_calls(tree))
+        out += [entry(node, "call", "pass") for node in calls]
     out += bounds(tree, text, at, touches)
     # A loop's body that never runs (#345 retro); a `while` has it above.
     for node in loops:

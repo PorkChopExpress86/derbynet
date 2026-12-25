@@ -17,10 +17,10 @@ Steps 2 and 6 rank findings this way:
 
 ## Several tickets at once
 
-Run tickets side by side only when `plan/bin/ticket-overlap` names no path their Scope and References share, which its exit 0 says; a pair it names, with exit 1, waits for the first to merge. #724 ran beside #723, which it shares `replay.js` with, after the lead's `grep -vE '^#[0-9]+ '` dropped the pair's line and the tool then exited 0 (#724 retro). In the session retro of 2026-11-24, #499 ran beside #494, and #500 and #501 waited on #499 for `server/racing/services` and the heat-intermission model. Once each draft PR is open, `plan/bin/pr-overlap <pr or branch>` (Code review, step 1) checks the files the PRs change.
+Run tickets side by side only when `plan/bin/ticket-overlap` names no path their Scope and References share, which its exit 0 says; a pair it names, with exit 1, waits for the first to merge. Read its exit code, not a filtered print: #724 ran beside #723, which shares `replay.js` with it, after the lead's `grep` dropped the pair's line (#724 retro). Once each draft PR is open, `plan/bin/pr-overlap <pr or branch>` (Code review, step 1) checks the files the PRs change.
 
 - Each ticket gets its own worktree and its own `DERBYNET_TEST_PREFIX`.
-- Hand-off runs share the one load lock (`tools/hold-load-lock.sh`), so the second ticket's hand-off queues behind the first.
+- Every heavy step of a ticket takes its turn through `plan/bin/heavy KIND COMMAND`, whose header lists the kinds and the steps that need no turn. Say so in each brief, and say that one worktree takes one turn at a time: a script holds its checks, mutants and commit in one turn, and nothing edits the tree meanwhile.
 - Owner decisions that unblock `needs-info` tickets land first, in a small PR of their own. After it merges, edit each issue; `plan/lint-issues.py` then wants a `## Still open` section on each.
 
 ## Set up

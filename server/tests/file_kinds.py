@@ -70,6 +70,16 @@ def exec_files() -> list[str]:
     return [name for name in tracked() if command_file(name)]
 
 
+def server_tests() -> list[Path]:
+    """Every test module under server/, tracked or not."""
+    server = ROOT / "server"
+    return sorted(
+        path
+        for path in server.rglob("test_*.py")
+        if not {".venv", "node_modules"} & set(path.relative_to(server).parts)
+    )
+
+
 def suite_scripts() -> list[Path]:
     """The `.sh` scripts at the top of testing/, and the helpers with no
     suffix such as `queryj`."""
