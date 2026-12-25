@@ -612,19 +612,15 @@ jobs:
 
       # The real derby-timer.jar, with its simulated timer, races a whole
       # round, as timer/testing/fake-timer runs it (#32, ADR-02).  The runner
-      # image ships Java and Ant.  The root build.xml builds the jar and the
-      # Electron app's files in a clone with website/ and docs/ deleted, from
-      # the asset copies under server/ (#765, #822), and the build script fails
-      # unless each holds the files the timer loads, a revision and a series.
+      # image ships Java and Ant.  The build script runs the root build.xml in
+      # a clone with website/ and docs/ deleted, which takes the timer's assets
+      # from the copies under server/ (#765, #822), and fails unless the jar and
+      # the Electron app hold the files the timer loads, a revision and a series.
       - name: Race a round with derby-timer.jar against Django
         if: matrix.group == 3
         working-directory: .
         run: |
           tree="$RUNNER_TEMP/timer-tree"
-          git clone -q . "$tree"
-          git -C "$tree" rm -rq website docs
-          git -C "$tree" -c user.name=ci -c user.email=ci@example.invalid \
-            commit -qm "Delete website/ and docs/"
           bash testing/build-timer-without-website.sh "$tree"
           bash testing/race-with-derby-timer.sh http://127.0.0.1:8080 \
             "$tree/timer/dist/lib/derby-timer.jar"

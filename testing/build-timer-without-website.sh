@@ -1,18 +1,16 @@
 #! /bin/bash
 #
-# Builds derby-timer.jar and the Electron timer app's files with the root
-# build.xml in TREE, a git clone with no website/ and no docs/, and fails
-# unless each holds the files the timer loads (#765) and the revision and
-# series it was built from (#822).
+# Clones this checkout's last commit into TREE, deletes website/ and docs/
+# there, and builds derby-timer.jar and the Electron timer app's files with the
+# clone's root build.xml.  Fails unless each holds the files the timer loads
+# (#765) and the revision and series it was built from (#822).
 #
 # Usage: build-timer-without-website.sh <tree>
 #
-# TREE is a clone with both folders deleted in a commit, as server.yml makes it:
-#   git clone . TREE
-#   git -C TREE rm -rq website docs
-#   git -C TREE commit -m "Delete website/ and docs/"
-# The commit is needed: a folder deleted from the disk alone makes the revision
-# end in "-modified".
+# TREE is an empty folder, or a path with nothing there yet.  git refuses any
+# other and leaves it as it is, so the checks never read an earlier run's files.
+# The deletion is committed, because a folder deleted from the disk alone makes
+# the revision end in "-modified".
 # The app is not packaged: "true" stands in for yarn, which timer-electron runs
 # after prepare-electron to download Electron and build the AppImage and snap.
 # Needs git, ant and a JDK (java, jar) on the path.  The jar is then
@@ -22,15 +20,12 @@
 # `ls` names each file that is missing, and set -e ends the run there.
 
 set -e -E -o pipefail
+git clone -q "$(dirname "$0")/.." "$1"
 TREE=$(cd "$1" && pwd)
-
-# Neither folder is there before a build, and no target makes one.
-no_php_folders() {
-  local folder
-  for folder in website docs; do
-    [ ! -e "$TREE/$folder" ] || { echo "$TREE has a $folder/ folder" >&2; exit 1; }
-  done
-}
+# #62 deletes website/ for good, and --ignore-unmatch lets this run after it.
+git -C "$TREE" rm -rq --ignore-unmatch website docs
+git -C "$TREE" -c user.name=ci -c user.email=ci@example.invalid \
+  commit -qm "Delete website/ and docs/"
 
 # Prints the line of FILE that matches REGEX whole, or says that none does.
 line_like() {
@@ -40,14 +35,12 @@ line_like() {
   }
 }
 
-no_php_folders
 cd "$TREE"
 ant -noinput timer-jar
-no_php_folders
 
 # These checks come before timer-electron, which may build the jar again.
 # The jar's status icons: TimerGui.java loads ok, trouble and unknown.
-# timer/dist/ is in .gitignore, so a second run on TREE finds it unmodified.
+# timer/dist/ is in .gitignore, so timer-electron finds TREE unmodified.
 mkdir -p "$TREE/timer/dist/jar-files"
 cd "$TREE/timer/dist/jar-files"
 jar xf "$TREE/timer/dist/lib/derby-timer.jar" status META-INF/MANIFEST.MF
@@ -60,7 +53,11 @@ line_like META-INF/MANIFEST.MF 'series: (?!development-build$).+'
 
 cd "$TREE"
 ant -noinput -Dyarn.cmd=true timer-electron
-no_php_folders
+
+# Neither target makes one of the deleted folders again.
+for folder in website docs; do
+  [ ! -e "$folder" ] || { echo "$TREE has a $folder/ folder" >&2; exit 1; }
+done
 
 # Each CSS file, script and image that templates/timer.html and
 # timer/derbynet-timer/src/js/ load and that prepare-electron copies.

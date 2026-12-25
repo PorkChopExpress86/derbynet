@@ -21,16 +21,13 @@ Build `derby-timer.jar` in the harness image, as `testing/README.md` ("Race a ro
 
 ```bash
 testing/docker/run-suite.sh harness
-git clone -q . "$tree"
-git -C "$tree" rm -rq website docs
-git -C "$tree" -c user.name=ci -c user.email=ci@example.invalid commit -qm "Delete website/ and docs/"
-mkdir -p "$tree/logs"
+mkdir -p "$tree"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD:/derbynet:ro" -v "$tree:/tree" "$DERBYNET_TEST_PREFIX-harness" \
-    bash testing/build-timer-without-website.sh /tree
+    bash testing/build-timer-without-website.sh /tree && mkdir -p "$tree/logs"
 ```
 
-The jar is `$tree/timer/dist/lib/derby-timer.jar`.
+The jar is `$tree/timer/dist/lib/derby-timer.jar`. The build takes only an empty `$tree`: a second run prints `fatal: destination path '/tree' already exists and is not an empty directory.`, builds nothing and leaves the first jar there. To build again, first move the folder away with the logs in it, `mv "$tree" "$tree-$(date +%H%M%S)"`, then run the block again. The cleanup below leaves the moved folder for you to delete.
 
 The kiosk laptop reaches the server over the tailnet, as #569's checklist serves the iPhone. The laptop must be on the tailnet. **This step is unproven:** it was checked by reading `bin/phone` and was not run for this checklist. `bin/phone` refuses while `tailscale serve` serves anything it did not start (lines 26 to 36), and on 2026-12-18 the desktop already served something on port 8443. Run `tailscale serve status` first. If it lists a serve, ask before changing it, since it belongs to another service. Run this once, and paste what it printed into the comment on #37:
 
