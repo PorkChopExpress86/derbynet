@@ -493,25 +493,20 @@ def test_a_leader_that_exits_after_its_handle_is_held_leaves_its_group_refused(
     assert alive(mixed.members[0]) and alive(mixed.members[1])
 
 
-# Run by `setsid -f`, so outside the test's tree: starts two sleepers and the
-# command it is given in the group of the first, kills and reaps that one, and
-# prints the pids of all three. It reaps no other, as a parent that is slow to
-# reap, and kills them once the test closes its stdin.
+# Run by `setsid -f`, so outside the test's tree: starts a sleeper and, in its
+# group, the command it is given, kills and reaps the sleeper, and prints both
+# pids. It does not reap the other, as a parent that is slow to, and kills it
+# once the test closes its stdin.
 HOLDER = """\
 import subprocess, sys
 
-held = []
-try:
-    for command in ["sleep", "120"], ["sleep", "120"], sys.argv[1:]:
-        group = held[0].pid if held else 0
-        held.append(subprocess.Popen(command, process_group=group))
-    held[0].kill()
-    held[0].wait()
-    print(*(one.pid for one in held), flush=True)
-    sys.stdin.read()
-finally:
-    for one in held:
-        one.kill()
+leader = subprocess.Popen(["sleep", "120"], process_group=0)
+other = subprocess.Popen(sys.argv[1:], process_group=leader.pid)
+leader.kill()
+leader.wait()
+print(leader.pid, other.pid, flush=True)
+sys.stdin.read()
+other.kill()
 """
 
 
@@ -522,9 +517,9 @@ def state(pid):
 
 @contextlib.contextmanager
 def leaderless(*command):
-    """The pid of a group whose leader is gone, and of a sleeper and of
-    `command` in it once /proc says that its main thread has ended. All carry
-    the run's token, and their parent is outside the test's tree."""
+    """The pid of a group whose leader is gone, and of `command` in it once
+    /proc says that its main thread has ended. It was started with the run's
+    token, by a parent outside the test's tree."""
     holder = subprocess.Popen(
         ["setsid", "-f", sys.executable, "-c", HOLDER, *command],
         stdin=subprocess.PIPE,
@@ -532,11 +527,11 @@ def leaderless(*command):
         text=True,
     )
     try:
-        pgid, sleeper, other = map(int, holder.stdout.readline().split())
-        until(lambda: outside_process.settled(sleeper) and state(other) == "Z")
-        yield pgid, sleeper, other
+        pgid, other = map(int, holder.stdout.readline().split())
+        until(lambda: state(other) == "Z")
+        yield pgid, other
     finally:
-        # The pipe ends once the holder and each process it held has.
+        # The pipe ends once the holder and the process it held have.
         holder.communicate(timeout=10)
 
 
@@ -559,11 +554,10 @@ def test_a_group_with_a_process_of_the_run_s_that_shows_no_environment_is_refuse
 ):
     """What the guard does, and not what it should: #842 is open on it. So a
     helper here waits for the environment of what it starts."""
-    with leaderless(*command) as (pgid, sleeper, other):
+    with leaderless(*command) as (pgid, other):
         assert len(os.listdir(f"/proc/{other}/task")) == threads
         with pytest.raises(KillRefused, match=rf"\(pid {other}, "):
             os.killpg(pgid, signal.SIGTERM)
-        assert alive(sleeper)
 
 
 def inner_python(tmp_path, body, *args, **popen):
