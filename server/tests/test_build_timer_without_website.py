@@ -4,6 +4,7 @@ records the tree it is started in and then runs a command the test gives, and
 a `jar` that unpacks the test's manifest."""
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,9 +38,8 @@ BOTH = ("docs", "website")
 
 def git(folder, *args):
     """Runs git in `folder`, with none of the caller's variables: a GIT_DIR
-    there would name another repository. It starts no background maintenance,
-    whose lock file a copy of a repository kept once the repository had lost
-    it (#864)."""
+    there would name another repository. `git commit` would start maintenance,
+    which works in the repository after the commit has returned (#864)."""
     subprocess.run(
         [
             "git",
@@ -73,9 +73,9 @@ def test_a_commit_starts_no_background_maintenance(tmp_path):
 
     commit(folder)
 
-    seen = trace.read_text()
-    assert "commit -qm All" in seen
-    assert "git maintenance" not in seen
+    # Each git process traces its command's name, a child of the commit too.
+    seen = re.findall(r"cmd_name (\S+)", trace.read_text())
+    assert seen == ["init", "add", "commit"]
 
 
 @pytest.fixture
