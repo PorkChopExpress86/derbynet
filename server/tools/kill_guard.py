@@ -32,10 +32,11 @@ folder on the child's PYTHONPATH):
   recorded and listed, so a run shows what the guard would refuse before
   anything signals a real process (memory note `killpg-checks-target.md`).
 
-A group is the run's when its leader is. When the leader is gone the group
-may live on, so each of its live processes must be the run's instead; a
-group with no process left reads as ProcessLookupError, with nothing
-signalled.
+A group is the run's when its leader is. When the leader is gone, or is dead
+and not known for the run's, the group may live on, so its processes are
+signalled one by one, each through a handle of its own (`signal_each()`): one
+that the guard did not check gets no signal, whatever /proc showed. A group
+with no process left reads as ProcessLookupError, with nothing signalled.
 
 A process that has ended and is not reaped yet reads as gone too, unless its
 parents lead to the run (#842): its token went with its environment, and no
@@ -47,10 +48,9 @@ The signal goes through a handle opened before the check, the target's
 `/proc/<pid>` directory, which `pidfd_send_signal` takes for a pidfd: only
 the process the check read, or the group it leads, can receive it, and one
 that exited and whose pid was reused is never the target. A group goes
-through its leader's handle with `PIDFD_SIGNAL_PROCESS_GROUP`. Two paths
-still check and then signal by number, so a group reused in between is a
-residual race on them: a kernel older than 6.9, which refuses that flag
-(EINVAL), and a group whose leader was gone before its handle was opened.
+through its leader's handle with `PIDFD_SIGNAL_PROCESS_GROUP`. A kernel older
+than 6.9 refuses that flag (EINVAL): there the group is checked and then
+signalled by number, so a group reused in between is a residual race.
 
 What it does not cover: a `kill` command a test or a script under test runs
 (`subprocess.run(["kill", ...])`), `signal.pthread_kill` and
@@ -59,6 +59,7 @@ What it does not cover: a `kill` command a test or a script under test runs
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import os
@@ -84,9 +85,8 @@ PF_EXITING = 0x4
 # takes milliseconds, and longer for one with much memory or on a loaded
 # machine; the bound is for one that is stuck.
 ENDING_SECONDS = 5
-# How often a group is listed while its processes end, before it is refused.
-# Each one that ends costs a listing or two, so a group reaches the bound only
-# when it never settles, and is then refused in place of listed for ever.
+# How often a group with no leader to go by is listed while new processes show
+# up in it, before it is refused. Two or three do for one that settles.
 LISTINGS = 100
 
 
@@ -236,10 +236,10 @@ def check(call: str, pid: int) -> None:
         )
 
 
-def members(pgid: int) -> tuple[list[int], set[tuple[int, int]]]:
-    """The processes of group `pgid`, from /proc: the pid of each live one,
-    and the pid and start time of each that is dead and not reaped yet."""
-    live, dead = [], set()
+def members(pgid: int) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """The live processes of group `pgid`, and the dead ones not reaped yet,
+    from /proc: the pid and start time of each."""
+    live, dead = set(), set()
     for entry in os.scandir("/proc"):
         if entry.name.isdigit():
             pid = int(entry.name)
@@ -248,40 +248,8 @@ def members(pgid: int) -> tuple[list[int], set[tuple[int, int]]]:
             except OSError:
                 continue
             if now.group == pgid:
-                if now.dead:
-                    dead.add((pid, now.started))
-                else:
-                    live.append(pid)
+                (dead if now.dead else live).add((pid, now.started))
     return live, dead
-
-
-def check_members(call: str, pgid: int) -> None:
-    """`check()` of each live process of group `pgid`, whose leader is gone:
-    returns when each is this run's, raises KillRefused at the first that is
-    not, and ProcessLookupError when none is left. Sends nothing.
-
-    A process can start another and end while the group is listed, and leave
-    the new one out of the listing. So a listing counts only when each dead
-    process in it was dead in the listing before; otherwise, and when one
-    ends after the listing, the group is listed again, LISTINGS times at
-    most, and then refused."""
-    known = set()
-    for _ in range(LISTINGS):
-        live, dead = members(pgid)
-        if not live:
-            raise ProcessLookupError(
-                errno.ESRCH,
-                f"kill_guard: group {pgid} has no process left; nothing was signalled",
-            )
-        if dead <= known:
-            try:
-                for pid in live:
-                    check(call, pid)
-                return
-            except ProcessLookupError:
-                pass
-        known = dead
-    refuse(call, pgid, f"a process of its group ended at each of {LISTINGS} listings")
 
 
 def hold(call: str, pid: int) -> int | None:
@@ -309,20 +277,67 @@ def signal_one(call: str, pid: int, sig) -> None:
         os.close(handle)
 
 
+def signal_each(call: str, pgid: int, sig) -> None:
+    """Signals the processes of group `pgid`, whose leader is gone or dead,
+    one by one and each once, through a handle opened before its check. All
+    that a listing finds are checked before one is signalled, and the first
+    that is not this run's raises KillRefused.
+
+    The group is listed until nothing in it is new, since a process can start
+    another and end while /proc is read, and the listing then lacks the new
+    one. One that no listing has gets no signal."""
+    done, signalled = set(), set()
+    for _ in range(LISTINGS):
+        live, dead = members(pgid)
+        if live | dead <= done:
+            if signalled:
+                return
+            raise ProcessLookupError(
+                errno.ESRCH,
+                f"kill_guard: group {pgid} has no process left; nothing was signalled",
+            )
+        with contextlib.ExitStack() as held:
+            checked = {}
+            for pid, started in sorted(live - done):
+                handle = hold(call, pid)
+                if handle is None:
+                    continue
+                held.callback(os.close, handle)
+                # One that has ended since is dead or gone in the next listing.
+                with contextlib.suppress(OSError):
+                    now = stat(pid)
+                    if (now.group, now.started) == (pgid, started):
+                        check(call, pid)
+                        checked[pid, started] = handle
+            for one, handle in checked.items():
+                with contextlib.suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(handle, sig)
+                    signalled.add(one)
+        done = dead | signalled
+    refuse(
+        call,
+        pgid,
+        f"its group still starts processes after {LISTINGS} listings;"
+        f" signalled: {len(signalled)}",
+    )
+
+
 def signal_group(call: str, pgid: int, sig, by_number) -> None:
-    """Signals group `pgid` through its leader's handle. `by_number`, the
-    real call, signals it instead on a kernel that refuses the flag, or when
-    the leader was gone before its handle was opened."""
+    """Signals group `pgid` through its leader's handle, or each process of it
+    when the leader is gone or dead. `by_number`, the real call, signals the
+    group instead on a kernel that refuses the handle's flag."""
     handle = hold(call, pgid)
     if handle is None:
-        check_members(call, pgid)
-        by_number()
+        signal_each(call, pgid, sig)
         return
     try:
         try:
             check(call, pgid)
         except ProcessLookupError:
-            check_members(call, pgid)
+            # Dead with nothing to tell whose it was. A dead child of the run
+            # passes the check by its parents, and answers for its group.
+            signal_each(call, pgid, sig)
+            return
         try:
             signal.pidfd_send_signal(handle, sig, None, PIDFD_SIGNAL_PROCESS_GROUP)
         except OSError as error:
