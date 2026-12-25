@@ -1540,11 +1540,11 @@ def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
     )
 
 
-def waiting_copies(project, tool, count, seconds=30):
+def waiting_copies(project, tool, count):
     """The run's copies, once test_waits runs in `count` of them. Its file is
-    empty until it has written its pid. git cannot list a work tree it is
-    still making, and exits with 128 (#857): list again until the deadline."""
-    deadline = time.monotonic() + seconds
+    empty until it has written its pid. git exits with 128 where a work
+    tree's `commondir` is empty (#857): list again until the deadline."""
+    deadline = time.monotonic() + 30
     while True:
         run = git_worktrees(project)
         late = time.monotonic() >= deadline
@@ -1555,14 +1555,13 @@ def waiting_copies(project, tool, count, seconds=30):
         if len(list(filter(None, pids))) >= count:
             return copies
         assert not late, "the copies' tests never started"
-        assert tool.poll() is None
+        assert tool.poll() is None, run.stderr
         time.sleep(0.05)
 
 
 def half_made(project):
-    """What git leaves for a moment while it makes a work tree: its folder with
-    a `gitdir`, and a `commondir` that is there and empty. A listing exits
-    with 128 then."""
+    """The folder of a work tree with a `gitdir`, and a `commondir` that is
+    there and empty. A listing exits with 128 then."""
     ghost = project / ".git" / "worktrees" / "ghost"
     ghost.mkdir(parents=True)
     (ghost / "gitdir").write_text(f"{project}/ghost/.git\n")
@@ -1573,8 +1572,8 @@ def half_made(project):
 def test_waiting_copies_lists_again_while_git_makes_a_work_tree(
     project, tmp_path_factory
 ):
-    """#857: a listing that met one failed the test. Here the work tree is half
-    made until the loop asks whether the tool still runs, with no real tool."""
+    """The work tree is half made until the loop asks whether the tool still
+    runs. No real tool runs here."""
     copy = tmp_path_factory.mktemp("copies") / "tree"
     subprocess.run(
         ["git", "worktree", "add", "-q", "--detach", copy], cwd=project, check=True
@@ -1592,18 +1591,22 @@ def test_waiting_copies_lists_again_while_git_makes_a_work_tree(
 
 
 def test_a_work_tree_that_stays_half_made_fails_with_gits_message(project, monkeypatch):
-    """The loop lists again until its deadline, and a single listing fails at
-    once."""
+    """The loop lists again until its deadline, which the clock here passes once
+    the loop has asked for the tool. A single listing fails at once, and so
+    does the loop when the tool has died."""
     half_made(project)
     asked = []
+    monkeypatch.setattr(time, "monotonic", lambda: 31 * len(asked))
     tool = SimpleNamespace(poll=lambda: asked.append(1))
     said = "git worktree list: 128: fatal: .*ghost/commondir"
     with pytest.raises(AssertionError, match=said):
-        waiting_copies(project, tool, 1, seconds=0.5)
-    assert asked
+        waiting_copies(project, tool, 1)
+    assert asked == [1]
     monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("it lists again"))
     with pytest.raises(AssertionError, match=said):
         worktrees(project)
+    with pytest.raises(AssertionError, match="fatal: .*ghost/commondir"):
+        waiting_copies(project, SimpleNamespace(poll=lambda: 1), 1)
 
 
 def test_waiting_copies_fails_at_once_on_another_exit_of_git(
