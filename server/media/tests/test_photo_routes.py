@@ -6,6 +6,7 @@ import io
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from django.db import connection
@@ -118,6 +119,13 @@ def test_a_racers_photo_is_the_upload_until_it_is_cropped(crew, folders, event):
     assert shape(sized) == ((200, 133), None)
 
 
+def test_the_transparent_pixel_is_phps():
+    php = Path(__file__).resolve().parents[3] / "website" / "img" / "1x1.png"
+    if not php.exists():
+        pytest.skip("website/ is gone (#62); ONE_PIXEL is the record")
+    assert php.read_bytes() == ONE_PIXEL
+
+
 def test_a_racer_with_no_photo_gets_the_transparent_pixel(crew, folders, event):
     """Check-in and kiosk <img> tags rely on a 200 with the 1x1 PNG."""
     racer = RacerFactory(group__event=event)
@@ -126,7 +134,7 @@ def test_a_racer_with_no_photo_gets_the_transparent_pixel(crew, folders, event):
         response, data = get(crew, tail)
         assert response.status_code == 200
         assert response["Content-Type"] == "image/png"
-        assert data == ONE_PIXEL.read_bytes()
+        assert data == ONE_PIXEL
 
 
 @pytest.mark.parametrize("column", ["gone.jpg", "0-cropped/gone.jpg"])
@@ -140,13 +148,13 @@ def test_a_racer_whose_file_is_missing_gets_the_transparent_pixel(
     for tail in (f"head/racer/{racer.pk}/1", f"head/racer/{racer.pk}/work/1"):
         response, data = get(crew, tail)
         assert response.status_code == 200
-        assert data == ONE_PIXEL.read_bytes()
+        assert data == ONE_PIXEL
 
 
 def test_an_unknown_racer_gets_the_transparent_pixel(crew, folders):
     for tail in ("head/racer/999999/1", "head/racer/abc/1"):
         response, data = get(crew, tail)
-        assert (response.status_code, data) == (200, ONE_PIXEL.read_bytes())
+        assert (response.status_code, data) == (200, ONE_PIXEL)
 
 
 def test_photos_carry_phps_cache_headers_at_the_root_and_under_the_prefix(

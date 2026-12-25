@@ -226,7 +226,8 @@ def test_the_whole_run_gives_each_plan_test_file_a_run_of_its_own(
 ):
     """Each file `unittest discover` would find gets one unittest run, a name
     once though a package holds a file of that name too, and a helper none.
-    A passing file prints its count, a failing one all it printed (#609)."""
+    A passing file prints its count and its slowest test, a failing one all
+    it printed (#609, #833 retro)."""
     script, stubs = _copy_with_plan_tests(
         tmp_path,
         "test_a.py",
@@ -237,24 +238,27 @@ def test_the_whole_run_gives_each_plan_test_file_a_run_of_its_own(
     )
     (stubs / "python3").write_text(
         '#! /bin/sh\necho python3 "$@" >> "$RAN"\n'
-        'echo "noise from $8"\necho "Ran 3 tests in 0.1s" >&2\n'
-        f'case "$*" in *" {failing}") exit 5 ;; esac\n'
+        'echo "noise from $8"\n'
+        'echo "105.237s   test_a_b (test_c.CommentDraft.test_a_b)" >&2\n'
+        'echo "Ran 3 tests in 0.1s" >&2\n'
+        f'case "$*" in *" {failing} "*) exit 5 ;; esac\n'
     )
     (stubs / "uv").write_text("#! /bin/sh\n")
     result = _run_with(script, stubs, tmp_path)
     assert result.returncode == status, result.stderr
     assert sorted((tmp_path / "ran").read_text().splitlines()) == [
-        f"python3 -I -m unittest discover -s ../plan/tests -p {name}"
+        f"python3 -I -m unittest discover -s ../plan/tests -p {name} --durations 1"
         for name in ("test_a.py", "test_b.py", "test_c.py")
     ]
     lines = result.stderr.splitlines()
     for name in {"test_a.py", "test_b.py", "test_c.py"} - {failing}:
-        assert f"plan/tests/{name}: Ran 3 tests in 0.1s" in lines
+        slowest = "slowest 105.237s test_c.CommentDraft.test_a_b"
+        assert f"plan/tests/{name}: Ran 3 tests in 0.1s, {slowest}" in lines
         assert f"noise from {name}" not in lines
     if failing:
         at = lines.index(f"plan/tests/{failing} failed:")
         assert lines[at + 1] == f"noise from {failing}"
-        assert lines[at + 2] == "Ran 3 tests in 0.1s"
+        assert lines[at + 3] == "Ran 3 tests in 0.1s"
     assert result.stdout == ""
 
 
@@ -275,7 +279,7 @@ def test_a_file_that_prints_while_another_prints_waits_for_its_block(tmp_path, b
     script, stubs = _copy_with_plan_tests(tmp_path, "test_a.py", "test_b.py")
     (stubs / "python3").write_text(
         "#! /bin/sh\n"
-        f'case "$*" in *test_b.py) seq {block}; touch "$RAN.b"; exit 5 ;; esac\n'
+        f'case "$*" in *test_b.py*) seq {block}; touch "$RAN.b"; exit 5 ;; esac\n'
         + wait_for.format("b")
         + 'touch "$RAN.a"\necho "Ran 3 tests in 0.1s" >&2\n'
     )
@@ -315,7 +319,7 @@ def test_the_whole_run_runs_two_plan_test_files_and_the_pytest_half_at_once(tmp_
     """Each of the three ends only once all have started: plan/tests runs a
     file to a core, here 2, beside the pytest half (#609)."""
     script, stubs = _copy_with_plan_tests(tmp_path, "test_a.py", "test_b.py")
-    (stubs / "python3").write_text(MEETS)
+    (stubs / "python3").write_text(MEETS.replace(".py)", ".py*)"))
     (stubs / "uv").write_text(MEETS)
     result = _run_with(script, stubs, tmp_path)
     assert result.returncode == 0, result.stderr

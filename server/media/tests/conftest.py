@@ -1,4 +1,5 @@
 import io
+from base64 import b64decode
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +14,12 @@ from core.tests.factories import EventFactory
 TESTING = Path(__file__).resolve().parents[3] / "testing"
 HEADSHOTS = TESTING / "data" / "headshots"
 PATTERN_O6 = TESTING / "data" / "carphotos" / "pattern-o6.jpg"
-ONE_PIXEL = Path(__file__).resolve().parents[3] / "website" / "img" / "1x1.png"
+# The bytes of PHP's `website/img/1x1.png`, which `test_photo_routes.py`
+# compares with the file.
+ONE_PIXEL = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEUAAACnej3a"
+    "AAAAAXRSTlMAQObYZgAAAApJREFUCNdjYAAAAAIAAeIhvDMAAAAASUVORK5CYII="
+)
 
 
 @pytest.fixture

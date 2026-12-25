@@ -188,7 +188,7 @@ def test_a_racer_id_past_the_id_column_names_no_racer(client, folders, event):
     photo = client.get(f"/photo.php/head/racer/{TOO_BIG}/1")
 
     assert slide["photo"]["photo"] == "slide.php/title"
-    assert (photo.status_code, body(photo)) == (200, ONE_PIXEL.read_bytes())
+    assert (photo.status_code, body(photo)) == (200, ONE_PIXEL)
 
 
 @pytest.mark.parametrize(

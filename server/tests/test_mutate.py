@@ -3,6 +3,7 @@ retro): its text occurs once, the tests it names run and none is
 deselected, and no other run holds or has changed the file."""
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -477,6 +478,14 @@ def test_an_untracked_file_is_refused(project):
     run = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound")
     assert run.returncode == 2
     assert "not tracked" in run.stderr
+
+
+def test_a_file_that_is_not_utf_8_is_refused(project):
+    (project / "latin.py").write_bytes(b"a = '\xe9'\n")
+    subprocess.run([*GIT, "add", "latin.py"], cwd=project, check=True)
+    run = mutate(project, "a", "b", "test_mod.py::test_other", file="latin.py")
+    assert run.stderr == "mutate.py: refused: latin.py is not UTF-8\n"
+    assert run.returncode == 2
 
 
 def test_a_second_run_on_the_file_is_refused(project):
@@ -1349,17 +1358,25 @@ def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
     )
 
 
-def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(project):
-    commit(project, MODULE + PICK, PICK_TESTS)
-    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "2"), wait=True)
+def waiting_copies(project, tool, count):
+    """The run's copies, once test_waits runs in `count` of them. Its file is
+    empty until it has written its pid."""
     deadline = time.monotonic() + 30
-    while len(copies := worktrees(project)[1:]) < 2 or not all(
-        (copy / "started").exists() and (copy / "started").read_text()
-        for copy in copies
-    ):
+    while True:
+        copies = worktrees(project)[1:]
+        started = [copy / "started" for copy in copies]
+        pids = [file.read_text() for file in started if file.exists()]
+        if len(list(filter(None, pids))) >= count:
+            return copies
         assert time.monotonic() < deadline, "the copies' tests never started"
         assert tool.poll() is None
         time.sleep(0.05)
+
+
+def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(project):
+    commit(project, MODULE + PICK, PICK_TESTS)
+    tool = listed(project, "test_mod.py::test_waits", tool=("--jobs", "2"), wait=True)
+    copies = waiting_copies(project, tool, 2)
     assert len(copies) == 2
     # The copies hold the mutants, and the tree is never written.
     assert (project / "mod.py").read_text() == MODULE + PICK
@@ -1388,6 +1405,8 @@ def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(pro
             "--jobs is for",
         ),
         (["--listed", "--jobs", "0"], "--jobs takes a count of 1 or more"),
+        (["--hand", "h.toml"], "--hand takes no --listed, --file or tests"),
+        (["--hand", "h.toml", "--old", "a"], "--hand takes no --old"),
     ],
 )
 def test_a_mode_given_the_other_modes_arguments_is_a_usage_error(argv, why, capsys):
@@ -1395,6 +1414,378 @@ def test_a_mode_given_the_other_modes_arguments_is_a_usage_error(argv, why, caps
         main([*argv, "--", "test_mod.py"])
     assert stopped.value.code == 2
     assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "why"),
+    [
+        (["--hand", "h.toml", "--listed"], "--hand takes no --listed, --file"),
+        (["--hand", "h.toml", "--file", "m.py"], "--hand takes no --listed, --file"),
+        (["--listed"], "name the tests after --"),
+        (["--file", "m.py", "--old", "a", "--new", "b"], "name the tests after --"),
+    ],
+)
+def test_a_mode_with_no_test_named_is_a_usage_error_but_for_hand(argv, why, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == 2
+    assert why in capsys.readouterr().err
+
+
+def by_pick_and_other():
+    """A --hand file for PICK, its middle mutant against tests of its own and
+    its texts on more lines than one."""
+    return """\
+file = "mod.py"
+tests = ["-p", "no:cacheprovider", "test_mod.py::test_pick"]
+
+[[mutant]]
+name = "a's\\nbound"
+old = '0 < a and'
+new = '1 < a and'
+
+[[mutant]]
+name = "one more"
+old = '''
+def twice():
+    return 1 + 1
+'''
+new = '''
+def twice():
+    return 1 + 2
+'''
+tests = ["-p", "no:cacheprovider", "test_mod.py::test_other"]
+
+[[mutant]]
+name = "b's bound"
+old = '0 < b:'
+new = '1 < b:'
+"""
+
+
+def by_hand(project, tmp_path_factory, text, tool=(), wait=False):
+    """The tool's run of the mutants `text` gives, from a file outside the
+    tree, as a ticket's drafts folder is."""
+    given = tmp_path_factory.mktemp("drafts") / "hand.toml"
+    given.write_text(text)
+    command = [sys.executable, str(TOOL), "--hand", str(given), *tool]
+    env = {k: v for k, v in os.environ.items() if k not in TOOL_UNSET}
+    if wait:
+        return subprocess.Popen(
+            command, cwd=project, env=env, text=True, stdout=subprocess.PIPE
+        )
+    return subprocess.run(command, cwd=project, env=env, text=True, capture_output=True)
+
+
+@pytest.mark.parametrize("tool", [(), ("--jobs", "2")])
+def test_hand_runs_each_mutant_of_its_file_against_its_own_tests(
+    project, tmp_path_factory, tool
+):
+    """#825 gave each hand mutant a call and a container of its own (#825
+    retro). `pick(1, 1)` kills each bound, and test_other reads no `twice()`."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    run = by_hand(project, tmp_path_factory, by_pick_and_other(), tool)
+    assert run.stdout.splitlines() == [
+        "all 3 mutants can run",
+        "KILLED    mod.py:10  a's bound  0 < a and  ->  1 < a and",
+        "    FAILED test_mod.py::test_pick - assert 0 == 1",
+        "SURVIVED  mod.py:5  one more  def twice(): return 1 + 1  ->"
+        "  def twice():     return 1 + 2 ",
+        "KILLED    mod.py:10  b's bound  0 < b:  ->  1 < b:",
+        "    FAILED test_mod.py::test_pick - assert 0 == 1",
+        "3 listed: 2 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR",
+        "  SURVIVED  mod.py:5  one more  def twice(): return 1 + 1  ->"
+        "  def twice():     return 1 + 2 ",
+    ], run.stderr
+    assert run.returncode == 1
+    assert (project / "mod.py").read_text() == MODULE + PICK
+    assert worktrees(project) == [project]
+
+
+def test_hand_exits_0_when_every_mutant_is_killed(project, tmp_path_factory):
+    """From a folder below the tree's top, as server/ is."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    (project / "sub").mkdir()
+    (project / "sub" / "kept.py").touch()
+    below = (
+        by_pick_and_other()
+        .replace("test_mod.py", "../test_mod.py")
+        .replace('"mod.py"', '"../mod.py"')
+    )
+    first, _, _, last = below.split("[[mutant]]")
+    run = by_hand(
+        project / "sub", tmp_path_factory, f"{first}[[mutant]]{last}", ("--jobs", "2")
+    )
+    assert "1 listed: 1 KILLED, 0 SURVIVED" in run.stdout, run.stdout + run.stderr
+    assert run.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("given", "why"),
+    [
+        ("old = 'a < b'\nnew = 'a < b'", "new is old"),
+        ("old = 'return'\nnew = 'x'", "old occurs 2 times in mod.py"),
+        ("old = 'absent'\nnew = 'x'", "old occurs 0 times in mod.py"),
+        ("old = ''\nnew = 'x'", "times in mod.py; it must occur once"),
+        ("old = 'a < b'\nnew = 'a <'", "does not parse"),
+        ("old = 'a < b'\nnew = 'c'", "reads c"),
+        ("old = 'a < b'", "it needs new, a string"),
+        ("old = 'a < b'\nnew = 1", "it needs new, a string"),
+        ("old = 'a < b'\nnew = 'b'\nexpected = 'pass'", "no such key: expected"),
+        ("old = 'a < b'\nnew = 'b'\nexpect = 'maybe'", "expect is 'fail', as"),
+        ("old = 'a'\nnew = 'b'\nfile = 'latin.py'", "latin.py is not UTF-8"),
+        ("old = 'a'\nnew = 'b'\nfile = 'edited.py'", "edited.py differs from the"),
+        ("old = 'a < b'\nnew = 'b'\ntests = []", "it needs tests, a list"),
+        ("old = 'a < b'\nnew = 'b'\ntests = 't.py'", "it needs tests, a list"),
+        ("old = 'a < b'\nnew = 'b'\ntests = [1]", "it needs tests, a list"),
+        ("old = 'a < b'\nnew = 'b'\ntests = ['/t.py']", "/t.py is absolute"),
+        ("old = 'a < b'\nnew = 'b'\nfile = '/mod.py'", "/mod.py is absolute"),
+        ("old = 'a < b'\nnew = 'b'\ntests = ['-n', '2']", "xdist leaves"),
+        ("old = 'a < b'\nnew = 'b'\ntests = ['t[a', 'b]']", "split at a space"),
+        ("old = 'a < b'\nnew = 'b'\nfile = 'no.py'", "no.py is no file of this"),
+        ("old = 'a < b'\nnew = 'b'\nfile = '../out.py'", "../out.py is no file of"),
+        ("old = 'a < b'\nnew = 'b'\nfile = 'new.py'", "new.py is not tracked"),
+    ],
+)
+def test_hand_names_every_mutant_that_cannot_run_before_the_first_run(
+    project, tmp_path_factory, given, why
+):
+    """#724's hand mutants waited for the load lock, and then some of them
+    were refused (#724 retro). The mutant named "fine" can run, and the
+    others cannot."""
+    (project / "new.py").write_text("a < b\n")
+    (project.parent / "out.py").write_text("a < b\n")
+    ran = project / "ran"
+    (project / "latin.py").write_bytes(b"a = '\xe9'\n")
+    (project / "edited.py").write_text("c = 1\n")
+    subprocess.run([*GIT, "add", "latin.py", "edited.py"], cwd=project, check=True)
+    commit(project, MODULE, f"\n\ndef test_runs():\n    open({str(ran)!r}, 'w')\n")
+    (project / "edited.py").write_text("a = 1\n")
+    run = by_hand(
+        project,
+        tmp_path_factory,
+        "file = 'mod.py'\ntests = ['test_mod.py::test_runs']\n"
+        "[[mutant]]\nname = 'fine'\nold = '1 + 1'\nnew = '2 + 2'\n"
+        f"[[mutant]]\nname = 'odd'\n{given}\n"
+        "[[mutant]]\nname = 'last'\nold = 'nowhere'\nnew = 'x'\n",
+    )
+    lines = run.stderr.splitlines()
+    assert len(lines) == 3, run.stderr
+    assert "hand.toml: mutant 2 (odd): " in lines[0]
+    assert why in lines[0]
+    assert "mutant 3 (last): old occurs 0 times" in lines[1]
+    assert lines[2] == "mutate.py: 2 of 3 mutants cannot run, so none ran"
+    assert run.stdout == ""
+    assert run.returncode == 2
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (None, "No such file"),
+        ("[[mutant]", "Expected"),
+        ("file = 'mod.py'\n", "a [[mutant]] table for each mutant"),
+        ("mutant = []\n", "a [[mutant]] table for each mutant"),
+        ("mutant = ['a']\n", "a [[mutant]] table for each mutant"),
+        ("mutant = 1\n", "a [[mutant]] table for each mutant"),
+        ("[mutant]\nname = 'a'\n", "a [[mutant]] table for each mutant"),
+        ("base = 'x'\n[[mutant]]\nname = 'a'\n", "it takes a file and tests at its"),
+    ],
+)
+def test_hand_refuses_a_file_it_cannot_read(project, tmp_path_factory, text, why):
+    given = tmp_path_factory.mktemp("drafts") / "hand.toml"
+    if text is not None:
+        given.write_text(text)
+    run = subprocess.run(
+        [sys.executable, str(TOOL), "--hand", str(given)],
+        cwd=project,
+        text=True,
+        capture_output=True,
+    )
+    assert run.stderr.startswith(f"mutate.py: refused: {given}: "), run.stderr
+    assert why in run.stderr
+    assert run.returncode == 2
+
+
+def test_hand_refuses_a_folder_in_no_git_tree(tmp_path):
+    (tmp_path / "hand.toml").write_text(by_pick_and_other())
+    run = subprocess.run(
+        [sys.executable, str(TOOL), "--hand", "hand.toml"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+    )
+    assert run.stderr == "mutate.py: refused: not in a git work tree\n"
+    assert run.returncode == 2
+
+
+@pytest.mark.parametrize("tool", [(), ("--jobs", "2")])
+@pytest.mark.parametrize("breaks", [False, True])
+def test_hand_takes_a_should_pass_mutant(project, tmp_path_factory, tool, breaks):
+    """The brief asks for a should-pass mutant beside a should-fail one, and
+    one that breaks its tests fails the round."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    first, a, other, b = by_pick_and_other().split("[[mutant]]")
+    given = [first, a, "\nexpect = 'pass'" + (b if breaks else other)]
+    run = by_hand(project, tmp_path_factory, "[[mutant]]".join(given), tool)
+    left, right = [row.split()[0] for row in rows(run) if "mod.py:" in row]
+    assert left == "KILLED"
+    assert right == ("BROKE" if breaks else "PASSED")
+    counts = "0 PASSED, 1 BROKE" if breaks else "1 PASSED, 0 BROKE"
+    tally = f"2 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR, {counts}\n"
+    after = run.stdout.split(tally)[1]
+    assert after.startswith("  BROKE     mod.py:10  b's bound") is breaks, after
+    assert bool(after) is breaks
+    assert run.returncode == int(breaks)
+
+
+def test_hand_jobs_run_a_file_with_unstaged_edits(project, tmp_path_factory):
+    """Each copy holds the edits as its index does. Without --jobs the mutant
+    would go into the edited file itself, so that is refused."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    (project / "mod.py").write_text((MODULE + PICK).replace("0 < b:", "0 < b :"))
+    text = by_pick_and_other().replace("'0 < b:'", "'0 < b :'")
+    run = by_hand(project, tmp_path_factory, text, ("--jobs", "2"))
+    assert "3 listed: 2 KILLED, 1 SURVIVED" in run.stdout, run.stderr
+    run = by_hand(project, tmp_path_factory, text)
+    assert "3 of 3 mutants cannot run, so none ran" in run.stderr
+    assert run.returncode == 2
+
+
+def test_hand_checks_each_kill_against_its_own_arguments(project, tmp_path_factory):
+    """The second mutant changes nothing its test reads, and the test fails
+    for its `-W error` alone. The first one's kill, by the same test with no
+    such argument, says nothing about that."""
+    commit(
+        project,
+        MODULE + "\n\nA = 1\nB = 1\n",
+        "\n\ndef test_a():\n    import warnings\n\n    from mod import A\n\n"
+        "    warnings.warn('w', UserWarning)\n    assert A == 1\n",
+    )
+    given = """\
+file = "mod.py"
+tests = ["-p", "no:cacheprovider", "test_mod.py::test_a"]
+
+[[mutant]]
+name = "read"
+old = 'A = 1'
+new = 'A = 2'
+
+[[mutant]]
+name = "read by nothing"
+old = 'B = 1'
+new = 'B = 2'
+tests = ["-p", "no:cacheprovider", "-W", "error::UserWarning", "test_mod.py::test_a"]
+"""
+    run = by_hand(project, tmp_path_factory, given)
+    first, second = [row for row in rows(run) if "mod.py:" in row]
+    assert first.startswith("KILLED "), run.stdout
+    assert second.startswith("REFUSED "), run.stdout
+    assert "test_a fails without the mutant too" in second
+    assert run.returncode == 2
+
+
+def test_hand_s_file_may_be_edited_while_the_round_runs(
+    project, tmp_path_factory, monkeypatch, capfd
+):
+    """Each copy reads the file as the round's start read it."""
+    from tools import mutate as tool
+
+    given = tmp_path_factory.mktemp("drafts") / "hand.toml"
+    given.write_text(by_pick_and_other())
+    commit(project, MODULE + PICK, PICK_TESTS)
+    real = tool._copy
+
+    def edited(root, copy):
+        given.write_text("edited while the round runs")
+        real(root, copy)
+
+    monkeypatch.setattr(tool, "_copy", edited)
+    for name in TOOL_UNSET:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(project)
+    assert tool._main(["--hand", str(given), "--jobs", "2"]) == 1
+    out = capfd.readouterr().out
+    assert "3 listed: 2 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR" in out
+    assert given.read_text() == "edited while the round runs"
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_stopped_hand_jobs_run_removes_its_copies_and_names_what_it_left(
+    project, tmp_path_factory, signum
+):
+    """Its first line comes while each copy's test still runs."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    text = by_pick_and_other().replace("::test_pick", "::test_waits")
+    text = text.replace("::test_other", "::test_waits")
+    tool = by_hand(project, tmp_path_factory, text, ("--jobs", "2"), wait=True)
+    copies = waiting_copies(project, tool, 2)
+    said, _, _ = select.select([tool.stdout], [], [], 10)
+    tool.send_signal(signum)
+    out, _ = tool.communicate(timeout=60)
+    assert said, "nothing printed while the tests ran"
+    assert out.startswith("all 3 mutants can run\n")
+    assert tool.returncode == 128 + signum
+    assert "STOPPED  3 of 3 not run:" in out
+    assert out.count("  NOT RUN  mod.py:") == 3
+    assert worktrees(project) == [project]
+    assert not any(copy.exists() for copy in copies)
+    assert (project / "mod.py").read_text() == MODULE + PICK
+
+
+def test_a_hand_round_with_a_copy_that_died_names_the_mutants_it_left(
+    project, tmp_path_factory
+):
+    """The first copy is killed while its test waits; the other one's row
+    stands, and the round has no tally to quote."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    first, a, other, _ = by_pick_and_other().split("[[mutant]]")
+    first = first.replace("::test_pick", "::test_waits")
+    text = "[[mutant]]".join([first, a, other])
+    tool = by_hand(project, tmp_path_factory, text, ("--jobs", "2"), wait=True)
+    copy = waiting_copies(project, tool, 1)[0]
+    test = int((copy / "started").read_text())
+    ran_it = int(Path(f"/proc/{test}/stat").read_text().rpartition(")")[2].split()[1])
+    os.kill(ran_it, signal.SIGKILL)
+    os.kill(test, signal.SIGKILL)
+    out, _ = tool.communicate(timeout=60)
+    assert tool.returncode == 2
+    assert [line for line in out.splitlines() if not line.startswith("    ")] == [
+        "all 2 mutants can run",
+        "SURVIVED  mod.py:5  one more  def twice(): return 1 + 1  ->"
+        "  def twice():     return 1 + 2 ",
+        "STOPPED  1 of 2 not run:",
+        "  NOT RUN  mod.py:10  a's bound  0 < a and  ->  1 < a and",
+    ]
+    assert worktrees(project) == [project]
+
+
+def test_hand_shares_a_grown_bound_among_the_mutants_of_the_same_tests(
+    project, tmp_path_factory, monkeypatch
+):
+    """_raised_bound() times a set of tests once, so a second mutant of the
+    same tests needs the bound the first one's run grew."""
+    from tools import mutate as tool
+
+    given = tmp_path_factory.mktemp("drafts") / "hand.toml"
+    given.write_text(by_pick_and_other())
+    commit(project, MODULE + PICK, PICK_TESTS)
+    ran = []
+
+    def grow(path, data, m, args, expect):
+        ran.append((m.kind, args.pytest_args[-1], args.timeout))
+        args.timeout += 1
+        return "KILLED", "", ""
+
+    monkeypatch.setattr(tool, "_one", grow)
+    monkeypatch.chdir(project)
+    assert tool._main(["--hand", str(given)]) == 0
+    assert ran == [
+        ("a's bound", "test_mod.py::test_pick", 120),
+        ("one more", "test_mod.py::test_other", 120),
+        ("b's bound", "test_mod.py::test_pick", 121),
+    ]
 
 
 def test_listed_narrows_to_each_file_given_and_lists_scripts_and_stylesheets(project):
@@ -1501,6 +1892,7 @@ def test_listed_refuses_a_base_git_cannot_read_or_no_git_tree(project, tool, why
     run = subprocess.run(command, cwd=project, env=env, text=True, capture_output=True)
     assert run.returncode == 2
     assert why in run.stderr
+    assert run.stderr.count("mutate.py: ") == 1
 
 
 def test_a_listed_mutant_past_its_bound_is_an_error(project):
@@ -1547,6 +1939,119 @@ def test_a_listed_mutant_s_bound_is_two_minutes_unless_given(
     monkeypatch.setattr(tool, "_check_tracked", stop)
     tool._main([*mode, *given, "--", "t.py::a"])
     assert [args.timeout for args in parsed] == [bound]
+
+
+@pytest.mark.parametrize(
+    "own, needs, given, bounds, said",
+    [
+        # The tests take 50 s, and a mutant that slows them 130 s.
+        (50, 130, False, [120, 150], "KILLED"),
+        # A mutant that ends within its bound has nothing timed.
+        (50, 100, False, [120], "KILLED"),
+        # It hangs: the row gives the tests' own time, under either bound.
+        (
+            50,
+            1000,
+            False,
+            [120, 150],
+            "timed out after 150 s; with no mutant the tests take 50 s",
+        ),
+        (
+            40,
+            1000,
+            False,
+            [120],
+            "timed out after 120 s; with no mutant the tests take 40 s",
+        ),
+        # A bound the call gives stands, and nothing is timed.
+        (50, 130, True, [120], "timed out after 120 s"),
+        # The tests fail, or pass their own bound, with no mutant in.
+        ("fails", 130, False, [120], "timed out after 120 s"),
+        ("hangs", 130, False, [120], "timed out after 120 s"),
+    ],
+)
+def test_a_listed_mutant_past_its_bound_runs_again_when_the_tests_are_slow(
+    monkeypatch, tmp_path, own, needs, given, bounds, said
+):
+    """#802's and #833's rounds ran again with a --timeout picked by hand
+    (#833 retro). The mutant after it runs at the raised bound at once, and
+    the tests are not timed again."""
+    from tools import mutate as tool
+
+    path = tmp_path / "mod.py"
+    path.write_text("a = 1\n")
+    now, ran, timed = [0.0], [], []
+
+    def with_the_mutant(pytest_args, timeout):
+        assert path.read_text() == "a = 2\n"
+        ran.append(timeout)
+        if needs > timeout:
+            return None, "cut"
+        return subprocess.CompletedProcess([], 1), "FAILED t.py::a\n1 failed in 1s"
+
+    def without_it(pytest_args, timeout):
+        assert path.read_text() == "a = 1\n"
+        timed.append((pytest_args, timeout))
+        now[0] += own if isinstance(own, int) else 60
+        if own == "hangs":
+            return None, ""
+        return subprocess.CompletedProcess([], int(own == "fails")), ""
+
+    monkeypatch.setattr(tool, "_pytest", with_the_mutant)
+    monkeypatch.setattr(tool, "_pytest_once", without_it)
+    monkeypatch.setattr(tool, "_failed_unmutated", lambda output, args: None)
+    monkeypatch.setattr(tool, "_own_seconds", {})
+    monkeypatch.setattr(tool.time, "monotonic", lambda: now[0])
+    args = type("Args", (), {"pytest_args": ["t.py"], "timeout": 120})
+    args.given_timeout = given
+    clean_runs = [] if given or needs <= 120 else [(["-x", "t.py"], 900)]
+    mutant = type("Mutant", (), {"span": (4, 5), "old": "1", "new": "2"})
+    results = [tool._one(path, b"a = 1\n", mutant, args)[:2] for _ in range(2)]
+    for word, why in results:
+        assert word == ("KILLED" if said == "KILLED" else "ERROR")
+        assert why == said or word == "KILLED"
+    second = bounds[-1:]
+    assert ran == bounds + second
+    assert timed == clean_runs
+
+
+@pytest.mark.parametrize("jobs", ["1", "2"])
+@pytest.mark.parametrize("given", [(), ("--timeout", "1")])
+def test_each_copy_raises_its_bound_unless_the_call_gives_one(
+    project, tmp_path_factory, monkeypatch, jobs, given
+):
+    """The tool's copy here has a bound so short that a test's sleep alone
+    passes it, whatever the mutant. With --jobs each copy of the tree times
+    the tests for itself (#833 retro's review)."""
+    import shutil
+
+    tools = tmp_path_factory.mktemp("copy") / "tools"
+    shutil.copytree(TOOL.parent, tools, ignore=shutil.ignore_patterns("__pycache__"))
+    text = TOOL.read_text()
+    assert text.count("\nLISTED_TIMEOUT = 120\n") == 1
+    (tools / "mutate.py").write_text(
+        text.replace("\nLISTED_TIMEOUT = 120\n", "\nLISTED_TIMEOUT = 1\n")
+    )
+    seen = tmp_path_factory.mktemp("seen")
+    (seen / "clean.py").write_text(MODULE + PICK)
+    # A line for each whole run with no mutant in, not a kill's rerun.
+    note = f"""():
+    from pathlib import Path
+    clean = Path("mod.py").read_text() == Path("{seen}/clean.py").read_text()
+    if clean and "DERBYNET_MUTATE_ONLY" not in os.environ:
+        Path("{seen}", str(os.getpid())).touch()
+    time.sleep(1)
+"""
+    commit(project, MODULE + PICK, PICK_TESTS.replace("():\n", note))
+    monkeypatch.setattr(sys.modules[__name__], "TOOL", tools / "mutate.py")
+    run = listed(project, "test_mod.py::test_pick", tool=("--jobs", jobs, *given))
+    if given:
+        assert "6 listed: 0 KILLED, 0 SURVIVED, 0 REFUSED, 6 ERROR" in run.stdout
+        assert run.stdout.count("(timed out after 1 s)") == 6, run.stdout
+    else:
+        assert "6 listed: 5 KILLED, 1 SURVIVED" in run.stdout, run.stdout
+    timed = len(list(seen.iterdir())) - 1
+    assert timed == (0 if given else int(jobs)), run.stdout
 
 
 def test_a_run_past_its_bound_that_printed_nothing_is_an_error(project):
@@ -2303,6 +2808,30 @@ def test_only_a_failed_test_that_fails_alone_unmutated_refuses_the_kill(
     why = tool._failed_unmutated(output, args)
     assert (why is not None) is refused, why
     assert reruns == ([("t.py::a", 5)] if output.count("FAILED") else [])
+
+
+def test_a_failed_test_is_rerun_unmutated_once_for_each_set_of_arguments(monkeypatch):
+    """Two of --hand's mutants may run one test, one of them with `-W error`
+    (PR 841's review)."""
+    from tools import mutate as tool
+
+    reruns = []
+
+    def rerun(pytest_args, timeout, only=""):
+        reruns.append((*pytest_args, only))
+        return subprocess.CompletedProcess([], 0), ""
+
+    monkeypatch.setattr(tool, "_pytest_once", rerun)
+    monkeypatch.setattr(tool, "_fails_unmutated", {})
+    runs = [
+        (args, node)
+        for args in (["t.py"], ["-W", "error", "t.py"])
+        for node in ("t.py::a", "t.py::b")
+    ]
+    for args, node in runs * 2:
+        given = type("Args", (), {"pytest_args": args, "timeout": 5})
+        tool._failed_unmutated(summary(f"FAILED {node} - assert 0"), given)
+    assert reruns == [(*args, node) for args, node in runs]
 
 
 @pytest.mark.parametrize("found", [True, False])
