@@ -87,11 +87,14 @@ class Heavy(unittest.TestCase):
                             ('load', 'short')):
             with self.subTest(kind=kind):
                 held = self.holder(kind)
-                both = self.waiter('both')
-                self.still_waits(both, 'both')
-                late = self.waiter(other)
-                self.still_waits(late, other)
-                self.end(held)
+                try:
+                    both = self.waiter('both')
+                    self.still_waits(both, 'both')
+                    late = self.waiter(other)
+                    self.still_waits(late, other)
+                finally:
+                    # Or a failure here holds up each kind after it.
+                    self.end(held)
                 self.assertEqual(both.wait(timeout=BOUND), 0)
                 self.assertEqual(late.wait(timeout=BOUND), 0)
                 (self.tmp / 'both').unlink()
@@ -142,6 +145,22 @@ class Heavy(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertFalse(child.exists())
                     self.assertFalse((self.tmp / 'second').exists())
+
+    def test_a_stop_before_setsid_has_run_starts_no_command(self):
+        """The command has no group of its own yet, so its pid is stopped."""
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        (tools / 'setsid').write_text('#!/bin/sh\necho near\nsleep 1\nexec /usr/bin/setsid "$@"\n')
+        (tools / 'setsid').chmod(0o755)
+        turn = subprocess.Popen([HEAVY, 'any', 'touch', self.tmp / 'ran'], text=True,
+                                env=self.env | {'PATH': f'{tools}:{os.environ["PATH"]}'},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(turn.stdout.close)
+        self.assertEqual(turn.stdout.readline(), 'near\n')
+        turn.terminate()
+        self.assertEqual(turn.wait(timeout=BOUND), 143)
+        self.assertFalse((self.tmp / 'ran').exists())
 
     def test_a_command_takes_ctrl_c(self):
         """Bash starts a background command with SIGINT ignored."""
