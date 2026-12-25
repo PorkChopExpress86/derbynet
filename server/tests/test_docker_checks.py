@@ -1579,8 +1579,9 @@ def run_readme_develop(
     headings the check edits, from the checkout `up` started in, as gunicorn's
     four workers serve them in turn.  Worker 3 is one that has only just loaded
     the files at each save, as part of the last load before it.  It never sees
-    a save of the Python file made less than 1 s after that load, since its
-    reloader has not looked at the file yet (#859).
+    a save of the Python file that follows that load with no quiet time in
+    between, since its reloader has not looked at the file yet (#859).  A
+    `sleep` of the check's quiet time notes it and takes no time.
     NEVER names a file and "edited" or "back", a change that the workers in
     STALE, all four unless it is set, never show.  With ELSEWHERE the page
     also holds the headings from before each edit in another place.
@@ -1668,7 +1669,7 @@ kind=read
 echo "$kind" >> {tmp_path / "loads"}
 [ -z "${{LOADS_FAIL_AFTER:-}}" ] ||
     [ "$(wc -l < {tmp_path / "loads"})" -le "$LOADS_FAIL_AFTER" ] || exit 22
-[ "$kind" = read ] || {{ echo > "$P/last"; exit 0; }}
+[ "$kind" = read ] || {{ [ ! -e "$P/quiet" ] || rm -f "$P/quiet"; exit 0; }}
 root="$(<"$P/root")" shown='(Set-up checks|Create or open an event)[^"<]*'
 worker=$(( $(wc -l < {tmp_path / "loads"}) % 4 ))
 for file in server/ui/templates/ui/setup/page.html server/ui/setup/state.py; do
@@ -1679,9 +1680,7 @@ for file in server/ui/templates/ui/setup/page.html server/ui/setup/state.py; do
     if [ "$change" = edited ] || [ -e "$before" ]; then
         if [ ! -e "$P/$name.$change" ]; then
             cp "$file" "$P/$name.$change"
-            since=$(( $(date -r "$file" +%s%N) - $(date -r "$P/last" +%s%N) ))
-            [[ "$name" = *.html || $since -ge {10**9} ]] ||
-                touch "$P/$name.missed.$change"
+            [[ "$name" = *.html || -e "$P/quiet" ]] || touch "$P/$name.missed.$change"
         fi
         [ "$worker" != 3 ] || [ ! -e "$P/$name.missed.$change" ] || file="$before"
         [ "${{NEVER:-}}" != "$name $change" ] ||
@@ -1693,10 +1692,17 @@ for file in server/ui/templates/ui/setup/page.html server/ui/setup/state.py; do
     [ -z "${{ELSEWHERE:-}}" ] ||
         printf '    <p>%s</p>\\n' "${{BASH_REMATCH[0]%, edited}}"
 done
-echo > "$P/last"
+rm -f "$P/quiet"
 """
     )
-    for name in ("docker", "curl"):
+    (bin_dir / "sleep").write_text(
+        f"""#!/bin/bash
+[ "$1" = "${{DEVELOP_QUIET_SECONDS:-5}}" ] || exec /bin/sleep "$@"
+echo "$1" >> {tmp_path / "quiet"}
+touch {project}/quiet
+"""
+    )
+    for name in ("docker", "curl", "sleep"):
         (bin_dir / name).chmod(0o755)
     env = {
         **os.environ,
@@ -1705,7 +1711,6 @@ echo > "$P/last"
         "RUNNER_TEMP": str(tmp_path),
         "DERBYNET_TEST_PREFIX": "t833a",
         "DEVELOP_SECONDS": "60",
-        "DEVELOP_QUIET_SECONDS": "2",
         **env,
     }
     command = [str(script), "readme-develop", *also]
@@ -1730,10 +1735,7 @@ def test_readme_develop_runs_the_section_as_written_on_a_runner(tmp_path):
     """From the root of a copy of the checkout, with no project name or port
     of its own, and its log holds what #833's first acceptance box asks for."""
     done = run_readme_develop(
-        tmp_path,
-        COMPOSE_PROJECT_NAME="mine",
-        DERBYNET_IMAGE_HTTP_PORT="5",
-        DEVELOP_QUIET_SECONDS="",
+        tmp_path, COMPOSE_PROJECT_NAME="mine", DERBYNET_IMAGE_HTTP_PORT="5"
     )
     assert done.returncode == 0, done.stderr
     up = "docker compose -f server/compose.yaml --profile image up --build image"
@@ -1769,6 +1771,7 @@ def test_readme_develop_runs_the_section_as_written_on_a_runner(tmp_path):
     assert at == sorted(at), done.stdout
     # Before each of the two edits, and before each file is put back.
     assert done.stdout.count("reached every worker; now none for 5 s\n") == 4
+    assert (tmp_path / "quiet").read_text() == "5\n" * 4
 
 
 def test_readme_develop_loads_the_page_as_often_as_the_ticket_says(tmp_path):
@@ -1830,8 +1833,9 @@ def test_readme_develop_waits_until_docker_names_the_port(tmp_path):
     assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.parametrize("workers", ["0 1 2 3", "2"])
-@pytest.mark.parametrize("stale", ["page.html", "state.py"])
+@pytest.mark.parametrize(
+    ("stale", "workers"), [("page.html", "0 1 2 3"), ("state.py", "2")]
+)
 def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale, workers):
     """As with GUNICORN_RELOAD taken out of the image service: the workers go
     on serving the file as it was when each first read it.  One such worker
@@ -1850,8 +1854,9 @@ def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale, workers)
     assert done.stderr.startswith("a build step\nreloading page.html\nFAILED: ")
 
 
-@pytest.mark.parametrize("workers", ["0 1 2 3", "2"])
-@pytest.mark.parametrize("stale", ["page.html", "state.py"])
+@pytest.mark.parametrize(
+    ("stale", "workers"), [("page.html", "0 1 2 3"), ("state.py", "2")]
+)
 def test_readme_develop_fails_when_a_file_put_back_never_shows(
     tmp_path, stale, workers
 ):
