@@ -20,7 +20,7 @@ from racing.services import heats
 from roster.models import Racer
 from tools.race_day_screens import placeholders
 from ui.tests.browser.conftest import close_tab, shoot
-from ui.tests.browser.helpers import pause_clock_at
+from ui.tests.browser.helpers import pause_clock_at, wait_until
 from ui.tests.race import race_setup, run_heat, scheduled
 
 ADDRESS = "kiosk-test52"
@@ -64,18 +64,26 @@ def settled(page):
 @pytest.fixture
 def own_polls_wait(page, no_stream):
     """The page's clock stands still from before its load until `nudge()`
-    has its request, so none of the page's own polls can send that request,
-    or be out when the nudge comes and take its place."""
+    has its request, so the page sends no poll of its own but the first."""
     pause_clock_at(page, timezone.now())
 
 
 def nudge(page, endpoint: str):
     """Call kioskNudge(), wait for the request it sends to `endpoint`, and
-    let the page's clock run. The test takes `own_polls_wait`."""
+    let the page's clock run. The test takes `own_polls_wait`, and has seen
+    the reply of a poll the page sends as it starts. The page may still be
+    at that reply, and a nudge sends nothing then, so call it again until
+    the request comes."""
     # one read: `no_stream` takes it from each document before its scripts.
     assert page.evaluate("typeof window.EventSource") == "undefined"
-    with page.expect_request(lambda r: endpoint in r.url, timeout=NUDGE_MS):
+    sent = []
+    page.on("request", lambda r: endpoint in r.url and sent.append(r))
+
+    def nudged():
         page.evaluate("kioskNudge()")
+        return sent
+
+    wait_until(page, nudged, f"a request to {endpoint}", NUDGE_MS / 1000)
     page.clock.resume()
 
 
@@ -200,7 +208,8 @@ def test_the_award_kiosk_shows_the_current_award_at_the_nudge(
         page_errors.allow(
             r"^request failed: \S+/static/ui/kiosk/confetti\.webm net::ERR_ABORTED$"
         )
-    open_kiosk(page, event, "kiosks/award-presentations.kiosk")
+    with page.expect_event("requestfinished", lambda r: "award.current" in r.url):
+        open_kiosk(page, event, "kiosks/award-presentations.kiosk")
     award = Award.objects.create(
         event=event, name="Best Paint", award_type_id=1, group=day["Lions"].group
     )
@@ -255,7 +264,8 @@ def test_the_slideshow_asks_slide_next_at_the_nudge(
 def test_results_by_racer_polls_its_rounds_at_the_nudge(page, event, day):
     run_heat(event)
     run_heat(event)
-    open_kiosk(page, event, "kiosks/results-by-racer.kiosk")
+    with page.expect_event("requestfinished", lambda r: "/rounds/" in r.url):
+        open_kiosk(page, event, "kiosks/results-by-racer.kiosk")
 
     nudge(page, "/results/rounds/")
 
