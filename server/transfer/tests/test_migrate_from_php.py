@@ -181,7 +181,7 @@ def test_each_layout_imports_its_events_roles_and_files(
     events = {event.name: event for event in Event.objects.all()}
     assert set(events) == {"Pack 1", "Webelos"}
     assert SiteState.objects.get().active_event == events["Pack 1"]
-    # PHP's `write_config_roles_file()` masks, in its order.
+    # The masks of accounts/tests/data/config-roles-default.inc, in its order.
     roles = Role.objects.all()
     assert [role.name for role in roles] == [
         "",

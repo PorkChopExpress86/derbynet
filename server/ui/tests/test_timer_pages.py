@@ -635,7 +635,10 @@ def test_no_path_leaves_the_collected_folder(client, two_roots, path):
 def test_the_legacy_files_are_copies_of_website():
     """The copies the browser timer loads match website/ until #4 deletes it."""
     if not (WEBSITE / "index.php").exists():
-        pytest.skip("website/ is gone (#62)")
+        pytest.skip(
+            "website/ is gone (#62); test_the_legacy_files_are_served_at_their_paths"
+            " stays"
+        )
     generated = ("js/timer/", "css/timer.css")
     copies = [
         p

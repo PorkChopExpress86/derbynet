@@ -77,6 +77,8 @@ def unported(pages: dict[str, list[str]], libraries: dict[str, str]) -> list[str
 
 def test_every_built_page_has_its_scripts_recorded():
     assert sorted(SCRIPTS) == built_pages()
+    # Each tag, so that one lost from a page is seen with website/ gone too.
+    assert sum(map(len, SCRIPTS.values())) == 185
 
 
 def test_the_recorded_scripts_are_those_of_the_php_pages():

@@ -14,7 +14,8 @@ from racing.engine.scheduling.generators import scheduler_data
 SERVER_DIR = Path(__file__).resolve().parents[3]
 CONVERTER = SERVER_DIR / "tools" / "convert_generators.py"
 GENERATOR_SOURCES = SERVER_DIR.parent / "website" / "inc" / "generators"
-# A few calls of each of those files, for the converter's tests (#824).
+# A few calls of each of those files, for the converter's tests (#824): short
+# ones, and 2-lanes.inc's with the most permutation sets and generators.
 EXCERPT = Path(__file__).parent / "data" / "generators"
 TABLES = SERVER_DIR / "racing" / "engine" / "scheduling" / "generator_tables.py"
 PHP_DUMP = SERVER_DIR / "tests" / "golden" / "engine" / "scheduler-data"
@@ -138,7 +139,7 @@ def test_converter_writes_the_committed_line_of_each_entry(tmp_path):
     # An iterator, so that the lines' order counts too.
     committed = iter(TABLES.read_text().splitlines())
     assert [line for line in lines if line not in committed] == []
-    assert len([line for line in lines if "loads('" in line]) == 13
+    assert len([line for line in lines if "loads('" in line]) == 15
 
 
 def test_converter_names_the_generated_file_in_its_header():

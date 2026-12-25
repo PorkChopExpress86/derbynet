@@ -298,8 +298,8 @@ class Website(unittest.TestCase):
 
     def test_a_generator_table_runs_the_test_of_its_conversion(self):
         """The test runs `convert_generators.py --check` itself (#824). It
-        names no four-lanes.inc, so it is here by the folder's rule."""
-        out = run('website/inc/generators/four-lanes.inc', root=REPO)
+        names no 5-lanes.inc, so it is here by the folder's rule."""
+        out = run('website/inc/generators/5-lanes.inc', root=REPO)
         self.assertIn('racing/engine/tests/test_generator_tables.py', commands(out))
         self.assertNotIn('convert_generators.py', commands(out))
 
@@ -4871,6 +4871,12 @@ class RealTree(unittest.TestCase):
                              (db, 'legacy_api/tests/test_database_check.py')):
             with self.subTest(path=path, reader=reader):
                 self.assertIn(f'      {reader}\n', section(out, path) + '\n')
+
+    def test_the_config_roles_text_maps_to_the_import_that_reads_it(self):
+        """php_layouts.py, which is no test file, copies the text for
+        test_migrate_from_php.py, and that test names the file (#824)."""
+        out = run('server/accounts/tests/data/config-roles-default.inc', root=REPO)
+        self.assertIn('transfer/tests/test_migrate_from_php.py', commands(out))
 
     def test_each_testing_file_maps_to_every_test_that_cites_its_path(self):
         """#431 narrowed testing/ names to their cites: a test that writes a

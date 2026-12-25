@@ -89,8 +89,10 @@ def test_the_replay_choices_are_coordinator_php_s():
 
 
 def test_each_number_input_bounds_its_field_as_in_settings_php():
+    inputs = PHP["number_inputs"]
+    assert len(inputs) == 6, "settings_bounds.json lacks an input"
     wrong = []
-    for name, attrs in PHP["number_inputs"].items():
+    for name, attrs in inputs.items():
         key = KEYS.get(name, name)
         field = settings_page.BY_KEY.get(key)
         if field is None:
