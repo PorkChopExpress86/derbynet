@@ -18,6 +18,22 @@ def gallery(settings, page, event):
     return page
 
 
+def is_poll(request) -> bool:
+    """Whether the polled section, `#gallery-poll`, sent `request`: htmx names
+    the element that made a request in its `HX-Trigger` header."""
+    return request.headers.get("hx-trigger") == "gallery-poll"
+
+
+def own_answer(gallery):
+    """Wait for the answer to what the block sends to `/components/demo/ok/`.
+    The polled section posts there too, and on a busy computer its answer came
+    before the click's (#846). The match reads who sent the request, not its
+    body, so a wrong body fails the test's assert."""
+    return gallery.expect_response(
+        lambda r: r.url.endswith("/components/demo/ok/") and not is_poll(r.request)
+    )
+
+
 def test_the_gallery_is_accessible(gallery):
     shoot(gallery, "components")
     assert_accessible(gallery)
@@ -26,12 +42,30 @@ def test_the_gallery_is_accessible(gallery):
 def test_a_switch_that_saves_stays_flipped(gallery):
     switch = gallery.get_by_role("switch", name="Saves (204)")
 
-    with gallery.expect_response("**/components/demo/ok/") as response:
+    with own_answer(gallery) as response:
         switch.click()
 
     assert response.value.status == 204
     assert response.value.request.post_data == "value=1"
     expect(switch).to_have_attribute("aria-checked", "true")
+
+
+def test_own_answer_takes_only_the_blocks_own_request(gallery):
+    """A poll, as on a busy computer (#846), and a request to another address
+    are answered before the click's own request."""
+    switch = gallery.get_by_role("switch", name="Saves (204)")
+    answered = []
+
+    with own_answer(gallery) as response:
+        gallery.on("response", lambda r: answered.append(r))
+        with gallery.expect_response(lambda r: is_poll(r.request)):
+            gallery.evaluate("fetch('/components/').then(() => null)")
+        switch.click()
+
+    assert response.value.request.post_data == "value=1"
+    earlier = answered[: answered.index(response.value)]
+    assert [r for r in earlier if is_poll(r.request)]
+    assert [r for r in earlier if r.url.endswith("/components/")]
 
 
 def test_a_refused_switch_flips_back_with_an_error_toast(gallery, page_errors):
@@ -61,7 +95,7 @@ def test_a_toast_with_undo(gallery):
     toast = gallery.locator("#toasts [role=status]")
     expect(toast).to_contain_text("Ben Verify passed.")
 
-    with gallery.expect_response("**/components/demo/ok/") as undo:
+    with own_answer(gallery) as undo:
         toast.get_by_role("button", name="Undo").click()
 
     assert undo.value.status == 204
@@ -142,7 +176,7 @@ def test_the_sortable_list_moves_by_the_row_menu(gallery):
 
     # Wait for the answer, not only the request: the endpoint 404s once the
     # test ends and `settings` turns the test endpoints off again.
-    with gallery.expect_response("**/components/demo/ok/") as posted:
+    with own_answer(gallery) as posted:
         gallery.get_by_role("button", name="Actions for Fastest Car").click()
         gallery.get_by_role("menuitem", name="Move up").click()
 
