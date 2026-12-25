@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -13,8 +14,13 @@ from racing.engine.scheduling.generators import scheduler_data
 SERVER_DIR = Path(__file__).resolve().parents[3]
 CONVERTER = SERVER_DIR / "tools" / "convert_generators.py"
 GENERATOR_SOURCES = SERVER_DIR.parent / "website" / "inc" / "generators"
+# A few calls of each of those files, for the converter's tests (#824): short
+# ones, and 2-lanes.inc's with the most permutation sets and generators.
+EXCERPT = Path(__file__).parent / "data" / "generators"
+TABLES = SERVER_DIR / "racing" / "engine" / "scheduling" / "generator_tables.py"
 PHP_DUMP = SERVER_DIR / "tests" / "golden" / "engine" / "scheduler-data"
 LANE_COUNTS = (2, 3, 4, 5, 6, 8)
+FROM_EXCERPT = ("--source", str(EXCERPT))
 
 
 def run_converter(*args):
@@ -95,8 +101,26 @@ def test_importing_the_lookup_does_not_load_the_tables():
 
 
 def test_committed_module_is_what_the_converter_makes():
+    if not GENERATOR_SOURCES.is_dir():
+        pytest.skip("website/inc/generators is gone (#62); PHP_DUMP is the record")
     result = run_converter("--check")
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("nlanes", LANE_COUNTS)
+def test_the_excerpt_holds_calls_of_the_php_file(nlanes):
+    name = f"{nlanes}-lanes.inc"
+    if not GENERATOR_SOURCES.is_dir():
+        pytest.skip(
+            f"website/inc/generators is gone (#62); data/generators/{name} stays"
+        )
+    php = (GENERATOR_SOURCES / name).read_text()
+    # After `<?php` and the line that names the source: each call, with the
+    # comments above it.
+    _, _, body = (EXCERPT / name).read_text().split("\n", 2)
+    calls = re.findall(r"(?:^//.*\n)*^make_scheduler_data\([^;]*;\n", body, re.M)
+    assert "".join(calls) == body.removesuffix("\n?>\n")
+    assert [call for call in calls if call not in php] == []
 
 
 def test_converter_twice_gives_identical_bytes(tmp_path):
@@ -104,18 +128,22 @@ def test_converter_twice_gives_identical_bytes(tmp_path):
     second = tmp_path / "second" / "generator_tables.py"
     for out in (first, second):
         out.parent.mkdir()
-        assert run_converter("--output", str(out)).returncode == 0
+        assert run_converter(*FROM_EXCERPT, "--output", str(out)).returncode == 0
     assert first.read_bytes() == second.read_bytes()
-    committed = SERVER_DIR / "racing" / "engine" / "scheduling" / "generator_tables.py"
-    assert first.read_bytes() == committed.read_bytes()
+
+
+def test_converter_writes_the_committed_line_of_each_entry(tmp_path):
+    out = tmp_path / "generator_tables.py"
+    assert run_converter(*FROM_EXCERPT, "--output", str(out)).returncode == 0
+    lines = out.read_text().splitlines()
+    # An iterator, so that the lines' order counts too.
+    committed = iter(TABLES.read_text().splitlines())
+    assert [line for line in lines if line not in committed] == []
+    assert len([line for line in lines if "loads('" in line]) == 15
 
 
 def test_converter_names_the_generated_file_in_its_header():
-    first_line = (
-        (SERVER_DIR / "racing/engine/scheduling/generator_tables.py")
-        .read_text()
-        .splitlines()[0]
-    )
+    first_line = TABLES.read_text().splitlines()[0]
     assert "convert_generators.py" in first_line
     assert "Do not edit" in first_line
 
@@ -123,29 +151,29 @@ def test_converter_names_the_generated_file_in_its_header():
 @pytest.fixture
 def sources(tmp_path):
     copy = tmp_path / "generators"
-    shutil.copytree(GENERATOR_SOURCES, copy)
+    shutil.copytree(EXCERPT, copy)
     return copy
 
 
 def test_check_fails_when_a_table_entry_differs(tmp_path):
-    committed = (
-        SERVER_DIR / "racing/engine/scheduling/generator_tables.py"
-    ).read_text()
-    broken = tmp_path / "generator_tables.py"
-    broken.write_text(
-        committed.replace('"permutation_sets":[[[1,0]', '"permutation_sets":[[[0,1]', 1)
+    out = tmp_path / "generator_tables.py"
+    assert run_converter(*FROM_EXCERPT, "--output", str(out)).returncode == 0
+    check = (*FROM_EXCERPT, "--check", "--output", str(out))
+    assert run_converter(*check).returncode == 0
+    converted = out.read_text()
+    out.write_text(
+        converted.replace('"permutation_sets":[[[1,0]', '"permutation_sets":[[[0,1]', 1)
     )
-    assert broken.read_text() != committed
-    result = run_converter("--check", "--output", str(broken))
+    assert out.read_text() != converted
+    result = run_converter(*check)
     assert result.returncode == 1
     assert "out of date" in result.stderr
 
 
 def test_check_fails_when_the_module_is_missing(tmp_path):
-    assert (
-        run_converter("--check", "--output", str(tmp_path / "absent.py")).returncode
-        == 1
-    )
+    absent = str(tmp_path / "absent.py")
+    result = run_converter(*FROM_EXCERPT, "--check", "--output", absent)
+    assert result.returncode == 1
 
 
 def test_a_stray_token_is_refused_with_file_and_line(sources, tmp_path):

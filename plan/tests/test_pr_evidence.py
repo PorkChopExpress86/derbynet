@@ -479,7 +479,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
                 done = self.check_at(f'Summary at {named}.\n', head=None, pr='421')
                 self.assertEqual(done.returncode, 1 if refused else 0,
                                  done.stdout + done.stderr)
-                line = ('names commits of PR #421 only before its last that is no merge, '
+                line = ('names commits of the PR only before its last that is no merge, '
                         '9ae2c6a4 (the newest it names is c355c7c5)')
                 self.assertEqual(line in done.stdout, refused, done.stdout)
         self.commits([old, merge], merges=[merge, old])
@@ -503,7 +503,7 @@ class CiLoad(IssueStandIn, unittest.TestCase):
                                  done.stdout)
                 self.assertEqual((self.tmp / 'commit-reads').read_text(), 'read\n')
 
-    def test_without_pr_no_commits_are_read(self):
+    def test_without_pr_no_commits_are_read_from_github(self):
         (self.tmp / 'commits.json').write_text('not json')
         done = self.check_at('Summary at c355c7c5.\n')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -1372,7 +1372,12 @@ class CommentDraft(IssueStandIn, unittest.TestCase):
                 'split it into several comment files, each checked with --comment and posted '
                 '(#802 retro)'])):
             with self.subTest(size=size):
-                done = self.comment('a' * (size - 1) + '\n', '--head', PR_HEAD)
+                # In lines, as a comment is: LOCAL_PATH and SENTENCES take time
+                # that grows with the square of a text with no blank, which made
+                # this test most of the file's time (#833 retro).
+                text = ('a' * 63 + '\n') * 1024 + 'a' * (size - 65536)
+                self.assertEqual(len(text), size)
+                done = self.comment(text, '--head', PR_HEAD)
                 self.assertEqual((done.returncode, done.stdout.splitlines()[1:]),
                                  (1 if said else 0, said), done.stdout + done.stderr)
 
@@ -1735,6 +1740,38 @@ class ClaimsCheck(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn(f'not the head {self.head[:8]}: run the pr-evidence of a checkout of '
                       'the head', out)
+
+    def test_a_body_that_names_only_an_older_commit_of_the_branch_is_refused_with_no_pr(self):
+        """#831's body passed with --head, and --pr refused it once its
+        comment was posted (#831 retro). The commits come from the checkout,
+        and neither the base nor what a merge of master brings is one, with
+        an origin/master older than the merge too."""
+        base = self.git('rev-parse', 'origin/master')
+        self.git('commit', '-q', '--allow-empty', '-m', 'More lanes (#1)')
+        last = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'master')
+        self.git('commit', '-q', '--allow-empty', '-m', 'Other (#9)')
+        merged = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'issue-1-lanes')
+        self.git('merge', '-q', '--no-ff', '-m', 'Merge master', 'master')
+        head = self.git('rev-parse', 'HEAD')
+        for named, refused in ((self.head, True), (last, False), (head, False),
+                               (base, False), (merged, False)):
+            for master, argv in ((merged, []), (merged, ['--head', head]), (base, [])):
+                self.git('update-ref', 'refs/remotes/origin/master', master)
+                with self.subTest(named=named, master=master, argv=argv):
+                    code, out = self.check([LANES_ROW, f'All at {named[:8]}.'], *argv)
+                    self.assertEqual(code, 1 if refused else 0, out)
+                    line = ('names commits of the PR only before its last that is no merge, '
+                            f'{last[:8]} (the newest it names is {self.head[:8]}): describe '
+                            f'the code at {last[:8]} and name it\n')
+                    self.assertEqual(line in out, refused, out)
+
+    def test_a_checkout_with_no_origin_master_exits_with_gits_message(self):
+        self.git('update-ref', '-d', 'refs/remotes/origin/master')
+        with self.assertRaises(SystemExit) as stop:
+            self.check([LANES_ROW])
+        self.assertIn(f'origin/master...HEAD failed in {self.repo}:\n', stop.exception.code)
 
     def test_an_edited_or_untracked_test_file_is_refused_at_a_head(self):
         """With no head the working tree is what the check reads, as
@@ -2317,6 +2354,47 @@ class RankingCheck(unittest.TestCase):
 def log_at(sha, *lines):
     """A hand-off log at `sha`: its header line, then `lines`."""
     return '\n'.join([f'cwd /x/server HEAD {sha} 0 modified', *lines]) + '\n'
+
+
+class MarkedTallies(unittest.TestCase):
+    """`[before run]` waives a tally's head and not its log: every mutant round
+    runs on staged edits, so every tally carries the mark (#825 retro)."""
+
+    TALLY = '12 listed: 11 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR'
+
+    def unlogged(self, body, *logs):
+        return TOOL.unlogged_results(body, list(logs), CURRENT, lambda head: [])
+
+    def test_a_marked_tally_no_log_prints_is_refused(self):
+        for body in (f'x\n\n- Mutants [before run]: {self.TALLY}.\n',
+                     f'x\n[before run], staged:\n`{self.TALLY}`\n',
+                     f'[before run]:\n```\n{self.TALLY}\n```\n'):
+            with self.subTest(body=body):
+                found = self.unlogged(body, log_at(CURRENT, self.TALLY.replace('11', '12')))
+                self.assertEqual(found, [f'line 3: `{self.TALLY}`: no log at any commit printed '
+                                         "it; [before run] waives a tally's head, not its log: "
+                                         'quote the tally line a mutate.py log ends in'])
+
+    def test_a_marked_tally_a_log_prints_at_any_commit_or_none_passes(self):
+        for log in (log_at(OLDER, self.TALLY), f'{self.TALLY}\n',
+                    f'cwd /x/server HEAD {CURRENT} 6 modified\n{self.TALLY}\n'):
+            for quote in (self.TALLY, '12 listed: 11 KILLED, 1 SURVIVED'):
+                with self.subTest(log=log, quote=quote):
+                    self.assertEqual(self.unlogged(f'[before run] {quote}\n', log), [])
+
+    def test_a_marked_pytest_summary_still_needs_no_log(self):
+        self.assertEqual(self.unlogged('- At the base [before run]: `3 failed, 5 passed`\n'), [])
+
+    def test_a_tally_in_a_claims_block_is_not_read(self):
+        self.assertEqual(self.unlogged('<details><summary>Claims</summary>\n\n'
+                                       f'- `test_a` [before run]: "{self.TALLY}"\n</details>\n'), [])
+
+    def test_a_round_with_should_pass_mutants_is_one_tally(self):
+        tally = '3 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR, 1 PASSED, 1 BROKE'
+        self.assertEqual([r.text for r in TOOL.results(f'`{tally}`')], [tally])
+        self.assertEqual(self.unlogged(f'{tally}\n', log_at(CURRENT, tally)), [])
+        off = tally.replace('1 PASSED, 1 BROKE', '2 PASSED, 0 BROKE')
+        self.assertEqual(len(self.unlogged(f'{off}\n', log_at(CURRENT, tally))), 1)
 
 
 class QuotedResults(IssueStandIn, unittest.TestCase):

@@ -57,10 +57,10 @@ The owner also decided these points in the same review.
 
 ## Check the cited paths
 
-`server/docs/adr/check-paths.sh` extracts every backticked repository path from the Markdown files in this directory and runs `test -e` on each one from the repository root. Paths with a `:LINE` suffix must also have at least that many lines. Run it from anywhere in the repository:
+`server/docs/adr/check-paths.sh` extracts every backticked repository path from the Markdown files in this directory and runs `test -e` on each one from the repository root. Paths with a `:LINE` suffix must also have at least that many lines. A path that is gone passes when `plan/deleted-php-files.tsv`, the list of the files [#62](https://github.com/PorkChopExpress86/derbynet/issues/62) deletes, holds it or a file under it (D171), and a line is then checked against the listed count. Run it from anywhere in the repository:
 
 ```sh
 server/docs/adr/check-paths.sh
 ```
 
-The script exits with a nonzero status and names each path that does not exist. The `ALLOWED_MISSING` list in the script holds paths that are intended but do not exist in the repository. The `NOT_PATHS` list holds backticked text that looks like a path but is not a path from the repository root, such as URL routes, query names, and files that an install creates.
+The script exits with a nonzero status and names each path that neither exists nor is on that list. The `ALLOWED_MISSING` list in the script holds paths that are intended but do not exist in the repository. The `NOT_PATHS` list holds backticked text that looks like a path but is not a path from the repository root, such as URL routes, query names, and files that an install creates.

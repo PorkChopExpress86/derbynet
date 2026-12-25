@@ -2,15 +2,20 @@
 input of `settings.php` gives its field's `min`, `max` and `step`, and each
 replay `<select>` of `coordinator.php` its choices. #48 took them from the
 ticket and memory, and its review found a linger maximum PHP lacks, a
-whole-number track length and the wrong replay choices (#48 retro)."""
+whole-number track length and the wrong replay choices (#48 retro).
+`data/settings_bounds.json` holds that markup's values (#824)."""
 
+import json
 import re
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from core import settings_page
 
 WEBSITE = Path(__file__).resolve().parents[3] / "website"
+PHP = json.loads((Path(__file__).parent / "data" / "settings_bounds.json").read_text())
 
 # A PHP input whose name is not its field's key: the linger input shows
 # seconds and `settings.js` posts them as `now-racing-linger-ms`
@@ -44,8 +49,13 @@ def attributes(tag: str) -> dict[str, str]:
 
 
 def number_inputs(text: str) -> dict[str, dict[str, str]]:
+    """The `min`, `max` and `step` each number input has."""
     tags = (attributes(t) for t in re.findall(r"<input\b[^>]*>", text, flags=re.S))
-    return {a["name"]: a for a in tags if a.get("type") == "number"}
+    return {
+        a["name"]: {k: a[k] for k in ("min", "max", "step") if k in a}
+        for a in tags
+        if a.get("type") == "number"
+    }
 
 
 def select_values(text: str, name: str) -> list[str]:
@@ -64,9 +74,23 @@ def test_the_reader_skips_commented_options():
     assert select_values(re.sub(r"<!--.*?-->", "", text), "x") == ["2"]
 
 
+def test_the_number_inputs_are_settings_php_s():
+    if not (WEBSITE / "settings.php").exists():
+        pytest.skip("website/ is gone (#62); data/settings_bounds.json is the record")
+    assert number_inputs(markup("settings.php")) == PHP["number_inputs"]
+
+
+def test_the_replay_choices_are_coordinator_php_s():
+    if not (WEBSITE / "coordinator.php").exists():
+        pytest.skip("website/ is gone (#62); data/settings_bounds.json is the record")
+    text = markup("coordinator.php")
+    choices = PHP["replay_choices"]
+    assert {name: select_values(text, name) for name in choices} == choices
+
+
 def test_each_number_input_bounds_its_field_as_in_settings_php():
-    inputs = number_inputs(markup("settings.php"))
-    assert inputs, "settings.php has no number inputs"
+    inputs = PHP["number_inputs"]
+    assert len(inputs) == 6, "settings_bounds.json lacks an input"
     wrong = []
     for name, attrs in inputs.items():
         key = KEYS.get(name, name)
@@ -84,14 +108,13 @@ def test_each_number_input_bounds_its_field_as_in_settings_php():
 
 
 def test_each_replay_choice_is_coordinator_php_s():
-    text = markup("coordinator.php")
     wrong = []
     for name, choices in SELECTS.items():
-        php = select_values(text, name)
+        php = PHP["replay_choices"][name]
         if [value for value, _ in choices] != php:
             wrong.append(f"{name}: {[v for v, _ in choices]} where PHP has {php}")
     for name in RANGE_SELECTS:
-        php = [Decimal(v) for v in select_values(text, name)]
+        php = [Decimal(v) for v in PHP["replay_choices"][name]]
         field = settings_page.BY_KEY[name]
         want = (min(php), max(php), Decimal(1))
         got = (field.minimum, field.maximum, field.step)

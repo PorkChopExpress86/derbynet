@@ -15,7 +15,8 @@ claims still takes a read.
 `plan/lint-issues.py` applies this to open issue bodies, and
 `plan/tests/test_php_cites.py` to `plan/owner-decisions.md`. The cite pattern
 is `server/tests/test_php_cite_lines.py`'s `CITE`, loaded from that file, so
-the two read one form of cite.
+the two read one form of cite. `listed_files`, which reads the list of the
+files #62 deletes, comes from there too (#831).
 """
 import importlib.util
 import os
@@ -24,15 +25,17 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _cite_pattern():
+def _cite_lines():
     path = os.path.join(ROOT, 'server', 'tests', 'test_php_cite_lines.py')
     spec = importlib.util.spec_from_file_location('_php_cite_lines', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.CITE
+    return module
 
 
-CITE = _cite_pattern()
+_module = _cite_lines()
+CITE = _module.CITE
+listed_files = _module.listed_files
 # The ticket's examples (links, shows, stores, writes, answers, sets, refuses,
 # calls), every verb that followed a PHP file's name in an uncited sentence of
 # an open issue on 2026-11-16 (a snapshot, so a later issue's new verb is not

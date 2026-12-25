@@ -797,6 +797,20 @@ def test_the_guard_refuses_a_daemon_holding_a_name_the_guides_use(tmp_path, kind
     assert made == []
 
 
+@pytest.mark.parametrize("kind", ["ps", "volume", "network"])
+def test_the_guard_refuses_a_daemon_that_does_not_list_a_kind(tmp_path, kind):
+    """A listing that failed read as nothing held, so the guard passed and
+    the cleanup went on to remove `derbynet` volumes (#833 retro)."""
+    env = stub_env(tmp_path)
+    docker = tmp_path / "bin" / "docker"
+    first, rest = docker.read_text().split("\n", 1)
+    docker.write_text(f'{first}\n[ "$1" != {kind} ] || exit 1\n{rest}')
+    done = run_script(env, "plain-http")
+    assert done.returncode == 2, done.stderr
+    assert "docker did not list what this daemon holds" in done.stderr
+    assert [c for c in calls(tmp_path) if " rm" in c or c.startswith("rm")] == []
+
+
 def test_the_guard_refuses_no_daemon(tmp_path):
     done = run_script(stub_env(tmp_path, info="1"), "plain-http")
     assert done.returncode == 2

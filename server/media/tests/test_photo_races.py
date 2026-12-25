@@ -166,7 +166,7 @@ def test_a_rotation_during_a_crop_leaves_the_racer_a_photo(
     assert headshot == "p.jpg"
     assert (folders.head / headshot).is_file()
     served = body(crew.get(f"/photo.php/head/racer/{racer.pk}/1"))
-    assert served != ONE_PIXEL.read_bytes()
+    assert served != ONE_PIXEL
 
 
 CROP = {
@@ -399,7 +399,7 @@ def test_a_racer_whose_crop_goes_before_its_open_gets_what_it_shows_now(
     if change == "rotate":
         assert shape(body(response))[0] == (320, 480)
     else:
-        assert body(response) == ONE_PIXEL.read_bytes()
+        assert body(response) == ONE_PIXEL
 
 
 def rotated_before_open(monkeypatch, event, folders) -> None:
