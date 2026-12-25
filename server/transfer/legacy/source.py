@@ -5,6 +5,7 @@ column names in lower case, as PHP reads them through `PDO::CASE_LOWER`.
 """
 
 import json
+import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -78,22 +79,24 @@ def _read_sqlite(path):
     """Read a private copy of the database and its -wal and -journal files.
 
     Opening the source itself would write a -shm next to a WAL database, and
-    fails in a read-only folder.
+    fails in a read-only folder. Of a database that is a link, SQLite keeps
+    the two files beside the file it leads to (#872).
     """
     with tempfile.TemporaryDirectory(prefix="derbynet-import-") as private:
         copy = Path(private) / "source.sqlite3"
         try:
-            shutil.copyfile(path, copy)
+            real = path.resolve(strict=True)
+            shutil.copyfile(real, copy)
             for suffix in ("-wal", "-journal"):
-                side = path.with_name(path.name + suffix)
+                side = real.with_name(real.name + suffix)
                 if side.exists():
                     shutil.copyfile(side, copy.with_name(copy.name + suffix))
         except OSError as error:
             raise SourceError(f"cannot copy {path}: {error}") from None
-        return _read_tables(path, copy)
+        return _read_tables(path, real, copy)
 
 
-def _read_tables(path, copy):
+def _read_tables(path, real, copy):
     try:
         # Read-only, so a hot journal is refused rather than rolled back.
         connection = sqlite3.connect(f"{copy.as_uri()}?mode=ro", uri=True)
@@ -123,10 +126,12 @@ def _read_tables(path, copy):
     except sqlite3.Error as error:
         if error.sqlite_errorname == "SQLITE_READONLY_ROLLBACK":
             raise SourceError(
-                f"{path} has an unfinished write in {path.name}-journal: the PHP"
-                " server crashed or is still running. Stop it, open a copy of the"
-                " folder once with sqlite3 to roll the write back, and import the"
-                " copy."
+                f"{path} has an unfinished write in {real}-journal: the PHP server"
+                f" crashed or is still running. Stop it, back up the folder"
+                f" {real.parent}, roll the write back, as root or as the folder's"
+                " owner, with: python -m sqlite3"
+                f" {shlex.quote(str(real))} 'SELECT count(*) FROM sqlite_master'"
+                " and import again."
             ) from None
         raise SourceError(f"cannot read {path}: {error}") from None
     finally:
