@@ -81,3 +81,16 @@ class ReplayCommand(EventScoped):
     """One queued replay command, legacy `replay_queue` lines. Drained by id."""
 
     command = models.CharField(max_length=500)
+
+
+class Topic(EventScoped):
+    """How often what one topic of `/events` covers has changed (ADR-15,
+    #818). `kiosks.topics` holds the names, writes the rows and reads them."""
+
+    name = models.CharField(max_length=20)
+    version = models.BigIntegerField(default=1)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["event", "name"], name="topic_unique_name"),
+        ]

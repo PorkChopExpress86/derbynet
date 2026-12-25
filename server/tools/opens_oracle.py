@@ -151,27 +151,32 @@ def load_tool(repo):
     return module
 
 
-def imported_files(server, rel):
-    """The server/ .py files `rel` imports, at any depth and inside
-    functions too: the oracle's own graph, not affected-tests'. A relative
-    import is not followed."""
-    seen, todo = set(), [rel]
+def imported_files(server, *rels):
+    """The server/ .py files that a run of `rels` loads by an import
+    statement, at any depth and inside functions too, each with the
+    `__init__.py` of the packages it is in. `pairs()` reads it, and
+    ui/tests/test_race_day_screens.py, for the real photos (#816). It is a
+    graph of its own, not affected-tests'."""
+    seen, todo = set(), list(rels)
     while todo:
-        for node in ast.walk(ast.parse((server / todo.pop()).read_text())):
+        rel = todo.pop()
+        package = ".".join(Path(rel).parts[:-1])
+        files = [str(above / "__init__.py") for above in Path(rel).parents]
+        for node in ast.walk(ast.parse((server / rel).read_text())):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level:
-                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                name = "." * node.level + (node.module or "")
+                name = importlib.util.resolve_name(name, package)
+                names = [name] + [f"{name}.{a.name}" for a in node.names]
             else:
                 continue
             for name in names:
-                for found in (
-                    f"{name.replace('.', '/')}.py",
-                    f"{name.replace('.', '/')}/__init__.py",
-                ):
-                    if found not in seen and (server / found).is_file():
-                        seen.add(found)
-                        todo.append(found)
+                stem = name.replace(".", "/")
+                files += [f"{stem}.py", f"{stem}/__init__.py"]
+        new = {path for path in files if (server / path).is_file()} - seen
+        seen |= new
+        todo += new
     return seen
 
 

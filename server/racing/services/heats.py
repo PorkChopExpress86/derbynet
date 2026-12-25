@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from core.models import Event, RaceSettings, RaceState
 from core.services import lock_race_state
+from kiosks import topics
 from kiosks.services import apply_scene
 from racing.engine import heat_state as hs
 from racing.engine.results import LaneResult, Posted
@@ -129,6 +130,8 @@ def transition(
     for effect in decision.effects:
         effects.do(effect)
     state.save()
+    # The timer's messages come here under a lock that bumps nothing.
+    topics.bump(state, topics.RACE)
     return decision
 
 

@@ -20,17 +20,15 @@ wait 10 s per slide (the ticket's Risks). That timer itself is stretched to
 an hour by `TEST_HOOKS`, so it cannot add a slide while a test runs,
 whatever its interval; the fixture checks that it stretched exactly one."""
 
-import shutil
-
 import pytest
 from PIL import Image
 from playwright.sync_api import expect
 
 from core.models import RaceSettings
 from roster.models import Racer
+from tools.race_day_screens import placeholders
 from ui.tests.browser.conftest import shoot
 from ui.tests.browser.test_kiosk_pages import (  # noqa: F401
-    HEADSHOTS,
     day,
     nudge,
     open_kiosk,
@@ -165,22 +163,22 @@ SETTLED = "document.getAnimations().every(a => a.playState !== 'running')"
 @pytest.fixture
 def slideshow(settings, tmp_path, page, event, day):  # noqa: F811
     """The slideshow kiosk at rest on its title slide, with the narrow slide
-    and two racers' headshots to come, and its own timer stretched."""
+    and two racers' drawn photos to come, and its own timer stretched."""
     settings.DATA_DIR = tmp_path / "data"
     settings.CONFIG_DIR = tmp_path / "config"
     slides = tmp_path / "config" / "slides"
     slides.mkdir(parents=True)
     Image.new("RGB", (300, 900), (200, 40, 40)).save(slides / "narrow.png")
     (tmp_path / "racers").mkdir()
-    shutil.copy(HEADSHOTS / "Cub-0033.jpg", tmp_path / "racers")
-    shutil.copy(HEADSHOTS / "head-A.jpg", tmp_path / "racers")
+    names = [("Lions1", "Racer"), ("Lions2", "Racer")]
+    photos = placeholders(tmp_path / "racers", names)
     RaceSettings.objects.filter(event=event).update(
         photo_directory=str(tmp_path / "racers")
     )
-    Racer.objects.filter(event=event, first_name="Lions1").update(
-        headshot="Cub-0033.jpg"
-    )
-    Racer.objects.filter(event=event, first_name="Lions2").update(headshot="head-A.jpg")
+    for (first_name, _), photo in zip(names, photos, strict=True):
+        Racer.objects.filter(event=event, first_name=first_name).update(
+            headshot=photo.name
+        )
     page.add_init_script(TEST_HOOKS)
     open_kiosk(page, event, "kiosks/slideshow.kiosk")
     expect(page.locator(SLIDES).locator("img")).to_have_attribute(
@@ -212,6 +210,11 @@ def test_the_slideshow_crossfades_to_one_slide(page, slideshow):
 
     change_slide(page)
     expect(slideshow.locator(".k-caption")).to_have_text("102: Lions2 Racer")
+    page.wait_for_function(
+        "sel => document.querySelector(sel + ' img').naturalWidth > 0",
+        arg=SLIDES,
+        timeout=FADE_MS,
+    )
     shoot(page, "kiosk-slideshow-racer")
 
 

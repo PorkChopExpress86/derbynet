@@ -297,7 +297,7 @@ def test_a_title_that_grows_with_the_same_lineup_keeps_the_lanes_fitted(
     long_names,  # noqa: F811
 ):
     """Lions' name grows while its heat races test_kiosk_names' four long
-    names with headshots, so the title goes from 1 line to 3 or more with
+    names with photos, so the title goes from 1 line to 3 or more with
     no new lineup, and `fit()`, which runs only for a new lineup, a photo
     or a resize, does not run. The rows are `minmax(0, 1fr)` and shrink
     with the board, and each lane's names (test_kiosk_names.MISFITS) and

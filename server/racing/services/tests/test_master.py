@@ -279,7 +279,13 @@ def test_1200_heats_are_numbered_in_one_update():
     with CaptureQueriesContext(connection) as queries:
         reassign_master_heats(round.event)
 
-    updates = [q for q in queries if q["sql"].lstrip().upper().startswith("UPDATE")]
+    updates = [
+        q
+        for q in queries
+        if q["sql"].lstrip().upper().startswith("UPDATE")
+        # The notice the lock sends the kiosks (#818).
+        and "kiosks_topic" not in q["sql"]
+    ]
     assert len(updates) == 1
     assert single_numbers(round.event) == {(round.id, h): h for h in range(1, 1201)}
 

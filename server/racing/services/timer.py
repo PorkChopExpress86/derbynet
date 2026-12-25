@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from core.models import ActionLog, Event, RaceSettings, RaceState
 from core.services import EventReadOnly, lock_race_state, require_writable
+from kiosks import topics
 from legacy_api.xml import php_escape
 from racing.engine import heat_state as hs
 from racing.engine.phpcompat import (
@@ -71,6 +72,10 @@ FAKE_TIMER_LANES = (2, 8)
 
 
 # ----- the timer's state -----
+
+
+def _malfunctioning(timer: TimerState | TimerStatus) -> bool:
+    return timer.malfunction_requires_reset or timer.malfunction_expires_at is not None
 
 
 @dataclass
@@ -123,11 +128,7 @@ class TimerState:
     @property
     def troubled(self) -> bool:
         """Unhealthy, or a malfunction in force."""
-        return (
-            self.unhealthy
-            or self.malfunction_requires_reset
-            or self.malfunction_expires_at is not None
-        )
+        return self.unhealthy or _malfunctioning(self)
 
     def set_malfunction(self, now: datetime, message: str) -> None:
         self.malfunction_expires_at = now + MALFUNCTION_DURATION
@@ -182,6 +183,13 @@ def time_out(event: Event, row: TimerStatus, timer: TimerState, now) -> audit.Re
         event=event, request={"action": "timer.*overdue"}, received=at or now
     )
     return audit.timer_state_changed(None, was, timer.state, at)
+
+
+def _shown(row: TimerStatus) -> tuple:
+    """What the kiosk pages' polls show of the timer: its state, whether it is
+    in trouble, and its message (#818). Not when a malfunction expires, so the
+    same trouble reported again sends no notice."""
+    return row.state, _malfunctioning(row), row.malfunction_message
 
 
 # ----- the current heat, as get_running_round() gives it -----
@@ -277,7 +285,10 @@ def handle_message(
         row = TimerStatus.objects.select_for_update().get(event=event)
         timer = TimerState.read(row, now)
         timed_out = time_out(event, row, timer, now) if timer.timed_out else None
-        was = row.state
+        was, shown = row.state, _shown(row)
+        # The polls stopped showing it by the clock, with no notice, so any
+        # message sends one: it ends the malfunction or starts another (#818).
+        ran_out = timer.malfunction_expires_at != row.malfunction_expires_at
         message = _text(fields.get("message"))
         msg = _Message(
             event,
@@ -315,6 +326,8 @@ def handle_message(
         _after(msg)
         timer.store(row, now, renew=True)
         row.save(update_fields=[*_STATE_FIELDS, *_IDENTITY_FIELDS])
+        if ran_out or _shown(row) != shown:
+            topics.bump(race, topics.RACE)
         if timer.state != was:
             msg.records.append(audit.timer_state_changed(_ref(race), was, timer.state))
     audit.write(event.id, msg.records)
@@ -391,9 +404,10 @@ def _identified(msg: _Message) -> None:
         # never meets a lane count it was not made for. PHP always writes
         # it. `handle_message` holds the race-state lock.
         msg.row.reported_lane_count = lanes
-        if not heats_scheduled(msg.event.id):
+        if msg.settings.lane_count != lanes and not heats_scheduled(msg.event.id):
             msg.settings.lane_count = lanes
             msg.settings.save(update_fields=["lane_count"])
+            topics.bump(msg.race, topics.RACE)
     for key, column in (
         ("timer", "timer_type"),
         ("human", "human"),

@@ -17,8 +17,6 @@ when it loads. The desktop size runs at 1920x1080, the size #250 names.
 reports any text cut with one (#256)."""
 
 import math
-import shutil
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Error, expect
@@ -28,11 +26,11 @@ from racing.models import TimerStatus
 from racing.services import heats
 from roster.models import Racer
 from tools import kiosk_screens
+from tools.race_day_screens import LANDSCAPE, PORTRAIT, placeholders
 from ui.tests.browser.conftest import shoot
 from ui.tests.browser.test_kiosk_pages import open_kiosk, settled
 from ui.tests.race import race_setup, scheduled
 
-HEADSHOTS = Path(__file__).resolve().parents[4] / "testing" / "data" / "headshots"
 TV = {"width": 1920, "height": 1080}
 # Lions' four racers, by car number, as testing/import-roster.sh names them.
 LONG = {
@@ -136,20 +134,21 @@ def full_name(car: int) -> str:
 
 @pytest.fixture
 def long_names(settings, tmp_path, event):
-    """Lions' heat 1 races the four long names, each with a headshot; car
-    101 also has a car name and a note. Tigers' round is scheduled, with
-    the factory's short names."""
+    """Lions' heat 1 races the four long names, each with a drawn photo, car
+    102's a landscape one; car 101 also has a car name and a note. Tigers'
+    round is scheduled, with the factory's short names."""
     settings.DATA_DIR = tmp_path / "data"
     (tmp_path / "racers").mkdir()
     rounds = race_setup(event, groups=(("Lions", 4), ("Tigers", 4)))
     RaceSettings.objects.filter(event=event).update(
         photo_directory=str(tmp_path / "racers")
     )
-    shots = sorted(HEADSHOTS.iterdir())
-    for (car, (first, last)), shot in zip(LONG.items(), shots, strict=False):
-        shutil.copy(shot, tmp_path / "racers")
+    photos = placeholders(
+        tmp_path / "racers", LONG.values(), (PORTRAIT, LANDSCAPE, PORTRAIT, PORTRAIT)
+    )
+    for (car, (first, last)), photo in zip(LONG.items(), photos, strict=True):
         Racer.objects.filter(event=event, car_number=car).update(
-            first_name=first, last_name=last, headshot=shot.name
+            first_name=first, last_name=last, headshot=photo.name
         )
     Racer.objects.filter(event=event, car_number=101).update(
         car_name=CAR_NAME, note=NOTE
@@ -263,7 +262,7 @@ def test_on_a_wide_window_each_photo_keeps_its_full_size(
     """The 40% cap applies at 640 px or less, so at TV and projector sizes,
     1920x1080, 1280x800, 1024x768 and 800x600, each photo is the row height
     x 0.8 tall (kiosk.css `.k-lane .k-who img`), as on master, and as wide
-    as its shape makes it."""
+    as its shape makes it, the landscape photo too (#250)."""
     page.set_viewport_size(window)
     open_kiosk(page, event, "kiosks/now-racing.kiosk")
     expect(page.locator("[data-lane] img")).to_have_count(4)
@@ -273,6 +272,7 @@ def test_on_a_wide_window_each_photo_keeps_its_full_size(
         " && Math.abs(p.width - p.height * p.natural) < 1)",
         timeout=5000,
     )
+    page.wait_for_function(f"({PHOTOS})().some(p => p.natural > 1)", timeout=5000)
 
 
 @pytest.mark.sizes("desktop", reason="the phone's long names fit at the starting size")
