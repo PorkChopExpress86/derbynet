@@ -864,7 +864,8 @@ def test_a_process_that_the_last_live_one_starts_while_listed_is_signalled(
             lambda: let_end(tmp_path / "go", lambda: reaped(last)),
         )
         os.killpg(pgid, signal.SIGTERM)
-        until(lambda: not alive(pid_in(tmp_path / "started")))
+        started = until(lambda: pid_in(tmp_path / "started"))
+        until(lambda: not alive(started))
 
 
 def test_the_signal_reaches_a_process_that_no_listing_holds(
@@ -1219,6 +1220,17 @@ def test_the_helper_waits_for_its_shell_to_become_a_sleeper(
         (tmp_path / "sh-settled-False").touch()
         until(lambda: comm_of(pid) == "sleep")
         outside_process.stop(pid, tmp_path)
+
+
+@pytest.mark.parametrize("written", ["", "12"], ids=["empty", "cut short"])
+def test_the_helper_reads_a_pid_once_its_line_is_whole(tmp_path, written):
+    """The shell makes the file before it writes the line to it."""
+    path = tmp_path / "pid"
+    assert pid_in(path) is None
+    path.write_text(written)
+    assert pid_in(path) is None
+    path.write_text("1234\n")
+    assert pid_in(path) == 1234
 
 
 def test_a_group_waits_for_the_environment_of_a_sleeper_with_no_token(

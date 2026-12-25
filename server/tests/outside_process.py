@@ -27,8 +27,10 @@ def until(predicate, seconds=10):
 
 
 def pid_in(path):
-    """The pid a script wrote whole to `path`, or None until it has."""
-    return int(path.read_text()) if path.exists() else None
+    """The pid a script wrote to `path`, or None until its line is whole: a
+    shell makes the file before it writes to it."""
+    line = path.read_text() if path.exists() else ""
+    return int(line) if line.endswith("\n") else None
 
 
 def alive(pid):
