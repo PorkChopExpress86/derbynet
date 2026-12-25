@@ -37,11 +37,11 @@ may live on, so each of its live processes must be the run's instead; a
 group with no process left reads as ProcessLookupError, with nothing
 signalled.
 
-A process that has ended reads as gone before it is reaped too (#842): its
-token went with its environment, and no signal reaches it. It counts as
-ended only when one read of its `/proc/<pid>/stat` gives state Z and no
-other thread (`has_ended()`); a live process with no token to read is
-refused.
+A process that has ended and is not reaped yet reads as gone too, unless its
+parents lead to the run (#842): its token went with its environment, and no
+signal reaches it. It counts as ended only when one read of its
+`/proc/<pid>/stat` gives state Z and no other thread (`has_ended()`); a live
+process with no token to read is refused.
 
 The signal goes through a handle opened before the check, the target's
 `/proc/<pid>` directory, which `pidfd_send_signal` takes for a pidfd: only
@@ -80,9 +80,13 @@ PIDFD_SIGNAL_PROCESS_GROUP = 4
 # include/linux/sched.h: the task is on its way out. A bit of the flags of
 # /proc/<pid>/stat.
 PF_EXITING = 0x4
-# How long a process that is ending is waited for before it is refused.
+# How long a process that is ending is waited for before it is refused. It
+# takes milliseconds, and longer for one with much memory or on a loaded
+# machine; the bound is for one that is stuck.
 ENDING_SECONDS = 5
 # How often a group is listed while its processes end, before it is refused.
+# Each one that ends costs a listing or two, so a group reaches the bound only
+# when it never settles, and is then refused in place of listed for ever.
 LISTINGS = 100
 
 
@@ -113,6 +117,8 @@ class Stat(NamedTuple):
     ending: bool
     # It has ended, with no thread left to run, and waits to be reaped.
     dead: bool
+    # In clock ticks since boot: with the pid, it names one process for good.
+    started: int
 
 
 def stat(pid: int) -> Stat:
@@ -124,9 +130,11 @@ def stat(pid: int) -> Stat:
     fields = text[text.rindex(")") + 2 :].split()
     ending = bool(int(fields[6]) & PF_EXITING)
     # State Z is the main thread's: a live process whose main thread has ended
-    # reads Z too, with the threads that run on in its count.
+    # reads Z too, with the threads that run on in its count, or none for a
+    # moment while one of them runs another program.
     dead = fields[0] == "Z" and int(fields[17]) == 1
-    return Stat(comm, int(fields[1]), int(fields[2]), ending, dead)
+    parent, group, started = int(fields[1]), int(fields[2]), int(fields[19])
+    return Stat(comm, parent, group, ending, dead, started)
 
 
 def has_ended(pid: int) -> bool:
@@ -138,6 +146,7 @@ def has_ended(pid: int) -> bool:
     while (now := stat(pid)).ending and not now.dead:
         if time.monotonic() >= deadline:
             return False
+        # Of the order of an ending process's last steps, and no busy loop.
         time.sleep(0.001)
     return now.dead
 
@@ -227,44 +236,52 @@ def check(call: str, pid: int) -> None:
         )
 
 
-def members(pgid: int) -> list[int]:
-    """The live processes of group `pgid`, from /proc; one that has ended and
-    is not reaped yet is left out."""
-    found = []
+def members(pgid: int) -> tuple[list[int], set[tuple[int, int]]]:
+    """The processes of group `pgid`, from /proc: the pid of each live one,
+    and the pid and start time of each that is dead and not reaped yet."""
+    live, dead = [], set()
     for entry in os.scandir("/proc"):
         if entry.name.isdigit():
+            pid = int(entry.name)
             try:
-                now = stat(int(entry.name))
-                if now.group == pgid and not now.dead:
-                    found.append(int(entry.name))
+                now = stat(pid)
             except OSError:
-                pass
-    return found
+                continue
+            if now.group == pgid:
+                if now.dead:
+                    dead.add((pid, now.started))
+                else:
+                    live.append(pid)
+    return live, dead
 
 
 def check_members(call: str, pgid: int) -> None:
     """`check()` of each live process of group `pgid`, whose leader is gone:
     returns when each is this run's, raises KillRefused at the first that is
-    not, and ProcessLookupError when none is left. When one ends after the
-    listing, the group is listed again, for a process it started in between
-    is not in the listing; one that ends after every listing is refused.
-    Sends nothing."""
+    not, and ProcessLookupError when none is left. Sends nothing.
+
+    A process can start another and end while the group is listed, and leave
+    the new one out of the listing. So a listing counts only when each dead
+    process in it was dead in the listing before; otherwise, and when one
+    ends after the listing, the group is listed again, LISTINGS times at
+    most, and then refused."""
+    known = set()
     for _ in range(LISTINGS):
-        left = members(pgid)
-        if not left:
+        live, dead = members(pgid)
+        if not live:
             raise ProcessLookupError(
                 errno.ESRCH,
                 f"kill_guard: group {pgid} has no process left; nothing was signalled",
             )
-        try:
-            for pid in left:
-                check(call, pid)
-            return
-        except ProcessLookupError:
-            pass
-    refuse(
-        call, pgid, f"a process of its group ended after each of {LISTINGS} listings"
-    )
+        if dead <= known:
+            try:
+                for pid in live:
+                    check(call, pid)
+                return
+            except ProcessLookupError:
+                pass
+        known = dead
+    refuse(call, pgid, f"a process of its group ended at each of {LISTINGS} listings")
 
 
 def hold(call: str, pid: int) -> int | None:

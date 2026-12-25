@@ -19,6 +19,7 @@ import json
 import mmap
 import os
 import re
+import select
 import shlex
 import signal
 import subprocess
@@ -501,25 +502,28 @@ def test_a_leader_that_exits_after_its_handle_is_held_leaves_its_group_refused(
 # Run by `setsid -f`, so outside the test's tree: starts each command it is
 # given in the group of a sleeper, which it then kills, and prints the group
 # and the commands' pids. It reaps none of them, only the sleeper (unless it
-# is told to leave it dead), as a parent that is slow to reap, and ends them
-# once the test closes its stdin.
+# is told to leave it dead), as a parent that is slow to reap. Once the test
+# closes its stdin, or when it cannot start one, it ends the whole group.
 HOLDER = """\
-import json, os, subprocess, sys
+import json, os, signal, subprocess, sys
 
 leader = subprocess.Popen(["sleep", "120"], process_group=0)
-held = [
-    subprocess.Popen(command, process_group=leader.pid)
-    for command in json.loads(sys.argv[1])
-]
-leader.kill()
-if sys.argv[2] == "reaped":
-    leader.wait()
-else:
-    os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOWAIT)
-print(json.dumps([leader.pid, *(one.pid for one in held)]), flush=True)
-sys.stdin.read()
-for one in held:
-    one.kill()
+held = []
+try:
+    for command in json.loads(sys.argv[1]):
+        held.append(subprocess.Popen(command, process_group=leader.pid))
+    leader.kill()
+    if sys.argv[2] == "reaped":
+        leader.wait()
+    else:
+        os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOWAIT)
+    print(json.dumps([leader.pid, *(one.pid for one in held)]), flush=True)
+    sys.stdin.read()
+finally:
+    # The group's number is theirs until they are reaped.
+    if held:
+        os.killpg(leader.pid, signal.SIGKILL)
+    leader.kill()
 """
 
 
@@ -562,14 +566,25 @@ def leaderless(*members, leader="reaped"):
         stdout=subprocess.PIPE,
         text=True,
     )
-    pgid, *pids = json.loads(holder.stdout.readline())
     try:
+        until(lambda: select.select([holder.stdout], [], [], 0)[0])
+        held = holder.stdout.readline()
+        assert held, "the holder held no group; its stderr says why"
+        pgid, *pids = json.loads(held)
         for member, pid in zip(members, pids, strict=True):
             until(functools.partial(member.ready, pid))
         yield pgid, *pids
     finally:
         # The pipe ends once the holder and each of its processes has.
         holder.communicate(timeout=10)
+
+
+def test_a_group_that_cannot_be_held_says_so():
+    """And does not wait for the sleeper that did start."""
+    missing = Member(["/nonexistent"], alive)
+    with pytest.raises(AssertionError, match="the holder held no group"):
+        with leaderless(SLEEPER, missing):
+            pytest.fail("held")
 
 
 def test_a_dead_process_in_a_group_with_no_leader_leaves_the_group_signalled(guard):
@@ -580,6 +595,15 @@ def test_a_dead_process_in_a_group_with_no_leader_leaves_the_group_signalled(gua
         os.killpg(pgid, signal.SIGTERM)
         until(lambda: not alive(sleeper))
         assert state(dead) == "Z", "reaped before the signal"
+
+
+def test_a_listing_names_a_dead_process_by_its_pid_and_start_time(guard):
+    """So that a process that took its pid is another one."""
+    with leaderless(SLEEPER, DEAD) as (pgid, sleeper, dead):
+        fields = Path(f"/proc/{dead}/stat").read_text().rpartition(")")[2].split()
+        live, ended = guard.members(pgid)
+        assert live == [sleeper]
+        assert ended == {(dead, int(fields[22 - 3]))}
 
 
 def test_a_live_process_with_no_token_beside_a_dead_one_is_refused(unsent):
@@ -624,9 +648,12 @@ def test_a_live_process_whose_main_thread_has_ended_is_refused(unsent):
     assert kill_guard.PF_EXITING == 4, "PF_EXITING in include/linux/sched.h"
 
 
-def test_a_process_s_flags_and_thread_count_are_proc_5_s_fields_9_and_20(monkeypatch):
-    """Past a comm that holds a `)` of its own."""
-    fields = {2: "(a) b)", 3: "Z", 4: "5", 5: "6", 9: "4", 20: "1"}
+@pytest.mark.parametrize(
+    "threads, dead", [("0", False), ("1", True), ("2", False)], ids=["0", "1", "2"]
+)
+def test_what_one_read_of_stat_says_of_a_process_in_state_z(monkeypatch, threads, dead):
+    """By the man page's field numbers, past a comm that holds a `)`."""
+    fields = {2: "(a) b)", 3: "Z", 4: "5", 5: "6", 9: "4", 20: threads, 22: "8"}
     line = " ".join(fields.get(number, "0") for number in range(1, 53))
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", lambda path: line)
@@ -634,7 +661,9 @@ def test_a_process_s_flags_and_thread_count_are_proc_5_s_fields_9_and_20(monkeyp
     assert now.comm == "a) b"
     assert now.parent == 5
     assert now.group == 6
-    assert now.ending and now.dead
+    assert now.ending
+    assert now.dead is dead
+    assert now.started == 8
 
 
 # 256 MB in small pages, which take the kernel a while to give back.
@@ -684,6 +713,7 @@ def test_a_process_that_is_ending_is_waited_for_and_its_group_signalled(guard, t
             until(lambda: not alive(sleeper))
         return seen != [("Z", 1)]
 
+    # Time for several tries, each with waits of its own.
     until(checked_before_it_was_dead, seconds=60)
 
 
@@ -695,13 +725,13 @@ def test_a_process_that_ends_after_the_listing_has_its_group_listed_again(unsent
     listings = []
 
     def ends_once_listed(pgid):
-        listed = listing(pgid)
+        listed, dead = listing(pgid)
         listings.append(listed)
         if len(listings) == 1:
             listed.remove(late)
             subprocess.run(["kill", "-KILL", str(stranger)], check=True)
             until(lambda: state(stranger) == "Z")
-        return listed
+        return listed, dead
 
     with leaderless(SLEEPER, STRANGER, STRANGER) as (pgid, sleeper, stranger, late):
         unsent.setattr(kill_guard, "members", ends_once_listed)
@@ -713,19 +743,80 @@ def test_a_process_that_ends_after_the_listing_has_its_group_listed_again(unsent
         assert alive(sleeper) and alive(late)
 
 
-def test_a_group_that_ends_after_each_listing_is_refused(unsent):
+def test_a_process_that_starts_another_and_ends_while_it_is_listed_costs_a_listing(
+    unsent, tmp_path
+):
+    """The first listing holds neither: the child is not among the pids it
+    read, and the parent is dead when its stat is read. Both have no token, so
+    the child is refused."""
+    go, started = tmp_path / "go", tmp_path / "started"
+    os.mkfifo(go)
+    script = 'read go < "$0"; sleep 120 & echo $! > "$1"'
+    command = [*WITHOUT_TOKEN, "sh", "-c", script, str(go), str(started)]
+    scan = os.scandir
+
+    def read_before_it_starts_another(path):
+        unsent.setattr(os, "scandir", scan)
+        entries = list(scan(path))
+        go.write_text("\n")
+        until(lambda: state(parent) == "Z")
+        return iter(entries)
+
+    member = Member(command, lambda pid: comm_of(pid) == "sh")
+    with leaderless(SLEEPER, member) as (pgid, sleeper, parent):
+        unsent.setattr(os, "scandir", read_before_it_starts_another)
+        with pytest.raises(KillRefused) as refused:
+            os.killpg(pgid, signal.SIGTERM)
+        child = pid_in(started)
+        assert f"(pid {child}, comm " in str(refused.value)
+        assert alive(sleeper) and alive(child)
+
+
+@pytest.fixture
+def gone():
+    """The pid of a process that has ended and is reaped."""
+    held = subprocess.Popen(["true"], start_new_session=True)
+    held.wait(timeout=10)
+    return held.pid
+
+
+@pytest.mark.parametrize(
+    "dead",
+    [
+        [set()],
+        [{(7, 1)}, {(7, 1)}],
+        [{(7, 1)}, set()],
+        [{(7, 1)}, {(7, 1), (8, 1)}, {(7, 1), (8, 1)}],
+        [{(7, 1)}, {(8, 1)}, {(8, 1)}],
+        [{(7, 1)}, {(7, 2)}, {(7, 2)}],
+    ],
+    ids=["none", "same", "reaped", "one more", "another", "pid reused"],
+)
+def test_a_listing_counts_when_each_dead_process_in_it_was_dead_before(
+    unsent, gone, dead
+):
+    """The pid and start time of each that a listing finds dead, listing by
+    listing: the last listing counts, and those before it do not."""
+    listings = iter(dead)
+    unsent.setattr(kill_guard, "members", lambda pgid: ([os.getpid()], next(listings)))
+    sent = []
+    unsent.setattr(kill_guard.State, "real_killpg", lambda *call: sent.append(call))
+    os.killpg(gone, signal.SIGTERM)
+    assert sent == [(gone, signal.SIGTERM)]
+    assert next(listings, "all read") == "all read"
+
+
+@pytest.mark.parametrize("ends", ["before its check", "in the listing"])
+def test_a_group_in_which_one_ends_at_each_listing_is_refused(unsent, gone, ends):
     """After LISTINGS of them, 100."""
-    ended = subprocess.Popen(["true"], start_new_session=True)
-    ended.wait(timeout=10)
     listings = iter(range(1000))
-
-    def ended_since(pgid):
-        next(listings)
-        return [ended.pid]
-
-    unsent.setattr(kill_guard, "members", ended_since)
-    with pytest.raises(KillRefused, match="ended after each of 100 listings"):
-        os.killpg(ended.pid, signal.SIGTERM)
+    found = {
+        "before its check": lambda number: ([gone], set()),
+        "in the listing": lambda number: ([os.getpid()], {(number, 1)}),
+    }[ends]
+    unsent.setattr(kill_guard, "members", lambda pgid: found(next(listings)))
+    with pytest.raises(KillRefused, match="ended at each of 100 listings"):
+        os.killpg(gone, signal.SIGTERM)
     assert next(listings) == 100
 
 
@@ -740,7 +831,7 @@ def test_a_group_whose_leader_is_dead_and_not_reaped_is_signalled(guard):
     """A leader outside the test's tree, whose environment is gone, reads as
     one that is gone."""
     with leaderless(SLEEPER, leader="dead") as (pgid, sleeper):
-        assert state(pgid) == "Z" and guard.stat(pgid)[1] != os.getpid()
+        assert state(pgid) == "Z" and guard.stat(pgid).parent != os.getpid()
         os.killpg(pgid, signal.SIGTERM)
         until(lambda: not alive(sleeper))
 
@@ -918,39 +1009,85 @@ def test_the_test_after_one_that_took_a_refusal_passes(tmp_path, outside):
     assert alive(outside)
 
 
+def until_seen(folder, comm):
+    """Shell that waits until `looks` saw a process named `comm` that was not
+    settled. The wait is bounded, for a test that fails before."""
+    seen = shlex.quote(str(folder / f"{comm}-settled-False"))
+    return (
+        f'i=0; until [ -e {seen} ] || [ "$i" -ge 3000 ]; do'
+        " i=$((i + 1)); /bin/sleep 0.01; done"
+    )
+
+
+@pytest.fixture
+def looks(tmp_path, monkeypatch):
+    """Has the helpers' waits drive the stand-ins below, in place of a clock:
+    each look that `settled` takes at a process leaves a file named for its
+    comm and the answer."""
+    settled = outside_process.settled
+
+    def look(pid):
+        comm = comm_of(pid)
+        found = settled(pid)
+        (tmp_path / f"{comm}-settled-{found}").touch()
+        return found
+
+    monkeypatch.setattr(outside_process, "settled", look)
+
+
 def slow_to_show(folder, *environment):
     """A command that reads as a sleeper does at its start, when the kernel
-    has named it `sleep` and not set up its environment: for a while its comm
-    is `sleep` and its environ empty. Then it is a sleeper with
+    has named it `sleep` and not set up its environment, until `looks` saw it
+    so: its comm is `sleep` and its environ empty. Then it is a sleeper with
     `environment`."""
     script = folder / "sleep"
     script.write_text(
-        f"#!/bin/sh\n/bin/sleep 0.3\nexport {shlex.join(environment)}\n"
-        "exec /bin/sleep 120\n"
+        f"#!/bin/sh\n{until_seen(folder, 'sleep')}\n"
+        f"export {shlex.join(environment)}\nexec /bin/sleep 120\n"
     )
     script.chmod(0o755)
-    return f"env -i {script}"
+    return f"env -i {shlex.quote(str(script))}"
+
+
+def started_by(monkeypatch, folder, command, **start):
+    """What `outside_process.start` gives when its shell runs `command` where
+    it runs `exec sleep 120`."""
+    assert outside_process.SCRIPT.count("exec sleep 120") == 1
+    script = outside_process.SCRIPT.replace("exec sleep 120", command)
+    monkeypatch.setattr(outside_process, "SCRIPT", script)
+    return outside_process.start(folder, **start)
 
 
 def test_the_helper_waits_for_the_environment_of_the_sleeper_it_starts(
-    guard, tmp_path, monkeypatch
+    guard, tmp_path, monkeypatch, looks
 ):
-    """The shell runs on for a while before it starts its sleeper, too."""
-    slow = slow_to_show(tmp_path, f"{kill_guard.MARK}={guard.State.token}")
-    script = outside_process.SCRIPT.replace(
-        "exec sleep 120", f"/bin/sleep 0.3; exec {slow}"
-    )
-    monkeypatch.setattr(outside_process, "SCRIPT", script)
-    pid = outside_process.start(tmp_path, mark=guard.State.token)
+    token = guard.State.token
+    slow = slow_to_show(tmp_path, f"{kill_guard.MARK}={token}")
+    pid = started_by(monkeypatch, tmp_path, f"exec {slow}", mark=token)
     try:
-        assert comm_of(pid) == "sleep"
         os.killpg(pid, signal.SIGTERM)
         until(lambda: not alive(pid))
     finally:
         outside_process.stop(pid, tmp_path)
 
 
-def test_a_group_waits_for_the_environment_of_a_sleeper_with_no_token(guard, tmp_path):
+def test_the_helper_waits_for_its_shell_to_become_a_sleeper(
+    guard, tmp_path, monkeypatch, looks
+):
+    """The shell shows an environment too, with the token."""
+    wait = until_seen(tmp_path, "sh")
+    pid = started_by(monkeypatch, tmp_path, f"{wait}; exec sleep 120")
+    try:
+        assert comm_of(pid) == "sleep"
+    finally:
+        (tmp_path / "sh-settled-False").touch()
+        until(lambda: comm_of(pid) == "sleep")
+        outside_process.stop(pid, tmp_path)
+
+
+def test_a_group_waits_for_the_environment_of_a_sleeper_with_no_token(
+    guard, tmp_path, looks
+):
     held = Group(tmp_path, (slow_to_show(tmp_path, "NO_TOKEN=1"),))
     try:
         environ = Path(f"/proc/{held.members[0]}/environ").read_bytes()
