@@ -121,16 +121,17 @@ When two volumes list the same YEAR and EVENT, they hold two different events in
 
 With an image older than 2022-05-29, each container kept its own settings and roles in its settings folder. Copy the newest container's out as `derbynet-local`, as [Find the old container and its data folder](#find-the-old-container-and-its-data-folder) says: the import reads that one. Copy the others' too, with their names in place of `php-derbynet` and a folder of their own, such as `derbynet-local-1`, to keep their roles. The settings of a deleted container are gone.
 
-Then start the new server, as [Start DerbyNet](install-docker.md#start-derbynet) says, and unpack the files, in order, oldest first, into one new folder named `php`, beside its `compose.yaml`, with one `tar` for each file. The first command lists a file's event folders in the form `--exclude` takes; the second leaves one out, here ./2026/Pinewood from the first file; the third unpacks a file whole:
+Then start the new server, as [Start DerbyNet](install-docker.md#start-derbynet) says, and unpack the files, in order, oldest first, into one new folder named `php`, beside its `compose.yaml`, with one `tar` for each file. The first command lists a file's event folders in the form `--exclude` takes; the second leaves one out, here ./2026/Pinewood from the first file; the third unpacks a file whole. The files hold the roles' passwords, so `mkdir -m 700` makes a folder that only you can enter, and the `chmod`, after the last `tar`, closes it again, since `tar` can give it the open mode of the old data folder. When `mkdir` says the folder exists, from an earlier try, stop there, since each `tar` would write into it: rename that folder, and run `mkdir` again:
 
 ```sh
-mkdir php
+mkdir -m 700 php
 tar -tzf derbynet-php-1.tgz | grep sqlite3
 tar --exclude ./2026/Pinewood -xzf derbynet-php-1.tgz -C php
 tar -xzf derbynet-php-2.tgz -C php
+chmod 700 php
 ```
 
-Then follow [If the new server already has events](#if-the-new-server-already-has-events) from its `docker compose cp php server:/tmp/php` on, without its `mkdir` and `tar`. A server that has never started has no events to back up first. Compare the events its dry run lists with the ones the volumes listed, and stop before the real import when one is missing.
+Then follow [If the new server already has events](#if-the-new-server-already-has-events) from its `docker compose cp php server:/tmp/php` on, without the block before it, which unpacks one file. A server that has never started has no events to back up first. Compare the events its dry run lists with the ones the volumes listed, and stop before the real import when one is missing.
 
 ### Start the new server on the copy
 
@@ -183,11 +184,17 @@ docker compose down --volumes
 
 ### If the new server already has events
 
-Back the new server up first, as [Back up and restore](install-docker.md#back-up-and-restore) says. Then unpack the old server's backup into a new folder named `php`, beside the new server's `compose.yaml`, copy it into the server's container, and give the copy to the server's user. The import keeps the new server's own imagery, slides and server address where the old server has the same ones:
+Back the new server up first, as [Back up and restore](install-docker.md#back-up-and-restore) says. Then unpack the old server's backup into a new folder named `php`, beside the new server's `compose.yaml`. The files hold the roles' passwords, so `mkdir -m 700` makes a folder that only you can enter, and the `chmod` closes it again, since `tar` can give it the open mode of the old data folder. Copy the block whole, since each `&&` runs the next command only when the one before it worked. When `mkdir` says the folder exists, from an earlier try, nothing was unpacked: rename that folder, and run the block again:
 
 ```sh
-mkdir php
-tar -xzf derbynet-php.tgz -C php
+mkdir -m 700 php &&
+tar -xzf derbynet-php.tgz -C php &&
+chmod 700 php
+```
+
+Copy the folder into the server's container, and give the copy to the server's user. The import keeps the new server's own imagery, slides and server address where the old server has the same ones:
+
+```sh
 docker compose cp php server:/tmp/php
 docker compose exec server chown -R derbynet /tmp/php
 ```
@@ -282,19 +289,21 @@ Stop the old server, which runs in nginx, and keep it from starting again after 
 sudo systemctl disable --now nginx
 ```
 
-Back up the two folders into a file, `derbynet-php.tgz`. Then, in a folder that has no `php` folder yet, copy them into a new folder named `php`, for the import, and make the copy yours. Copy the block whole, since each `&&` runs the next command only when the one before it worked:
+Make a new, empty folder, and go into it. There, back up the two folders into a file, `derbynet-php.tgz`, copy them into a new folder named `php`, for the import, and make the copy yours. Both hold the roles' passwords, in files that every user of the computer can read on the old server. So the `umask 077` keeps the backup file to root, and stays inside the parentheses, so the commands after it make files as usual, and `mkdir -m 700` makes a folder that only you can enter. Copy the block whole, since each `&&` runs the next command only when the one before it worked:
 
 ```sh
-sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet &&
-mkdir php &&
+mkdir -m 700 php &&
+( umask 077; sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet ) &&
 sudo cp -a /var/www/html/derbynet/local php/local &&
 sudo cp -a /var/lib/derbynet php/data &&
 sudo chown -R "$(id -u):$(id -g)" php
 ```
 
-The backup file belongs to root, since `sudo` wrote it, and keeps each file's owner. List what it holds with `sudo tar -tzf derbynet-php.tgz`.
+When `mkdir` says the folder exists, from an earlier try, the block stopped before it wrote anything, and a backup file from that try is as it was. Run the block again in another new, empty folder, not over the first backup, which may be the better one.
 
-A Raspberry Pi cannot run the new server (D21). Copy the `php` folder to the computer that will, such as on a USB drive. Then [start the new server and import](#start-the-new-server-and-import).
+The backup file belongs to root, since `sudo` wrote it, and keeps each file's owner. Only root can read it, so `ls -l derbynet-php.tgz` starts with `-rw-------`, and a command that reads or copies it needs `sudo`. List what it holds with `sudo tar -tzf derbynet-php.tgz`.
+
+A Raspberry Pi cannot run the new server (D21). Copy the `php` folder to the computer that will, such as on a USB drive. A drive may not keep the folder's mode, and then whoever holds the drive can read the passwords, and so can every user of the computer you copy it to: on that one, unless it runs Windows, run `chmod 700 php` beside the copy. Delete the copy on the drive once the import is checked, as [Check the import](#check-the-import) says. Then [start the new server and import](#start-the-new-server-and-import).
 
 ### Roll back on Debian
 
@@ -381,19 +390,19 @@ Read the lines of the file of the server you ran: `derbynet.conf` for Apache, `h
 Quit MAMP, or turn Apache off, so the new server can take ports 80 and 443. For Apache, these two commands, from the installer's own `installer/mac/extras/maintenance/stop-apache.sh`, keep it off after a restart too, then stop it:
 
 ```sh
-sudo launchctl disable system/org.apache.httpd
+sudo launchctl disable system/org.apache.httpd &&
 sudo apachectl stop
 ```
 
 The installer also leaves a start-up job, `/Library/LaunchDaemons/org.jeffpiazza.derbynet.after-macos-upgrade.plist`, meant to re-apply DerbyNet's Apache settings after a macOS upgrade, ending with `apachectl restart` (`installer/mac/extras/maintenance/after-macos-upgrade.sh`). As the sources read, it names its script in /Applications/maintenance/DerbyNet, while the installer puts the script in /Applications/DerbyNet/maintenance, so it likely never runs. This was read, not run on a Mac: if port 80 is taken after a macOS upgrade all the same, run the two commands again.
 
-Back up the two folders, and copy them into a new `php` folder, as the Debian section does, with the Mac's folders: the data folder of the DERBYNET_DATA_DIR line in place of ~/Public/DerbyNet, and the settings folder of the DERBYNET_CONFIG_DIR line in place of /Library/WebServer/Documents/derbynet/local, if it names another. The backup file belongs to root there too:
+Make a new, empty folder, and go into it. There, back up the two folders, and copy them into a new `php` folder, both closed to the Mac's other users, as the Debian section does and explains, with the Mac's folders: the data folder of the DERBYNET_DATA_DIR line in place of ~/Public/DerbyNet, and the settings folder of the DERBYNET_CONFIG_DIR line in place of /Library/WebServer/Documents/derbynet/local, if it names another. The backup file belongs to root there too, and only root can read it. When `mkdir` says the folder exists, nothing was written: run the block again in another new, empty folder:
 
 ```sh
-sudo tar -czf derbynet-php.tgz /Library/WebServer/Documents/derbynet/local ~/Public/DerbyNet
-mkdir php
-sudo cp -a /Library/WebServer/Documents/derbynet/local php/local
-sudo cp -a ~/Public/DerbyNet php/data
+mkdir -m 700 php &&
+( umask 077; sudo tar -czf derbynet-php.tgz /Library/WebServer/Documents/derbynet/local ~/Public/DerbyNet ) &&
+sudo cp -a /Library/WebServer/Documents/derbynet/local php/local &&
+sudo cp -a ~/Public/DerbyNet php/data &&
 sudo chown -R "$(id -u):$(id -g)" php
 ```
 
@@ -408,7 +417,7 @@ docker compose stop
 Then start MAMP again, for a MAMP install. For an Apache install only, turn Apache on again, as the installer did on macOS 11 and earlier. Not for MAMP: on later versions the installer turned Apache off, and Apache at every restart would take port 80 from MAMP.
 
 ```sh
-sudo launchctl enable system/org.apache.httpd
+sudo launchctl enable system/org.apache.httpd &&
 sudo apachectl start
 ```
 
@@ -453,6 +462,16 @@ Then [check the import](#check-the-import).
 - Open Set-Up, then "Events: copy, switch, archive, export": each old event is there, and the one the old server had open is active.
 - Open the standings of an event you know well, and compare them with the old server's.
 
+When all of that is right, delete the `php` folder, if your steps made one, since it holds the old roles' passwords. **Keep the backup file**, `derbynet-php.tgz`, or `derbynet-php-1.tgz` and the others of [Several volumes](#several-volumes), and `derbynet-local`, if you made one: a rollback needs them, and deleting `php` leaves them as they are. After the [Windows one-click](#windows-one-click) steps, the backup is the copy of the `php` folder that you put somewhere safe: check that it is there first, and keep it.
+
+Run this in the folder that holds the new server's `compose.yaml`. It deletes the folder named `php` there and nothing else, and when there is none, it says so and deletes nothing:
+
+```sh
+rm -r php
+```
+
+Then delete, by hand, any other copy of the `php` folder but that Windows backup: the one beside the backup file, when you made it in another folder or on another computer, one from an earlier try, and the one on a USB drive you carried it on.
+
 ## Move one event with a snapshot
 
 When you cannot reach the old server's folders, such as on a hosted server, but the old server still runs, move each event as a snapshot. A snapshot holds one event, the active one on the old server, with its photos.
@@ -484,16 +503,16 @@ A snapshot leaves out the number of trophies of each class and rank, racer notes
 
 ## What was tried
 
-Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section (#826) ran in a Debian 12 container with systemd, by a user with `sudo`, on a `derbynet-server` package built from the project's sources, with a newer version in a local apt repository: the backup, after a change of the RaceCoordinator password; the hold; the rollback, and each loss it names, with a racer added after the backup; and the package's removal. The import of its `php` folder, which `docker cp` brought over in place of a USB drive, and the login with the changed password ran on a new server under Docker Compose on Linux. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
+Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section (#826) ran in a Debian 12 container with systemd, by a user with `sudo`, on a `derbynet-server` package built from the project's sources, with a newer version in a local apt repository: the backup, after a change of the RaceCoordinator password; the hold; the rollback, and each loss it names, with a racer added after the backup; and the package's removal. The steps up to the backup, and the restore from it, ran again (#855) in Debian 12 and Debian 13 containers: the backup file had mode 600, another user could not enter `php`, and a second run of the block changed nothing. The unpacking of a kept PHP container's backup, with its `chmod`, ran there too. The deletion of `php` ran after two imports, a second time, and in a folder with no `php`. The import of its `php` folder, which `docker cp` brought over in place of a USB drive, and the login with the changed password ran on a new server under Docker Compose on Linux. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
 
-- the Debian section on a real computer or a Raspberry Pi, on another Debian release, or with an older package, such as one named `derbynet`;
+- the Debian section on a real computer or a Raspberry Pi, on another Debian release but for the steps up to the backup and the restore from it, or with an older package, such as one named `derbynet`;
 - Several volumes with an image older than 2022-05-29, with its settings folders;
 - an event made by hand, with a database named after its folder;
 - `docker compose down --volumes` under `--profile postgres`;
 - an old image's setup page after its deleted container is started again, and setting its database up there;
 - the `/derbynet/` snapshot address on Debian and a Mac, and the top one on MAMP, read from their installers' web server settings;
 - the Docker section's commands on Windows, and the old guide's setup on 127.0.0.1:8000;
-- the Mac section, on a Mac: its commands are read from the installer's scripts, not run;
+- the Mac section, on a Mac: its commands are read from the installer's scripts, not run, and its backup's `umask`, `mkdir -m` and `sudo` ran on Debian only;
 - the Windows section, and the commands in PowerShell;
 - the Set-Up snapshot import in a browser, which [the database guide](database.md#a-snapshot) describes;
 - the old image named by REPOSITORY@DIGEST, and the last PHP image under LAST-PHP-TAG, which is not published yet.
