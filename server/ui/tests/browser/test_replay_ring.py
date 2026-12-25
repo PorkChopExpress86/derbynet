@@ -114,12 +114,13 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     the clip is as long as the heat the page counted, the pre-roll and the
     post-roll together, up to the longest clip.
 
-    A loaded machine skips some frames: 250 ms of slack at the clip's
-    start, as in test_replay.py. At its end more can be missing (#845): a
-    busy page stops its ring before it reads the frames that waited, and a
-    slow encoder still holds the last ones when the clip plays. So the last
-    frame may come up to the 1 s post-roll before the end, which is still
-    after the finish. The page must not stop its ring before the end, with
+    The clip shows the finish, and RACE_STARTS unless the longest clip cut
+    it off, however many frames a loaded machine skips (#845). So its first
+    frame comes less than the 1 s pre-roll after its start, and its last
+    less than the 1 s post-roll before its end. There a busy page stops its
+    ring before it reads the frames that waited, and a slow encoder still
+    holds the last ones when the clip plays. The test named above holds
+    both to 250 ms. The page must not stop its ring before the end, with
     1 ms of slack for its timer.
 
     Its playback decodes at most DECODE_AHEAD frames ahead of the one it
@@ -180,7 +181,7 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     assert clip["start"] == max(clip["race_start"] - 1000, clip["end"] - LONGEST_MS)
     playing_ms = clip["end"] - clip["start"]
     assert playing_ms == pytest.approx(min(heard_ms + 2000, LONGEST_MS)), clip
-    assert 0 <= clip["first"] - clip["start"] < 250, clip
+    assert 0 <= clip["first"] - clip["start"] < 1000, clip
     assert 0 <= clip["end"] - clip["last"] < 1000, clip
     assert seen["stops"] and min(seen["stops"]) > clip["end"] - 1, (seen, clip)
 
