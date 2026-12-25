@@ -114,7 +114,6 @@ class Stream:
     def __init__(self, names: Sequence[str], since: float):
         self._names = names
         self._since = since
-        self._closed = False
 
     @classmethod
     def open(cls, names: Sequence[str]) -> Stream | None:
@@ -139,6 +138,5 @@ class Stream:
                 yield ALIVE
 
     def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            HUB.leave()
+        """The response calls it once, however often it is closed itself."""
+        HUB.leave()
