@@ -22,7 +22,8 @@ folder on the child's PYTHONPATH):
   installs one under mutate.py's, shares its token: one run, one token. The
   error is a BaseException, so a cleanup's `except Exception` or
   `suppress(OSError)` does not take it for "already gone". The message
-  names the pid, its `comm` and the call site. Signal 0, an existence
+  names the pid, its `comm` and the call site, and says what /proc shows of
+  the process once it is refused (`seen()`, #886). Signal 0, an existence
   check, passes through;
 - the run records each refusal, and the test that took one fails even when
   it swallowed the exception, so a mutant that reaches the guard reads
@@ -100,10 +101,16 @@ def stat(pid: int) -> tuple[str, int, int]:
 
 
 def comm_of(pid: int) -> str:
+    """`comm` of a pid, or "?", for the tests: a refusal reads `seen()`."""
     try:
         return stat(pid)[0]
     except OSError:
         return "?"
+
+
+def holds_mark(environ: bytes) -> bool:
+    """Whether an environment, as /proc has it, holds this run's token."""
+    return f"{MARK}={State.token}".encode() in environ.split(b"\0")
 
 
 def carries_mark(pid: int) -> bool:
@@ -111,10 +118,10 @@ def carries_mark(pid: int) -> bool:
     environment, as every process the run started is unless the test gave it
     an environment of its own. An unreadable environment is not the run's."""
     try:
-        environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        environ = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return False
-    return f"{MARK}={State.token}".encode() in environ
+    return holds_mark(environ)
 
 
 def is_ours(pid: int, me: int) -> bool:
@@ -148,11 +155,51 @@ def call_site() -> str:
     return "?"
 
 
+def environment(pid: int) -> str:
+    """What /proc shows now of the environment of `pid`. No value in it is
+    named, since an environment holds secrets, only whether the run's token is
+    there. With the token, a process the guard refused may have been starting
+    when it was checked: its environment reads empty until it is set up."""
+    try:
+        environ = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError as error:
+        return f"could not be read ({error})"
+    if not environ:
+        return "empty"
+    return f"read, {'with' if holds_mark(environ) else 'without'} the run's token"
+
+
+def seen(pid: int) -> tuple[str, str]:
+    """For a refusal's message, the `comm` of `pid`, or "?", and what /proc
+    shows of it now. The guard has decided by then, and the process may have
+    changed or ended since, or its pid be another's, so this reports what it
+    reads and concludes nothing. It raises nothing: an error is reported too."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_bytes().decode(errors="replace")
+        # The name is in brackets, and may hold spaces and brackets itself.
+        head, _, tail = text.rpartition(")")
+        fields = tail.split()
+        state, parent, threads = fields[0], fields[1], fields[17]
+        comm = head.partition("(")[2]
+    except FileNotFoundError, ProcessLookupError:
+        return "?", "it had ended"
+    except Exception as error:
+        return "?", f"its state could not be read ({error})"
+    return comm, (
+        f"state {state}, parent {parent}, threads {threads},"
+        f" environment {environment(pid)}"
+    )
+
+
 def refuse(call: str, pid: int, why: str) -> NoReturn:
     """Records the refusal and raises KillRefused."""
+    where = call_site()
+    # -1 names every process, and has no entry in /proc.
+    every = "?", "nothing, for it is no one process"
+    comm, now = every if pid == -1 else seen(pid)
     message = (
-        f"kill_guard refused {call} at {call_site()}: {why}"
-        f" (pid {pid}, comm {comm_of(pid)!r})"
+        f"kill_guard refused {call} at {where}: {why}"
+        f" (pid {pid}, comm {comm!r}); read after the refusal: {now}"
     )
     State.refusals.append(message)
     State.pending.append(message)
