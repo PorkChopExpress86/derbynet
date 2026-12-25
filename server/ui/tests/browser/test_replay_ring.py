@@ -98,13 +98,20 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     RACE_STARTS arrived and ends 1 s after the finish, 12 s at most.
 
     The page counts from when it hears each command, at a poll that a
-    loaded machine delays (#724), so each of the clip's two times must fall
-    while the page handled its command. The finish comes more than
-    `9999 - 2000 = 7999 ms` after RACE_STARTS, as in test_replay.py's
+    loaded machine delays (#724), so the clip's RACE_STARTS time falls while
+    the page handled that command. Its finish comes from whichever the page
+    ran first (D159). That is REPLAY, and the finish falls while the page
+    handled it. Or, when a loaded machine delays REPLAY further (#845), it
+    is the page's RACE_STARTS timeout, its longest heat plus the post-roll,
+    and the finish comes before REPLAY and `10000 + 1000 = 11000 ms` or
+    more after RACE_STARTS, less 1 ms for the timer. A timer the test sets
+    just after the page's own, for the same time, says when that timeout
+    was due: a finish from a REPLAY after it fails.
+
+    Either way the finish comes more than `9999 - 2000 = 7999 ms` after
+    RACE_STARTS, as in test_replay.py's
     `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`, and
-    less than `10000 + 1000 = 11000 ms`, when the page's RACE_STARTS
-    timeout, its longest heat plus the post-roll, would replay first. The
-    clip is as long as the heat the page heard, the pre-roll and the
+    the clip is as long as the heat the page counted, the pre-roll and the
     post-roll together, up to the longest clip.
 
     A loaded machine skips some frames: 250 ms of slack at the clip's
@@ -132,16 +139,21 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     page.add_init_script(COUNT_DECODED_FRAMES)
     open_at_1080p60(page)
     ring_holds(page, 1250)
-    # Keeps from when to when the page handled each command, and when it
-    # stopped its ring.
+    # Keeps from when to when the page handled each command, when a timer as
+    # long as its RACE_STARTS timeout, set just after it, ran, and when the
+    # page stopped its ring.
     page.evaluate(
         """() => {
-      window.__seen = {RACE_STARTS: [0, 0], REPLAY: [0, 0], stops: []};
+      window.__seen = {RACE_STARTS: [0, 0], due: Infinity, stops: []};
       const handle = window.handle_replay_message;
       window.handle_replay_message = (command) => {
+        const name = command.split(' ')[0];
         const from = performance.now();
         handle(command);
-        window.__seen[command.split(' ')[0]] = [from, performance.now()];
+        window.__seen[name] = [from, performance.now()];
+        if (name == 'RACE_STARTS') {
+          setTimeout(() => { window.__seen.due = performance.now(); }, 11000);
+        }
       };
       const stop = g_recorder.stop_recording;
       g_recorder.stop_recording = () => {
@@ -152,13 +164,18 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     )
     clip = race_a_heat(page, event, HEAT_MS)
 
-    # one read: the clip plays, so the page has handled its commands and
-    # stopped its ring
+    page.wait_for_function("window.__seen.REPLAY !== undefined", timeout=10000)
+    # one read: the clip plays, so the page has stopped its ring, and it has
+    # handled both commands
     seen = page.evaluate("window.__seen")
-    for time, command in (("race_start", "RACE_STARTS"), ("finish", "REPLAY")):
-        assert seen[command][0] <= clip[time] <= seen[command][1], (seen, clip)
+    handled_from, handled_to = seen["RACE_STARTS"]
+    assert handled_from <= clip["race_start"] <= handled_to, (seen, clip)
     heard_ms = clip["finish"] - clip["race_start"]
-    assert HEAT_MS - 2000 < heard_ms < 10000 + 1000, clip
+    assert HEAT_MS - 2000 < heard_ms, clip
+    replay_from, replay_to = seen["REPLAY"]
+    at_replay = replay_from <= clip["finish"] <= replay_to and replay_from < seen["due"]
+    at_timeout = 10000 + 1000 - 1 < heard_ms and clip["finish"] < replay_from
+    assert at_replay or at_timeout, (seen, clip)
     assert clip["end"] - clip["finish"] == 1000, clip
     assert clip["start"] == max(clip["race_start"] - 1000, clip["end"] - LONGEST_MS)
     playing_ms = clip["end"] - clip["start"]
