@@ -37,9 +37,17 @@ BOTH = ("docs", "website")
 
 def git(folder, *args):
     """Runs git in `folder`, with none of the caller's variables: a GIT_DIR
-    there would name another repository."""
+    there would name another repository. It starts no background maintenance,
+    whose lock file a copy of a repository kept once the repository had lost
+    it (#864)."""
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        [
+            "git",
+            *("-c", "user.name=t"),
+            *("-c", "user.email=t@example.invalid"),
+            *("-c", "maintenance.auto=false"),
+            *args,
+        ],
         cwd=folder,
         env={"PATH": os.environ["PATH"], "HOME": str(folder)},
         check=True,
@@ -55,6 +63,19 @@ def commit(folder, *folders):
     git(folder, "init", "-q")
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", "All")
+
+
+def test_a_commit_starts_no_background_maintenance(tmp_path):
+    folder, trace = tmp_path / "folder", tmp_path / "trace"
+    folder.mkdir()
+    # `git()` makes `folder` its HOME, so git reads this as the user's settings.
+    (folder / ".gitconfig").write_text(f"[trace2]\n\tnormalTarget = {trace}\n")
+
+    commit(folder)
+
+    seen = trace.read_text()
+    assert "commit -qm All" in seen
+    assert "git maintenance" not in seen
 
 
 @pytest.fixture
