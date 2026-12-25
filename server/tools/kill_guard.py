@@ -37,24 +37,6 @@ may live on, so each of its live processes must be the run's instead; a
 group with no process left reads as ProcessLookupError, with nothing
 signalled.
 
-A live process shows no environment for a moment while it starts a program or
-ends, so one that shows none is read again until it shows some, for
-ENVIRON_SECONDS at most (#842). Only a process that then shows the run's token
-passes by that; any other is refused.
-
-The check of a group whose leader is gone or dead has known faults (#842):
-
-- it refuses a group of the run's own that has a dead process nobody has
-  reaped, unless this process is among that one's parents: /proc shows no
-  environment of a dead process;
-- it lists /proc once and passes over a process that is gone, or that has a
-  parent gone, when it is read. So a process not the run's gets the group's
-  signal when one that then ends started it during the listing, when a parent
-  of it ends during its check, or when it joins the group after its read.
-
-`mutate.py` runs only in the dev image (#850), so a signal that goes astray
-stays in its container.
-
 The signal goes through a handle opened before the check, the target's
 `/proc/<pid>` directory, which `pidfd_send_signal` takes for a pidfd: only
 the process the check read, or the group it leads, can receive it, and one
@@ -75,11 +57,10 @@ import errno
 import functools
 import os
 import signal
-import time
 import traceback
 import uuid
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import NoReturn
 
 import pytest
 
@@ -89,14 +70,6 @@ OPTION = "kill_guard_print"
 MARK = "DERBYNET_KILL_GUARD"
 # include/uapi/linux/pidfd.h, Linux 6.9.
 PIDFD_SIGNAL_PROCESS_GROUP = 4
-# How long a process that shows no environment is waited for before it is
-# refused. One that starts a program showed none for 0.1 s at most, on two CPUs
-# with 24 busy loops, and one that was killed with 1 GB of memory for 0.3 s.
-# The bound is for one that never shows any, such as root's.
-ENVIRON_SECONDS = 2
-# Over the 6 MB that a program's arguments and environment have at most, so
-# that one read gives it all: a second one can find the next program started.
-ENVIRON_BYTES = 8 << 20
 
 
 class KillRefused(BaseException):
@@ -116,33 +89,19 @@ class State:
     pending: list[str]
 
 
-class Stat(NamedTuple):
-    """What one read of /proc/<pid>/stat says of a process."""
-
-    comm: str
-    parent: int
-    group: int
-    # It has ended, with no thread left to run, and waits to be reaped.
-    dead: bool
-
-
-def stat(pid: int) -> Stat:
-    """The `Stat` of a pid; OSError when it is gone. Read afresh at each
-    call, so no process is taken for a descendant that was one a moment ago."""
+def stat(pid: int) -> tuple[str, int, int]:
+    """`comm`, parent pid and process group of a pid, from /proc; OSError
+    when it is gone. Read afresh at each call, so no process is taken for a
+    descendant that was one a moment ago."""
     text = Path(f"/proc/{pid}/stat").read_text()
     comm = text[text.index("(") + 1 : text.rindex(")")]
-    # proc(5)'s fields from the third, the state.
     fields = text[text.rindex(")") + 2 :].split()
-    # State Z is the main thread's: a live process whose main thread has ended
-    # reads Z too, with the threads that run on in its count, or none for a
-    # moment while one of them runs another program.
-    dead = fields[0] == "Z" and int(fields[17]) == 1
-    return Stat(comm, int(fields[1]), int(fields[2]), dead)
+    return comm, int(fields[1]), int(fields[2])
 
 
 def comm_of(pid: int) -> str:
     try:
-        return stat(pid).comm
+        return stat(pid)[0]
     except OSError:
         return "?"
 
@@ -150,29 +109,12 @@ def comm_of(pid: int) -> str:
 def carries_mark(pid: int) -> bool:
     """Whether the process was started with this run's token in its
     environment, as every process the run started is unless the test gave it
-    an environment of its own.
-
-    A live process shows no environment for a moment, while it starts a
-    program or ends, so that is no answer: it is read again until there is
-    one, for ENVIRON_SECONDS at most (#842). One that never shows any, or
-    that has ended, reaped or not, is not the run's."""
-    deadline = time.monotonic() + ENVIRON_SECONDS
-    while True:
-        try:
-            with Path(f"/proc/{pid}/environ").open("rb", buffering=0) as file:
-                environ = file.read(ENVIRON_BYTES)
-        except OSError:
-            environ = b""
-        if environ:
-            return f"{MARK}={State.token}".encode() in environ.split(b"\0")
-        try:
-            over = stat(pid).dead or time.monotonic() >= deadline
-        except OSError:
-            over = True
-        if over:
-            return False
-        # Of the order of what it waits for, and no busy loop.
-        time.sleep(0.001)
+    an environment of its own. An unreadable environment is not the run's."""
+    try:
+        environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return f"{MARK}={State.token}".encode() in environ
 
 
 def is_ours(pid: int, me: int) -> bool:
@@ -184,7 +126,7 @@ def is_ours(pid: int, me: int) -> bool:
     while pid > 0:
         if pid == me:
             return True
-        pid = stat(pid).parent
+        pid = stat(pid)[1]
     return carries_mark(leader)
 
 
@@ -243,7 +185,7 @@ def members(pgid: int) -> list[int]:
     for entry in os.scandir("/proc"):
         if entry.name.isdigit():
             try:
-                if stat(int(entry.name)).group == pgid:
+                if stat(int(entry.name))[2] == pgid:
                     found.append(int(entry.name))
             except OSError:
                 pass
