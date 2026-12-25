@@ -13,7 +13,7 @@
   <script src="{% static 'ui/vendor/htmx-2.0.4.min.js' %}"></script>
   {% block head %}{% endblock %}
 </head>
-<body data-https-port="{{ shell.https_port }}" class="min-h-dvh bg-bg text-ink antialiased" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}' x-data @keydown.escape.window="$store.ui.close()">
+<body class="min-h-dvh bg-bg text-ink antialiased" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}' x-data @keydown.escape.window="$store.ui.close()">
   <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded focus:bg-surface focus:p-3">Skip to content</a>
   <div id="page" x-effect="$el.inert = $store.ui.modal()" class="lg:flex">
     {% include "ui/shell/sidebar.html" %}

@@ -450,6 +450,10 @@ def test_the_livestream_takes_the_media_service_address_and_port_from_the_enviro
         ("127.0.0.1:", 443),
         ("[::1]", 443),
         ("8443-8450", 443),
+        ("8443-8443", 8443),
+        ("127.0.0.1:8443-08443", 8443),
+        ("8443-84430", 443),
+        ("8443-", 443),
         ("[::1]:8443-8450", 443),
         # What Compose refuses, for a server started another way.
         ("65536", 443),

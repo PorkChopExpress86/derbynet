@@ -360,12 +360,14 @@ def _published_port(value, default):
     """The one host port a compose file's `ports` value names: the last part
     of `8443`, `127.0.0.1:8443` or `[::1]:8443`. A value that names none is
     `default`: an empty one, 0, or a range, of which Docker binds another port
-    at each start."""
-    port = re.fullmatch(r"\+?0*([1-9][0-9]{0,4})", value.rpartition(":")[2].strip())
+    at each start. A range from a port to itself, `8443-8443`, is that port
+    (tests/compose_ports holds what Compose takes)."""
+    last = value.rpartition(":")[2].strip()
+    port = re.fullmatch(r"\+?0*([1-9][0-9]{0,4})(-\+?0*\1)?", last)
     return int(port[1]) if port and int(port[1]) <= 65535 else default
 
 
 # The port Caddy publishes HTTPS on, which the compose file hands on, for the
 # links to https of the timer, replay and Remote Camera pages (#873,
-# `derbynet.httpsUrl` in ui/static/ui/app.js).
+# `https_link()` in ui/static/ui/https-link.js).
 HTTPS_PORT = _published_port(os.environ.get("DERBYNET_HTTPS_PORT", ""), 443)

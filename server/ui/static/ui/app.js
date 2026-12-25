@@ -25,14 +25,6 @@ window.derbynet = {
     region.append(toast);
   },
 
-  // `path` on this server over https, for a page that plain HTTP leaves with
-  // no camera or serial port: the host name this page was opened by, and the
-  // port DERBYNET_HTTPS_PORT publishes, left out when it is 443 (#873).
-  httpsUrl(path) {
-    const port = document.body.dataset.httpsPort;
-    return `https://${location.hostname}${port === '443' ? '' : `:${port}`}${path}`;
-  },
-
   loadScript(src) {
     return new Promise((resolve, reject) => {
       const existing = document.querySelector(`script[src="${src}"]`);
