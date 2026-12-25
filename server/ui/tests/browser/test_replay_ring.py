@@ -4,11 +4,16 @@
 - A 9.999 s heat replays from the pre-roll before RACE_STARTS to the
   post-roll after the finish, 12 s at most (D159), and its playback holds
   a few decoded frames at a time, closing each.
-- After 15 s the ring holds the longest clip and at most one keyframe
-  group more, in under 50 MB.
+- The ring drops a keyframe group once the next one starts the longest clip
+  before its newest chunk, and holds under 50 MB.
+- The tests of what the ring drops, asks for and plays go by the chunks the
+  encoder gave, not by the clock, so a loaded machine's late frames pass
+  (#867).
 - The codec is the first of H.264 and VP8 the encoder takes, at 0.1 bits
   per pixel per frame of the stream (D158).
 """
+
+from itertools import pairwise
 
 import pytest
 from playwright.sync_api import expect
@@ -64,6 +69,99 @@ def ring_holds(page, ms, timeout=30000):
         arg=ms,
         timeout=timeout,
     )
+
+
+# Keeps, for each VideoEncoder the page makes, what went through it: in
+# `asked`, a list for each time it was set up, the time in us of each frame
+# it was given and whether that was asked to be a keyframe; in `chunks`, the
+# time in ms and the type of each chunk it gave, with the ring's oldest chunk
+# once the ring had that one; and in `ring`, the page's ring at the first.
+RECORD_ENCODING = """(() => {
+  window.__encoders = [];
+  window.__ring_encoder = () =>
+    window.__encoders.findLast((e) => e.ring && e.ring === g_recorder);
+  const Real = window.VideoEncoder;
+  window.VideoEncoder = class extends Real {
+    constructor(init) {
+      const seen = {ring: null, asked: [], chunks: []};
+      super({...init, output: (chunk, metadata) => {
+        init.output(chunk, metadata);
+        seen.ring = seen.ring || g_recorder;
+        seen.chunks.push({ms: chunk.timestamp / 1000, key: chunk.type == 'key',
+                          oldest: g_recorder && g_recorder.oldest()});
+      }});
+      this.seen = seen;
+      window.__encoders.push(seen);
+    }
+    configure(config) {
+      this.seen.asked.push([]);
+      super.configure(config);
+    }
+    encode(frame, options) {
+      this.seen.asked.at(-1).push(
+        {us: frame.timestamp, key: Boolean(options && options.keyFrame)});
+      super.encode(frame, options);
+    }
+  };
+})()"""
+
+
+def keep_busy(page):
+    """Keeps the page from running for 1200 ms of every 1920 ms, as a loaded
+    machine does, so its keyframes come late (#867)."""
+    page.evaluate(
+        """() => { setInterval(() => {
+          const until = performance.now() + 1200;
+          while (performance.now() < until);
+        }, 1920); }"""
+    )
+
+
+def longest_gap_ms(chunks):
+    return max(b["ms"] - a["ms"] for a, b in pairwise(chunks))
+
+
+def assert_keyframes_asked_for_when_due(asked):
+    """The ring asks for a keyframe on the first frame after each time it
+    sets its encoder up, then on each frame REPLAY_KEYFRAME_MS or more after
+    the last one it asked for, and on no other. The page compares times it
+    has not yet rounded to 1 us, so a frame that close to due may be either.
+    """
+    assert any(asked), asked
+    for frames in asked:
+        asked_us = float("-inf")
+        for frame in frames:
+            past_due_us = frame["us"] - asked_us - KEYFRAME_MS * 1000
+            if past_due_us > 1:
+                assert frame["key"], (frame, asked_us)
+            elif past_due_us < -1:
+                assert not frame["key"], (frame, asked_us)
+            if frame["key"]:
+                asked_us = frame["us"]
+
+
+@pytest.mark.parametrize(
+    ("us", "key", "taken"),
+    [
+        (999_998, True, False),
+        (999_998, False, True),
+        (999_999, True, True),
+        (1_000_001, False, True),
+        (1_000_002, False, False),
+        (1_000_002, True, True),
+    ],
+)
+def test_a_keyframe_is_due_a_second_after_the_last(browser_name, us, key, taken):
+    """`assert_keyframes_asked_for_when_due` goes by the second to 1 us, and
+    2 us before or after it refuses what the ring must not do. It opens no
+    page: `browser_name` is there for the file's `chromium_only`."""
+    start = [{"us": 0, "key": True}, {"us": 500_000, "key": False}]
+    asked = [[*start, {"us": us, "key": key}]]
+    if taken:
+        assert_keyframes_asked_for_when_due(asked)
+    else:
+        with pytest.raises(AssertionError):
+            assert_keyframes_asked_for_when_due(asked)
 
 
 # Counts the decoded frames the page holds open: each frame a VideoDecoder
@@ -200,9 +298,9 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
 
 
 # Records what playback draws: the timestamp, in ms, of each VideoFrame drawn
-# on a canvas, and the rectangle each canvas is drawn at on another; counts
-# the frames the ring encodes, and those it asks to be keyframes; and keeps
-# each VideoDecoder made, whose frames come late, as from a slow one.
+# on a canvas, and the rectangle each canvas is drawn at on another; the time,
+# in ms, of each chunk given to a VideoDecoder; and each VideoDecoder made,
+# whose frames come late, as from a slow one.
 RECORD_PLAYBACK = """(() => {
   window.__drawn = {frames: [], rects: []};
   const draw = CanvasRenderingContext2D.prototype.drawImage;
@@ -211,62 +309,68 @@ RECORD_PLAYBACK = """(() => {
     else if (image instanceof HTMLCanvasElement) window.__drawn.rects.push(args);
     return draw.call(this, image, ...args);
   };
-  window.__encoded = {frames: 0, keys: 0};
-  const encode = VideoEncoder.prototype.encode;
-  VideoEncoder.prototype.encode = function (frame, options) {
-    window.__encoded.frames++;
-    if (options && options.keyFrame) window.__encoded.keys++;
-    return encode.call(this, frame, options);
-  };
   window.__decoders = [];
+  window.__decodes = [];
   const Real = window.VideoDecoder;
   window.VideoDecoder = class extends Real {
     constructor(init) {
       super({...init, output: (frame) => setTimeout(() => init.output(frame), 300)});
       window.__decoders.push(this);
     }
+    decode(chunk) {
+      window.__decodes.push(chunk.timestamp / 1000);
+      super.decode(chunk);
+    }
   };
 })()"""
 
-# Plays the clip from 2.5 s to 1.5 s ago on a canvas of the given size, and
-# answers with its window and what playback() returned, once it is done.
+# Plays a clip 1 s long on a canvas of the given size, up to the last frame
+# the encoder gave 1.5 s ago or before, so that it has a frame however late
+# they come. Answers, once it is done, with its window, what playback()
+# returned and the chunks the encoder had given when it started.
 PLAY_A_CLIP_INSIDE_THE_RING = """([w, h]) => new Promise((done) => {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
+  const chunks = window.__ring_encoder().chunks.slice();
   const now = performance.now();
-  const start = now - 2500, end = now - 1500;
+  const end = chunks.findLast((c) => c.ms <= now - 1500).ms, start = end - 1000;
   let played = null;
   played = g_recorder.playback(canvas, {start, end, on_done: () => {
-    setTimeout(() => done({start, end, ...played}), 0);
+    setTimeout(() => done({start, end, chunks, ...played}), 0);
   }});
 })"""
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 @pytest.mark.parametrize(
-    ("width", "height"), [(400, 100), (100, 400)], ids=["wide", "tall"]
+    ("width", "height", "busy"),
+    [(400, 100, False), (100, 400, False), (400, 100, True)],
+    ids=["wide", "tall", "busy"],
 )
 def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
-    login, event, width, height
+    login, event, width, height, busy
 ):
-    """#665: a clip from 2.5 s to 1.5 s ago, in a ring 6 s long, decodes
-    from the keyframe at or before its start, not the ring's oldest, so at
-    most a group, as long as the clip, of frames more than it shows. It
-    draws its first frame first, though the decoder is slow, and none
-    outside it, letterboxed in the middle of the canvas at the camera's
-    shape, and closes its decoder once done. The ring asks for a keyframe
-    each second, so about one a second since the page opened, 3 either
-    way."""
+    """#665: a clip that starts and ends inside the ring decodes the chunks
+    from the keyframe at or before its start, not the ring's oldest, to its
+    end, and no other, in order. It draws its first frame first, though the
+    decoder is slow, and none outside it, letterboxed in the middle of the
+    canvas at the camera's shape, and closes its decoder once done.
+
+    The chunks and the keyframes are held to what the encoder gave and was
+    asked for, on a busy page too (#867)."""
     fast_replays(event)
     page = login("RaceCoordinator")
-    page.add_init_script(COUNT_DECODED_FRAMES)
+    page.add_init_script(RECORD_ENCODING)
     page.add_init_script(RECORD_PLAYBACK)
     open_replay(page)
+    if busy:
+        keep_busy(page)
     size = track_settings(page)
     ring_holds(page, 6000)
     # one read: it answers once the clip is done
     played = page.evaluate(PLAY_A_CLIP_INSIDE_THE_RING, [width, height])
+    chunks = played.pop("chunks")
 
     assert played["frames"] > 0, played
     assert played["start"] <= played["first"], played
@@ -276,9 +380,12 @@ def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
     assert drawn["frames"][0] == played["first"], (drawn["frames"][:3], played)
     assert played["start"] <= min(drawn["frames"]), played
     assert max(drawn["frames"]) <= played["end"], played
+    assert not busy or longest_gap_ms(chunks) > 1190, chunks
+    keyframe = max(c["ms"] for c in chunks if c["key"] and c["ms"] <= played["start"])
     # one read: as above
-    decoded = page.evaluate("window.__decoded")
-    assert decoded["total"] - played["frames"] <= played["frames"] + 2, decoded
+    assert page.evaluate("window.__decodes") == [
+        c["ms"] for c in chunks if keyframe <= c["ms"] <= played["end"]
+    ], (keyframe, played)
     for x, y, w, h in drawn["rects"]:
         assert w / h == pytest.approx(size["width"] / size["height"], rel=0.01)
         assert w <= width + 0.5 and h <= height + 0.5, (w, h)
@@ -287,36 +394,50 @@ def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
         assert y == pytest.approx((height - h) / 2), y
     # one read: the clip is done, so its decoder is too
     assert page.evaluate("window.__decoders.every((d) => d.state == 'closed')")
-    # one read: the ring has encoded since the page opened, `now` ms ago
-    encoded = page.evaluate("({...window.__encoded, now: performance.now()})")
-    assert abs(encoded["keys"] - encoded["now"] / 1000) <= 3, encoded
-    assert encoded["keys"] * 10 < encoded["frames"], encoded
+    # one read: each frame so far, and the ring asks for the next the same way
+    assert_keyframes_asked_for_when_due(page.evaluate("window.__ring_encoder().asked"))
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
-def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event):
-    """Acceptance (#665): after 15 s at 1920x1080 and 60 fps, the ring
-    holds under 50 MB, and its oldest chunk is at least the longest clip
-    old and no older than the longest clip plus one keyframe group. The
-    ring drops a group once the next starts the longest clip before its
-    newest chunk, and a group runs from one keyframe to the next, 1000 ms
-    and at most a frame more, so the oldest chunk is under
-    `LONGEST_MS + KEYFRAME_MS + 250 ms` old: 250 ms for the gaps between
-    frames and the newest chunk's encoding."""
+@pytest.mark.parametrize("busy", [False, True], ids=["alone", "busy"])
+def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event, busy):
+    """Acceptance (#665): the ring at 1920x1080 and 60 fps holds the longest
+    clip in under 50 MB. As each chunk comes, its oldest is the last keyframe
+    that came the longest clip or more before that chunk, or the first
+    keyframe while none did, however late a busy page's keyframes come
+    (#867). So it drops a group no sooner and no later than it should.
+
+    The test waits until the ring is due to drop a group, by the chunks the
+    encoder gave."""
     page = login("RaceCoordinator")
+    page.add_init_script(RECORD_ENCODING)
     open_at_1080p60(page)
-    # The ticket's 15 s: the ring drops groups for 3 s past the longest
-    # clip, and no page state counts how long it has recorded.
-    page.wait_for_timeout(15000)
+    if busy:
+        keep_busy(page)
+    page.wait_for_function(
+        """(ms) => {
+          const seen = window.__ring_encoder();
+          const keys = seen ? seen.chunks.filter((c) => c.key) : [];
+          return keys.length > 1 && keys[1].ms <= seen.chunks.at(-1).ms - ms;
+        }""",
+        arg=LONGEST_MS,
+        timeout=60000,
+    )
     # one read: the ring's figures at one moment
     held = page.evaluate(
-        "({bytes: g_recorder.bytes_held(), oldest: g_recorder.oldest(),"
-        " now: performance.now(), chunks: g_recorder.frames_captured()})"
+        "({bytes: g_recorder.bytes_held(), ...window.__ring_encoder(), ring: null})"
     )
-    print(f"ring after 15 s at 1920x1080 and 60 fps: {held}")
-    assert held["bytes"] < 50e6, held
-    age = held["now"] - held["oldest"]
-    assert LONGEST_MS <= age < LONGEST_MS + KEYFRAME_MS + 250, held
+    chunks = held["chunks"]
+    print(f"ring of {len(chunks)} chunks at 1920x1080, 60 fps: {held['bytes']} bytes")
+    assert held["bytes"] < 50e6, held["bytes"]
+    assert not busy or longest_gap_ms(chunks) > 1190, chunks
+    keys = []
+    for chunk in chunks:
+        if chunk["key"]:
+            keys.append(chunk["ms"])
+        due = [ms for ms in keys if ms <= chunk["ms"] - LONGEST_MS]
+        assert chunk["oldest"] == (due[-1] if due else keys[0]), (chunk, keys)
+    assert_keyframes_asked_for_when_due(held["asked"])
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
