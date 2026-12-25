@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-10-24, when the owner answered Q1 in [issue #56](https://github.com/PorkChopExpress86/derbynet/issues/56). It supersedes [ADR-08](0008-keep-polling-for-v1-and-add-push-later.md) for the kiosk pages. ADR-08 still holds for every other client.
+Accepted on 2026-10-24, when the owner answered Q1 in [issue #56](https://github.com/PorkChopExpress86/derbynet/issues/56). The mechanism below is provisional. It supersedes [ADR-08](0008-keep-polling-for-v1-and-add-push-later.md) for the kiosk pages. ADR-08 still holds for every other client.
 
 ## Context
 
@@ -11,6 +11,12 @@ Kiosks poll every 5 s (`website/js/kiosk-poller.js:45`), so a scene change, such
 ## Decision
 
 The server pushes scene, now-racing, and standings changes to the kiosk pages, and every connected kiosk receives each change within 1 s. Push is part of M5 and is no longer an optional post-parity item. Every polling endpoint stays, unchanged. Kiosks fall back to polling when the push connection drops, and `derby-timer.jar`, the browser timer, and the Pi scripts keep polling ([ADR-02](0002-keep-the-legacy-wire-contract-permanently.md)). [#56](https://github.com/PorkChopExpress86/derbynet/issues/56) and the kiosk framework spike ([#71](https://github.com/PorkChopExpress86/derbynet/issues/71)) choose between SSE and Channels by measuring them.
+
+## Mechanism, provisional
+
+The server sends change notices as server-sent events, from a threaded WSGI process, with no ASGI and no Redis. [#818](https://github.com/PorkChopExpress86/derbynet/issues/818) built the endpoint, `/events`. [#819](https://github.com/PorkChopExpress86/derbynet/issues/819) serves it in the Docker image from a gunicorn of its own, one `gthread` worker beside the sync workers that serve everything else (`server/docker/entrypoint.sh`).
+
+This holds until the owner's run of [#56](https://github.com/PorkChopExpress86/derbynet/issues/56) on the race-day desktop (D63, D174), which can still choose Channels.
 
 ## Consequences
 

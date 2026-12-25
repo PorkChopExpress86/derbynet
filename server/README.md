@@ -561,11 +561,11 @@ What it answers instead of a stream:
 
 - 400 for a missing topic or a name that is no topic.
 - 404 with no event open.
-- 204 when `wsgi.multithread` is false, as under gunicorn's sync workers, where a stream would hold the worker. The Docker image serves with those, so it answers 204 until #819. An `EventSource` does not reconnect after a 204, by the HTML standard.
+- 204 when `wsgi.multithread` is false, as under gunicorn's sync workers, where a stream would hold the worker. The Docker image serves `/events` from a threaded gunicorn of its own (#819, `server/docker/README.md`). An `EventSource` does not reconnect after a 204, by the HTML standard.
 - 503 past `MAX_STREAMS` open streams in the process.
 - 200 with no body for a `HEAD`, which takes no slot.
 
-One thread per process, `events-reader`, reads the active event's topics while a stream is open, and `kiosks/stream.py` wakes the streams from it, so a process holds one database connection for all of them. A read that fails is logged once and tried again on a new connection, and the thread ends with the last stream. The server finds a client that left at a write that fails, so its slot frees up to two `alive` intervals later. `kiosks/stream_limits.py` holds the numbers, and imports nothing: `MAX_STREAMS` (48), `ALIVE_SECONDS` (4) and `READ_SECONDS` (0.2). A server that streams needs more threads than `MAX_STREAMS`, or a stream past the last thread hangs and so does every other request. A stream does not end when the server stops: with one open, a gthread gunicorn exits only once its `--graceful-timeout` is over, 30 s by default (#819).
+One thread per process, `events-reader`, reads the active event's topics while a stream is open, and `kiosks/stream.py` wakes the streams from it, so a process holds one database connection for all of them. A read that fails is logged once and tried again on a new connection, and the thread ends with the last stream. The server finds a client that left at a write that fails, so its slot frees up to two `alive` intervals later. `kiosks/stream_limits.py` holds the numbers, and imports nothing: `MAX_STREAMS` (48), `ALIVE_SECONDS` (4) and `READ_SECONDS` (0.2). A server that streams needs more threads than `MAX_STREAMS`, or a stream past the last thread hangs and so does every other request. A stream does not end when the server stops: with one open, a gthread gunicorn exits only once its `--graceful-timeout` is over, 30 s by default and 1 s in the Docker image.
 
 #### What the kiosk pages do with the stream (#820)
 
