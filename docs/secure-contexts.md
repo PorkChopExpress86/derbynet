@@ -44,6 +44,14 @@ Phone makers name these menus differently. Search Settings for "CA certificate".
 - On Windows, open the saved file, choose "Install Certificate", and place it in "Trusted Root Certification Authorities".
 - Firefox keeps its own list: Settings, Privacy & Security, Certificates, View Certificates, Authorities, Import.
 
+In Chrome or Chromium on Linux:
+
+1. Open `http://192.168.1.20/derbynet-ca.crt`, which saves the file. If the browser says "Insecure download blocked", press the download arrow beside the address bar, then "Keep".
+2. Type `chrome://certificate-manager` in the address bar, and choose "Installed by you".
+3. Press "Import" beside "Trusted Certificates", and choose the saved file. The list then shows "Caddy Local Authority".
+
+To take it out again, such as on a borrowed laptop, open that list, press the bin beside the name, then "OK". Delete the saved file too.
+
 ### Or accept the warning
 
 Without the root, each browser warns the first time, and remembers the answer. On an iPhone, Safari says "This Connection Is Not Private": tap "Show Details", then "visit this website". In Chrome on Android or a laptop, tap "Advanced", then "Proceed to" the address. Firefox has "Advanced", then "Accept the Risk and Continue".
