@@ -102,9 +102,13 @@ Plug the timer into a computer, and connect it with the browser timer. [Timer op
 
 A kiosk is any screen that shows the race: a TV, a projector, a second monitor. On that screen's browser, open `/kiosk.php`, or "Be a Kiosk" on the login page. No login is needed. Each kiosk appears on the Kiosk Dashboard.
 
-Use one browser for each kiosk screen. When the server's address starts with `http://`, open at most five kiosk pages in one browser, counting its tabs and windows together. An address that starts with `https://` did not show this limit.
+Use one browser for each kiosk screen. One browser runs at most five kiosk pages, its tabs and windows counted together, on the server's `http://` address, which kiosks use ([Secure contexts](secure-contexts.md)). Chrome's address bar shows "Not secure" there in place of `http://`. The server's own `https://` address did not show this limit.
 
-About 20 seconds after a sixth opens, the kiosks show "Lost contact with the server: 0 (likely timeout). Trying again." No page of the server loads in that browser. A race dashboard already open there stops updating, and does not say so. Close one kiosk page, and the other kiosks and the dashboard come back within a few seconds. Reloading a kiosk page does not help, and neither does opening another page of the server in its tab: that waits too. The cause is that a browser opens only six connections at a time to a server on `http://`, and each open kiosk page keeps one.
+- If the kiosks say "Lost contact with the server: 0 (likely timeout). Trying again." and no page of the server loads in that browser, close one kiosk page. The other kiosks and the race dashboard come back within a few seconds. In Chrome, reloading a page does not help.
+- For more than five on one computer, open the others in a private window: Chrome calls it Incognito. All of Chrome's private windows together run five more. So does a second Chrome profile, or another browser.
+- A kiosk page counts wherever it opens: from "New kiosk window" or "Preview" on the Kiosk Dashboard, as Slideshow or Racers On Deck, and in the replay kiosk. The dashboards do not count.
+
+The message comes about 20 seconds after the sixth page opens. A race dashboard in that browser stops updating too, and does not say so. The reason is that each open kiosk page keeps a connection to the server, and a browser opens only six at a time to one `http://` address.
 
 ![The Kiosk Dashboard on a phone](img/running-a-race/kiosks.png)
 
