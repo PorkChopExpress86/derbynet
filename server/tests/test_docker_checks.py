@@ -1576,8 +1576,9 @@ def run_readme_develop(
     container, volume and network as files in tmp_path/project.  Its `up` runs
     until a `down` or a signal, and logs a reload when the template changes.
     `docker run ... bash -c` runs the script here, with a curl that prints the
-    headings the check edits from the checkout `up` started in, or, for the
-    files STALE names, from what they held then.
+    headings the check edits from the checkout `up` started in.  NEVER names a
+    file and "edited" or "back": the server goes on showing what the file held
+    before that change.  MISSED does the same until the file is saved again.
     Each docker call's folder, project name, port and arguments go to
     docker.log.  With `started`, the run goes on in the background, in a
     process group of its own."""
@@ -1607,6 +1608,7 @@ case "$*" in
     mkdir -p "$P"; touch "$P/container" "$P/volume" "$P/network"
     echo "$PWD" > "$P/root"
     cp server/ui/setup/state.py server/ui/templates/ui/setup/page.html "$P"
+    for name in state.py page.html; do cp "$P/$name" "$P/$name.served"; done
     ended() {{ echo "$1" >> {tmp_path / "up.ended"}; }}
     trap 'ended "up got a signal"; sleep "${{UP_LINGERS:-0}}"; exit 130' TERM INT
     echo "$$" > {tmp_path / "up.pid"}
@@ -1665,9 +1667,17 @@ echo "$kind" >> {tmp_path / "loads"}
 [ "$kind" = read ] || exit 0
 root="$(<"$P/root")" shown='(Set-up checks|Create or open an event)[^"<]*'
 for file in server/ui/templates/ui/setup/page.html server/ui/setup/state.py; do
-    held="$root/$file"
-    [[ " ${{STALE:-}} " != *" ${{file##*/}} "* ]] || held="$P/${{file##*/}}"
-    text="$(<"$held")"
+    name="${{file##*/}}" change=back
+    ! grep -q ', edited' "$root/$file" || change=edited
+    served="$P/$name.served" looked="$P/$name.$change"
+    if ! cmp -s "$root/$file" "$served" && [ "${{NEVER:-}}" != "$name $change" ]; then
+        # As gunicorn's reloader, which compares with the time it first found.
+        [ "${{MISSED:-}}" != "$name $change" ] || [ -e "$looked" ] ||
+            touch -r "$root/$file" "$looked"
+        [ -e "$looked" ] && [ ! "$root/$file" -nt "$looked" ] ||
+            cp "$root/$file" "$served"
+    fi
+    text="$(<"$served")"
     [[ "$text" =~ $shown ]]
     printf '    <h2 class="text-lg">%s</h2>\\n' "${{BASH_REMATCH[0]}}"
 done
@@ -1725,6 +1735,8 @@ def test_readme_develop_runs_the_section_as_written_on_a_runner(tmp_path):
     # and the image the loads run in holds it.
     loads = [c for c in runs if " --entrypoint bash " in c]
     assert loads and all(" --label com.docker.compose.project= " in c for c in loads)
+    # The copy, where a load saves an edited file again.
+    assert all(f" -v {root}:{root} " in c for c in loads)
     os_name = re.search(r'PRETTY_NAME="(.*)"', Path("/etc/os-release").read_text())[1]
     at = [
         done.stdout.index(text)
@@ -1805,7 +1817,7 @@ def test_readme_develop_waits_until_docker_names_the_port(tmp_path):
 def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale):
     """As with GUNICORN_RELOAD taken out of the image service: the workers go
     on serving the file as it was when each first read it."""
-    done = run_readme_develop(tmp_path, STALE=stale, DEVELOP_SECONDS="10")
+    done = run_readme_develop(tmp_path, NEVER=f"{stale} edited", DEVELOP_SECONDS="10")
     assert done.returncode == 1
     assert re.search(
         rf"^FAILED: README\.md's \"Developing locally\" says .*/{re.escape(stale)}'s"
@@ -1815,6 +1827,38 @@ def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale):
     ), done.stderr
     assert "\n0 of 40 loads in a row, after 1" in done.stdout
     assert done.stderr.startswith("a build step\nreloading page.html\nFAILED: ")
+
+
+@pytest.mark.parametrize("kept", ["page.html", "state.py"])
+def test_readme_develop_fails_when_a_file_put_back_never_shows(tmp_path, kept):
+    """The check saves it again once or twice, not at every load, and still
+    fails (#859)."""
+    done = run_readme_develop(tmp_path, NEVER=f"{kept} back", DEVELOP_SECONDS="10")
+    assert done.returncode == 1
+    assert re.search(
+        r"^FAILED: http://localhost:8081/ still shows the edit of"
+        rf" .*/{re.escape(kept)}, which is put back$",
+        done.stderr,
+        re.M,
+    ), done.stderr
+    assert done.stdout.count("\nsaved again after ") in (1, 2)
+    assert "\n0 of 40 loads in a row, after 1" in done.stdout
+
+
+@pytest.mark.parametrize("name", ["page.html", "state.py"])
+@pytest.mark.parametrize("save", ["edited", "back"])
+def test_readme_develop_saves_a_file_again_that_a_worker_missed(tmp_path, name, save):
+    """Once, from 5 s after the save: a gunicorn worker that loaded the file
+    just before the save never sees that one, but sees the next (#859).  The
+    file's other save, and the other file's two, are not made again."""
+    done = run_readme_develop(tmp_path, MISSED=f"{name} {save}", DEVELOP_SECONDS="20")
+    assert done.returncode == 0, done.stderr
+    heading = {"edited": "the page after the edit", "back": f"{name} is put back"}[save]
+    steps = done.stdout.split("\n== ")
+    [again] = [step for step in steps if "saved again" in step]
+    assert heading in again.splitlines()[0]
+    assert ("Set-up checks" in again) == (name == "page.html")
+    assert re.findall("^saved again after ([0-9]+) s$", again, re.M) in (["5"], ["6"])
 
 
 def test_readme_develop_fails_when_a_load_before_an_edit_fails(tmp_path):
@@ -1938,7 +1982,7 @@ def left_by(tmp_path: Path) -> list[str]:
 def test_readme_develop_leaves_nothing_when_it_fails(tmp_path):
     """The project's objects carry no name with the run's prefix on a runner,
     its `up` would start its container after them, and its image goes too."""
-    done = run_readme_develop(tmp_path, STALE="page.html", DEVELOP_SECONDS="2")
+    done = run_readme_develop(tmp_path, NEVER="page.html edited", DEVELOP_SECONDS="2")
     assert done.returncode == 1
     assert left_by(tmp_path) == []
     assert (tmp_path / "up.ended").read_text() == "up got a signal\n"

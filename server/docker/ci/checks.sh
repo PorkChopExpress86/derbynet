@@ -1222,33 +1222,44 @@ develop_url() {
 # network, where the README's address answers, in the image the README's
 # command built, which has curl, so the host needs Docker alone.
 # Compose labels the image with its project, and the README's `up` prints the
-# lines of each container that has that label, so this one's is emptied.
+# lines of each container that has that label, so this one's is emptied.  The
+# copy of the checkout is there under its own path, to save a file again.
 in_develop() {
     docker run --rm --init --pull never --network host --name "$PREFIX-develop-loads" \
+        -v "$RUNNER_TEMP_DIR/develop:$RUNNER_TEMP_DIR/develop" \
         --label com.docker.compose.project= \
         --entrypoint bash "$DEVELOP_PROJECT-image" -c "$1" bash "${@:2}"
 }
 
-# develop_loads <url> <up log> <loads> <holds> <lacks> <message>: loads the
-# page until <loads> loads in a row held <holds> and not <lacks>, and prints
-# the last page's line with either.  Past DEVELOP_SECONDS (120) it fails with
-# <message>, under the server's last lines that are no request's.
+# develop_loads <url> <up log> <loads> <holds> <lacks> <file> <message>:
+# loads the page until <loads> loads in a row held <holds> and not <lacks>,
+# and prints the last page's line with either.  Past DEVELOP_SECONDS (120) it
+# fails with <message>, under the server's last lines that are no request's.
+# A load that misses 5 s or more after <file> was last saved saves it again.
+# gunicorn looks once a second at the files a worker has loaded, and takes
+# each as it first finds it, so a worker that loaded <file> just before it was
+# saved misses that save, for good (#859).  It sees the next one.
 develop_loads() {
     in_develop '
-        url="$1" loads="$2" holds="$3" lacks="$4" DEVELOP_SECONDS="$5" row=0 page=
+        url="$1" loads="$2" holds="$3" lacks="$4" file="$5" DEVELOP_SECONDS="$6" row=0 page= saved=0
         while [ "$row" != "$loads" ] && [ "$SECONDS" -lt "$DEVELOP_SECONDS" ]; do
             if page="$(curl -m 10 -fsSL "$url")" && [[ "$page" == *"$holds"* && "$page" != *"$lacks"* ]]; then
                 row=$((row + 1))
             else
                 row=0
+                if [ "$SECONDS" -ge $((saved + 5)) ]; then
+                    touch "$file"
+                    saved="$SECONDS"
+                    echo "saved again after $saved s"
+                fi
                 sleep 0.2
             fi
         done
         grep -F -e "$holds" -e "$lacks" <<<"$page"
         echo "$row of $loads loads in a row, after $SECONDS s"
-        [ "$row" = "$loads" ]' "$1" "${@:3:3}" "$DEVELOP_SECONDS" || {
+        [ "$row" = "$loads" ]' "$1" "${@:3:4}" "$DEVELOP_SECONDS" || {
         grep -v '"GET /' "$2" | tail -n 40 >&2
-        fail "$6"
+        fail "$7"
     }
 }
 
@@ -1264,18 +1275,18 @@ develop_edit() {
     say "$3: the page before the edit, once 200 parallel loads reached every worker"
     in_develop 'seq 200 | xargs -P 40 -I{} curl -m 120 -fsSL -o /dev/null "$1"' "$url" \
         || fail "one of 200 parallel loads of $url failed"
-    develop_loads "$url" "$log" 1 "$old" "$new" "$url does not show \"$4\" before the edit"
+    develop_loads "$url" "$log" 1 "$old" "$new" "$file" "$url does not show \"$4\" before the edit"
     lines="$(wc -l < "$log")"
     cp "$file" "$RUNNER_TEMP_DIR/develop-before"
     sed -i "s/$4/$4, edited/" "$file"
     say "the page after the edit, with no rebuild"
-    develop_loads "$url" "$log" 40 "$new" "$old" "README.md's \"Developing locally\" says an edit shows \
+    develop_loads "$url" "$log" 40 "$new" "$old" "$file" "README.md's \"Developing locally\" says an edit shows \
 without a rebuild, but $3's edit never showed in 40 loads in a row"
     say "the server's log since the edit, but its requests"
     tail -n "+$((lines + 1))" "$log" | grep -v '"GET /' || true
     cp "$RUNNER_TEMP_DIR/develop-before" "$file"
     say "$3 is put back"
-    develop_loads "$url" "$log" 40 "$old" "$new" "$url still shows the edit of $3, which is put back"
+    develop_loads "$url" "$log" 40 "$old" "$new" "$file" "$url still shows the edit of $3, which is put back"
 }
 
 # The README's "Developing locally" (#833, D176), followed as a developer

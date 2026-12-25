@@ -276,6 +276,8 @@ You need Docker (Docker Desktop on a Mac or Windows) and nothing else.
 2. Edit the code. `server/` is mounted read-only over the image's copy, so
    gunicorn restarts its workers after a Python or template edit
    (`GUNICORN_RELOAD=1`), and a page loaded a few seconds later shows it.
+   If a Python edit does not show, save the file again: gunicorn misses a
+   save made within about a second after a worker first loaded the file.
    Static files (CSS and JavaScript) are collected when the image is built, so
    rerun the command above with `--build` after changing them, and after a
    change to `server/uv.lock`.
