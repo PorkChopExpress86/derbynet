@@ -4,7 +4,6 @@ deselected, and no other run holds or has changed the file."""
 
 import os
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -1560,34 +1559,35 @@ def waiting_copies(project, tool, count):
 
 
 def half_made(project):
-    """The folder of a work tree with a `gitdir`, and a `commondir` that is
-    there and empty. A listing exits with 128 then."""
-    ghost = project / ".git" / "worktrees" / "ghost"
-    ghost.mkdir(parents=True)
-    (ghost / "gitdir").write_text(f"{project}/ghost/.git\n")
-    (ghost / "commondir").touch()
-    return ghost
-
-
-def test_waiting_copies_lists_again_while_git_makes_a_work_tree(
-    project, tmp_path_factory
-):
-    """The work tree is half made until the loop asks whether the tool still
-    runs. No real tool runs here."""
-    copy = tmp_path_factory.mktemp("copies") / "tree"
+    """A work tree whose `commondir` is there and empty, and that file. A
+    listing exits with 128 while it is empty. The rest is as git makes it, so
+    a prune leaves it: the maintenance that the project's commit starts can
+    still run one here (#864)."""
+    copy = project / "ghost"
     subprocess.run(
         ["git", "worktree", "add", "-q", "--detach", copy], cwd=project, check=True
     )
+    commondir = project / ".git" / "worktrees" / "ghost" / "commondir"
+    commondir.write_text("")
+    subprocess.run(
+        ["git", "worktree", "prune", "--expire=now"], cwd=project, check=True
+    )
+    return copy, commondir
+
+
+def test_waiting_copies_lists_again_while_git_makes_a_work_tree(project):
+    """The work tree is half made until the loop asks whether the tool still
+    runs. No real tool runs here."""
+    copy, commondir = half_made(project)
     (copy / "started").write_text("1")
-    ghost = half_made(project)
     asked = []
 
     def poll():
-        asked.append(ghost.exists())
-        shutil.rmtree(ghost, ignore_errors=True)
+        asked.append(commondir.read_text())
+        commondir.write_text("../..\n")
 
     assert waiting_copies(project, SimpleNamespace(poll=poll), 1) == [copy]
-    assert asked == [True]
+    assert asked == [""]
 
 
 def test_a_work_tree_that_stays_half_made_fails_with_gits_message(project, monkeypatch):
