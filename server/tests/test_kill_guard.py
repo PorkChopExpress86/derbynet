@@ -771,9 +771,15 @@ def test_a_stranger_in_a_first_listing_with_a_dead_process_is_refused(unsent, tm
         f'env -u {kill_guard.MARK} sh -c "$1" go started & echo $! > stranger\n'
         "wait; sleep 120"
     )
+    mark = kill_guard.MARK.encode()
+    # The stranger is forked from a shell that has the token, and shows that
+    # shell's environment until it runs `env`.
     reaps = Member(
         ["env", "-C", str(tmp_path), "sh", "-c", script, "sh", STARTS_ANOTHER],
-        lambda pid: (at := pid_in(tmp_path / "stranger")) and comm_of(at) == "sh",
+        lambda pid: (
+            (at := pid_in(tmp_path / "stranger"))
+            and mark not in Path(f"/proc/{at}/environ").read_bytes()
+        ),
     )
     with leaderless(SLEEPER, DEAD, reaps) as (pgid, sleeper, dead, parent):
         stranger = pid_in(tmp_path / "stranger")
