@@ -84,7 +84,7 @@ def test_the_scripts_it_holds_are_read():
         "(git clone a)",
         "if true; then git clone a; fi",
         "if git clone a; then :; fi",
-        "while ! git clone a; do :; done",
+        "until git clone a",
         "env git clone a",
         "sudo -A git clone a",
         "GIT_TRACE=1 A='b c' git clone a",
