@@ -54,12 +54,14 @@ residual race on them: a kernel older than 6.9, which refuses that flag
 (EINVAL), and a group whose leader was gone before its handle was opened.
 
 The check of a group with no leader to go by reads /proc, which is no one
-moment, so these gaps stay (#850). A process not the run's gets the group's
-signal when it joins after the check, or when the one that started it left
-the group, or ended and was reaped, while the group was listed and before its
-own turn. The same can happen to the group's last process: the group then
-reads as gone, and what it started lives on. It happens too behind a process
-that was seen dead, which costs one more listing and no refusal.
+moment, so these gaps stay. A process not the run's gets the group's signal
+when it joins the group by setpgid after its read, when its parent left the
+group so before the parent's read, or when the pids wrap round during the
+check, so that its pid was read before as another's or is lower than its
+parent's. Beside processes that forked as fast as 16 CPUs let them, 13700
+times a second, the longest check took 0.7 s, and a whole round of 32768 pids
+takes 2.4 s. `mutate.py` runs only in the dev image (#850), so a signal that
+goes astray stays in its container.
 
 What it does not cover: a `kill` command a test or a script under test runs
 (`subprocess.run(["kill", ...])`), `signal.pthread_kill` and
@@ -94,9 +96,10 @@ ENVIRON_SECONDS = 2
 # Over the 6 MB that a program's arguments and environment have at most, so
 # that one read gives it all: a second one can find the next program started.
 ENVIRON_BYTES = 8 << 20
-# How often a group with no leader to go by is listed while its processes end,
-# before it is refused. Two or three do for one that settles.
-LISTINGS = 100
+# How often /proc is listed for a group with no leader to go by, before it is
+# refused. Five did at most beside the tests of tools/ under `-n auto`, and 176
+# beside processes that forked as fast as 16 CPUs let them.
+LISTINGS = 1000
 
 
 class KillRefused(BaseException):
@@ -124,8 +127,6 @@ class Stat(NamedTuple):
     group: int
     # It has ended, with no thread left to run, and waits to be reaped.
     dead: bool
-    # In clock ticks since boot: with the pid, it names one process for good.
-    started: int
 
 
 def stat(pid: int) -> Stat:
@@ -139,8 +140,7 @@ def stat(pid: int) -> Stat:
     # reads Z too, with the threads that run on in its count, or none for a
     # moment while one of them runs another program.
     dead = fields[0] == "Z" and int(fields[17]) == 1
-    parent, group, started = int(fields[1]), int(fields[2]), int(fields[19])
-    return Stat(comm, parent, group, dead, started)
+    return Stat(comm, int(fields[1]), int(fields[2]), dead)
 
 
 def comm_of(pid: int) -> str:
@@ -240,53 +240,40 @@ def check(call: str, pid: int) -> None:
         )
 
 
-def members(pgid: int) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
-    """The live processes of group `pgid`, and the dead ones not reaped yet,
-    from /proc: the pid and start time of each."""
-    live, dead = set(), set()
-    for entry in os.scandir("/proc"):
-        if entry.name.isdigit():
-            pid = int(entry.name)
-            try:
-                now = stat(pid)
-            except OSError:
-                continue
-            if now.group == pgid:
-                (dead if now.dead else live).add((pid, now.started))
-    return live, dead
-
-
 def check_members(call: str, pgid: int) -> None:
-    """`check()` of each live process of group `pgid`, whose leader is gone or
+    """`check()` of each process of group `pgid`, whose leader is gone or
     dead: returns when each is this run's, raises KillRefused at the first
     that is not, and ProcessLookupError when none is left. Sends nothing.
 
-    A process can start another and end while /proc is read, and the listing
-    then lacks the new one. So a listing does not count when a process in it
-    is newly dead or ends before its check, or when it holds no live process
-    and the one before did: the group is listed again, LISTINGS times at most,
-    and then refused. What a process of the run starts is the run's, so a new
-    live one asks for no other listing."""
-    checked, known, before = set(), set(), set()
+    /proc is listed again when a process of the last listing had ended by its
+    read or its check, which tells nothing of what it started; LISTINGS times
+    at most, and then the group is refused. No stranger of the group is missed
+    so. A live process that no listing has became visible after the last
+    listing passed its number, so its parent was alive then, and had a lower
+    number. Either the parent was listed and read alive: then it was checked,
+    and what it starts is the run's too. Or it was listed and had ended by its
+    read, which asks for another listing. Or no listing has it either, and the
+    same holds for its own parent."""
+    read, left = set(), False
     for _ in range(LISTINGS):
-        live, dead = members(pgid)
-        counts = dead <= known
-        for one in sorted(live - checked):
+        listed = {int(at.name) for at in os.scandir("/proc") if at.name.isdigit()}
+        ended = False
+        for pid in sorted(listed - read):
             try:
-                check(call, one[0])
-                checked.add(one)
-            except ProcessLookupError:
-                counts = False
-        if counts and live:
+                if stat(pid).group == pgid:
+                    check(call, pid)
+                    left = True
+            except OSError:
+                ended = True
+        if not ended and left:
             return
-        if counts and not before:
+        if not ended:
             raise ProcessLookupError(
                 errno.ESRCH,
                 f"kill_guard: group {pgid} has no process left; nothing was signalled",
             )
-        known |= dead
-        before = live
-    refuse(call, pgid, f"a process of its group ended at each of {LISTINGS} listings")
+        read |= listed
+    refuse(call, pgid, f"a process ended while each of {LISTINGS} listings was read")
 
 
 def hold(call: str, pid: int) -> int | None:
