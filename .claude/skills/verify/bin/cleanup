@@ -3,21 +3,42 @@
 # django database.  Keeps the evidence in .claude/verify-evidence/$VERIFY_RUN.
 set -uo pipefail
 source "$(dirname "$0")/env.sh"
+source "$BIN/serves.sh"
+
+# `turn_off PORT` turns off the serve this run started on PORT, when it is still
+# there, and leaves what others serve on it.  It asks for no password when it
+# has nothing to turn off, and reads the serves again after one.
+turn_off() {
+  local off=("${SUDO[@]}" "$tailscale" serve "$option" --set-path=/ off)
+  local unsure="FAIL tailscale serve for $recorded may be on; run bin/cleanup again, or look at: tailscale serve status"
+  read_serves || { echo "$unsure" >&2; return 1; }
+  if has_ours "$1"; then
+    ask_root && read_serves || { echo "$unsure" >&2; return 1; }
+  fi
+  if has_ours "$1"; then
+    "${off[@]}"
+    read_serves || { echo "$unsure" >&2; return 1; }
+    if has_ours "$1"; then
+      echo "FAIL tailscale serve for $recorded is still on; run bin/cleanup again, or: ${off[*]}" >&2
+      return 1
+    fi
+    echo "stopped tailscale serve for $recorded"
+  elif [ -z "$(on "$1")" ]; then
+    echo "tailscale serve for $recorded was off already"
+  else
+    echo "left port $1 alone, where tailscale serve has something this run did not start:"
+    on "$1"
+  fi
+}
+
 if [ "$KIND" = django ]; then
   failed=0
   rm -f "$JAR"
-  # Each serve this run started: its record file, and what turns it off.
-  for record in "$SERVE_FILE:--https=443" "$HTTP_SERVE_FILE:--http=80"; do
-    file=${record%%:*}
-    [ -f "$file" ] || continue
-    off=("${SUDO[@]}" "$(command -v tailscale)" serve "${record#*:}" off)
-    if "${off[@]}"; then
-      echo "stopped tailscale serve for $(cat "$file")"
-      rm -f "$file"
-    else
-      failed=1
-      echo "FAIL tailscale serve is still on; run bin/cleanup again, or: ${off[*]}" >&2
-    fi
+  tailscale=$(command -v tailscale)
+  for port in 443 80; do
+    about "$port"
+    [ -f "$record" ] || continue
+    if turn_off "$port"; then rm -f "$record"; else failed=1; fi
   done
   # The server, and a seed's or driver's dev.sh run that a SIGKILL left:
   # every object of the run carries its label.
