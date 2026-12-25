@@ -96,6 +96,13 @@ def test_a_token_of_another_run_is_refused(unsent, tmp_path):
         outside_process.stop(pid, tmp_path)
 
 
+def test_the_token_is_the_whole_value_of_its_variable(guard):
+    entry = f"{guard.MARK}={guard.State.token}".encode()
+    assert guard.holds_mark(b"A=1\0" + entry + b"\0B=2\0")
+    assert not guard.holds_mark(b"A=1\0" + entry + b"0\0B=2\0")
+    assert not guard.holds_mark(b"A_" + entry + b"\0")
+
+
 @pytest.mark.parametrize(
     "earlier", [{}, {kill_guard.MARK: "another run's"}], ids=["none", "inherited"]
 )
@@ -621,30 +628,41 @@ def after_the_check(patched, step):
     patched.setattr(kill_guard, "call_site", call_site)
 
 
+def ends(pid, folder):
+    """Ends the sleeper `pid` started in `folder`, until init has reaped it."""
+    outside_process.stop(pid, folder)
+    until(lambda: not Path(f"/proc/{pid}").exists())
+
+
 def test_a_refusal_of_a_process_that_ends_before_it_is_read_says_so(
     unsent, outside, tmp_path
 ):
-    def ends():
-        outside_process.stop(outside, tmp_path)
-        until(lambda: not Path(f"/proc/{outside}").exists())
-
-    after_the_check(unsent, ends)
+    after_the_check(unsent, lambda: ends(outside, tmp_path))
     assert refusal(outside, outside) == (
         f"(pid {outside}, comm '?'); read after the refusal: it had ended"
     )
+
+
+def late_sleeper(folder, wait, *environment):
+    """A command that reads as a sleeper does at its start, when the kernel
+    has named it `sleep` and not set up its environment, until the shell's
+    `wait` ends: its comm is `sleep` and its environ empty. Then it is a
+    sleeper with `environment`."""
+    script = folder / "sleep"
+    script.write_text(
+        f"#!/bin/sh\n{wait}\nexport {shlex.join(environment)}\nexec /bin/sleep 120\n"
+    )
+    script.chmod(0o755)
+    return f"env -i {shlex.quote(str(script))}"
 
 
 def test_a_process_that_was_starting_at_the_check_stays_refused(unsent, tmp_path):
     """Its environment is empty until the message is due, and holds the run's
     token when it is read. A pipe holds it at its start, and no clock."""
     os.mkfifo(tmp_path / "go")
-    script = tmp_path / "sleep"
     token = f"{kill_guard.MARK}={kill_guard.State.token}"
-    script.write_text(
-        f"#!/bin/sh\nread line < go\nexport {token}\nexec /bin/sleep 120\n"
-    )
-    script.chmod(0o755)
-    start = "echo $$ > outside.pid; exec env -i ./sleep"
+    slow = late_sleeper(tmp_path, "read line < go", token)
+    start = f"echo $$ > outside.pid; exec {slow}"
     subprocess.run(["setsid", "-f", "sh", "-c", start], cwd=tmp_path, check=True)
     pid = until(lambda: pid_in(tmp_path / "outside.pid"))
     until(lambda: comm_of(pid) == "sleep")
@@ -720,14 +738,34 @@ def test_a_state_that_cannot_be_read_leaves_the_refusal_as_it_is(
             raises(PermissionError(errno.EACCES, "a stand-in")),
             "could not be read ([Errno 13] a stand-in)",
         ),
+        (
+            raises(RuntimeError("a signal handler's\ntwo lines")),
+            "could not be read (a signal handler's two lines)",
+        ),
     ],
-    ids=["empty", "denied"],
+    ids=["empty", "denied", "any other error"],
 )
 def test_a_refusal_says_what_became_of_the_read_of_the_environment(
     unsent, outside, read, said
 ):
     reads(unsent, "environ", read)
     assert refusal(outside, outside).endswith(f", threads 1, environment {said}")
+
+
+def test_a_process_that_ends_between_the_two_reads_shows_its_state_and_the_error(
+    unsent, outside, tmp_path
+):
+    real = Path.read_bytes
+
+    def ends_first(path):
+        ends(outside, tmp_path)
+        return real(path)
+
+    reads(unsent, "environ", ends_first)
+    assert refusal(outside, outside).endswith(
+        ", threads 1, environment could not be read"
+        f" ([Errno 2] No such file or directory: '/proc/{outside}/environ')"
+    )
 
 
 @pytest.mark.parametrize(
@@ -761,9 +799,7 @@ def test_a_name_of_any_kind_is_told_from_the_state(guard, tmp_path, name, comm):
 
 
 def test_a_name_that_is_not_utf_8_is_shown_as_far_as_it_is(unsent, outside):
-    """The name is put into what is read, and no process has it: the guard of
-    a test beside this one reads every process's name for a group whose leader
-    is gone, and fails on this one."""
+    """The name is put into what is read, and no process has it."""
     line = Path(f"/proc/{outside}/stat").read_bytes()
     reads(unsent, "stat", lambda path: line.replace(b"(sleep)", b"(\xff) R)"))
     said = refusal(outside, outside)
@@ -954,17 +990,8 @@ def looks(tmp_path, monkeypatch):
 
 
 def slow_to_show(folder, *environment):
-    """A command that reads as a sleeper does at its start, when the kernel
-    has named it `sleep` and not set up its environment, until `looks` saw it
-    so: its comm is `sleep` and its environ empty. Then it is a sleeper with
-    `environment`."""
-    script = folder / "sleep"
-    script.write_text(
-        f"#!/bin/sh\n{until_seen(folder, 'sleep')}\n"
-        f"export {shlex.join(environment)}\nexec /bin/sleep 120\n"
-    )
-    script.chmod(0o755)
-    return f"env -i {shlex.quote(str(script))}"
+    """A `late_sleeper` that waits until `looks` saw it so."""
+    return late_sleeper(folder, until_seen(folder, "sleep"), *environment)
 
 
 def started_by(monkeypatch, folder, command, **start):

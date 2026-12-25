@@ -162,7 +162,7 @@ def environment(pid: int) -> str:
     when it was checked: its environment reads empty until it is set up."""
     try:
         environ = Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError as error:
+    except Exception as error:
         return f"could not be read ({error})"
     if not environ:
         return "empty"
@@ -173,7 +173,8 @@ def seen(pid: int) -> tuple[str, str]:
     """For a refusal's message, the `comm` of `pid`, or "?", and what /proc
     shows of it now. The guard has decided by then, and the process may have
     changed or ended since, or its pid be another's, so this reports what it
-    reads and concludes nothing. It raises nothing: an error is reported too."""
+    reads and concludes nothing. An error in a read is reported too, and does
+    not take the refusal's place; a KeyboardInterrupt does, as anywhere."""
     try:
         text = Path(f"/proc/{pid}/stat").read_bytes().decode(errors="replace")
         # The name is in brackets, and may hold spaces and brackets itself.
@@ -199,7 +200,8 @@ def refuse(call: str, pid: int, why: str) -> NoReturn:
     comm, now = every if pid == -1 else seen(pid)
     message = (
         f"kill_guard refused {call} at {where}: {why}"
-        f" (pid {pid}, comm {comm!r}); read after the refusal: {now}"
+        f" (pid {pid}, comm {comm!r}); read after the refusal: "
+        + " ".join(now.splitlines())
     )
     State.refusals.append(message)
     State.pending.append(message)
