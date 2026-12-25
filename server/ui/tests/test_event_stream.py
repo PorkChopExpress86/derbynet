@@ -30,13 +30,12 @@ from ui.tests.roles import PASSWORDS
 live = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 BOTH = "race,kiosk"
-WAIT = 10
-"""Seconds a test waits for what is not timed."""
+WAIT = 30
+"""Seconds a test waits for what is not timed, on a busy machine too."""
 
 
-def reader() -> threading.Thread | None:
-    threads = threading.enumerate()
-    return next((t for t in threads if t.name == "events-reader"), None)
+def readers() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "events-reader"]
 
 
 def wait_until(true) -> None:
@@ -63,15 +62,16 @@ class Listener:
             fields[name] = value
         return fields
 
-    def notice(self) -> tuple[str, str]:
-        """The next event that names a topic, and its token."""
+    def notice(self) -> str:
+        """The next event that names a topic, as `<topic> <token>`."""
+        end = time.monotonic() + WAIT
         while (found := self.next())["event"] == "alive":
-            pass
-        return found["event"], found["data"]
+            assert time.monotonic() < end, "no notice"
+        return f"{found['event']} {found['data']}"
 
     def tokens(self) -> dict[str, str]:
         """A notice of each topic."""
-        found = dict(self.notice() for _ in topics.TOPICS)
+        found = dict(self.notice().split() for _ in topics.TOPICS)
         assert set(found) == set(topics.TOPICS)
         return found
 
@@ -95,7 +95,28 @@ def server(request, monkeypatch):
     yield listen
     for listener in opened:
         listener.close()
-    wait_until(lambda: reader() is None)
+    wait_until(lambda: readers() == [])
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The reader's database connection object, once for each read, added as
+    the read begins."""
+    current = topics.current_tokens
+    seen = []
+
+    def current_tokens():
+        seen.append(connections["default"])
+        return current()
+
+    monkeypatch.setattr(topics, "current_tokens", current_tokens)
+    return seen
+
+
+def let_it_read(reads) -> None:
+    """Return once a read that began after the call has ended."""
+    begun = len(reads)
+    wait_until(lambda: len(reads) >= begun + 2)
 
 
 def apply_scene(event, name="Awards") -> None:
@@ -107,16 +128,19 @@ def apply_scene(event, name="Awards") -> None:
 
 @live
 def test_a_scene_reaches_the_client_within_a_second(event, server):
+    """Counted from the commit. The slack is 1 s less the wait for the next
+    read: 1 - `READ_SECONDS` = 0.8 s."""
     client = server("kiosk")
     before = client.notice()
 
-    sent = time.monotonic()
     apply_scene(event)
+    committed = time.monotonic()
     notice = client.notice()
 
-    assert time.monotonic() - sent < 1
-    assert before == ("kiosk", f"{event.pk}:1")
-    assert notice == ("kiosk", f"{event.pk}:2")
+    assert time.monotonic() - committed < 1
+    assert 1 - stream_limits.READ_SECONDS == 0.8
+    assert before == f"kiosk {event.pk}:1"
+    assert notice == f"kiosk {event.pk}:2"
 
 
 @live
@@ -130,30 +154,32 @@ def test_the_reply_is_an_event_stream_no_proxy_holds_back(event, server):
 
 
 @live
-def test_a_change_that_rolled_back_sends_nothing(event, server):
-    """The next notice is the later change's."""
+def test_a_change_that_rolled_back_sends_nothing(event, server, reads):
+    """Neither while its transaction is open nor after: the next notice is
+    the later change's."""
     client = server("kiosk")
     client.notice()
 
     with transaction.atomic():
         apply_scene(event)
+        let_it_read(reads)
         transaction.set_rollback(True)
-    time.sleep(3 * stream_limits.READ_SECONDS)
+    let_it_read(reads)
     apply_scene(event, "Racing")
 
-    assert client.notice() == ("kiosk", f"{event.pk}:2")
+    assert client.notice() == f"kiosk {event.pk}:2"
 
 
 @live
-def test_a_client_hears_only_the_topics_it_asked_for(event, server):
+def test_a_client_hears_only_the_topics_it_asked_for(event, server, reads):
     client = server("race")
     client.notice()
 
     topics.bump(RaceState.objects.get(event=event), topics.KIOSK)
-    time.sleep(3 * stream_limits.READ_SECONDS)
+    let_it_read(reads)
     topics.bump(RaceState.objects.get(event=event), topics.RACE)
 
-    assert client.notice() == ("race", f"{event.pk}:2")
+    assert client.notice() == f"race {event.pk}:2"
 
 
 @live
@@ -163,19 +189,24 @@ def test_a_new_client_starts_from_the_versions_as_it_opened(event, server, monke
     server("kiosk").notice()
     topics.bump(RaceState.objects.get(event=event), topics.KIOSK)
 
-    assert server("kiosk").notice() == ("kiosk", f"{event.pk}:2")
+    assert server("kiosk").notice() == f"kiosk {event.pk}:2"
 
 
 @live
 def test_a_second_client_gets_its_tokens_at_once(event, server, monkeypatch):
-    """With no change to wake it, and before its first `alive`."""
+    """With no change to wake it, and before its first `alive`, which comes
+    after 4 s, 3.8 s past the reader's next read."""
+    short = stream_limits.ALIVE_SECONDS
     server().tokens()
-    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 2)
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 4)
 
     client = server()
     first = [client.next()["event"] for _ in topics.TOPICS]
+    # Its writes from here on find that it left soon after.
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", short)
 
     assert set(first) == set(topics.TOPICS)
+    assert 4 - stream_limits.READ_SECONDS == 3.8
 
 
 @live
@@ -242,12 +273,8 @@ def test_a_busy_race_does_not_silence_the_alive_event(monkeypatch):
     chunks = iter(stream.Stream.open(("race",)))
 
     race = [f"event: race\ndata: 1:{n}\n\n" for n in range(1, 5)]
-    assert [next(chunks) for _ in range(6)] == [
-        *race[:2],
-        stream.ALIVE,
-        *race[2:],
-        stream.ALIVE,
-    ]
+    expected = [*race[:2], stream.ALIVE, *race[2:], stream.ALIVE]
+    assert [next(chunks) for _ in range(6)] == expected
 
 
 # ----- who gets a stream -----
@@ -277,7 +304,7 @@ def test_a_server_with_no_threads_answers_204(event, method):
     response = getattr(Client(), method)(f"/events?topics={BOTH}")
 
     assert response.status_code == 204
-    assert reader() is None
+    assert readers() == []
 
 
 @live
@@ -306,7 +333,7 @@ def test_a_head_answers_and_takes_no_slot(event, server, monkeypatch):
     assert head.status == 200
     assert head.response.headers["Content-Type"] == "text/event-stream"
     assert head.response.read() == b""
-    assert reader() is None
+    assert readers() == []
 
 
 @live
@@ -320,25 +347,12 @@ def test_a_reply_that_never_started_gives_its_slot_back(event):
     response.close()
     response.close()
 
-    assert (opened, stream.HUB._open) == (1, 0)
-    wait_until(lambda: reader() is None)
+    assert opened == 1
+    assert stream.HUB._open == 0
+    wait_until(lambda: readers() == [])
 
 
 # ----- the reader -----
-
-
-@pytest.fixture
-def reads(monkeypatch):
-    """The reader's database connection object, once for each read."""
-    current = topics.current_tokens
-    seen = []
-
-    def current_tokens():
-        seen.append(connections["default"])
-        return current()
-
-    monkeypatch.setattr(topics, "current_tokens", current_tokens)
-    return seen
 
 
 @live
@@ -346,14 +360,16 @@ def test_the_reader_ends_with_the_last_stream_and_starts_again(event, server, re
     first, second = server(), server()
     first.tokens()
     second.tokens()
-    running = reader()
+    (running,) = readers()
+    held = reads[-1].connection
+    let_it_read(reads)
 
     first.close()
     wait_until(lambda: stream.HUB._open == 1)
     apply_scene(event)
     # The writable lock's notice comes with the scene's.
     assert second.tokens()["kiosk"] == f"{event.pk}:2"
-    assert reads[-1].connection is not None
+    assert reads[-1].connection is held
     second.close()
     running.join(WAIT)
 
@@ -362,14 +378,18 @@ def test_the_reader_ends_with_the_last_stream_and_starts_again(event, server, re
     later = server("kiosk")
     later.notice()
     apply_scene(event, "Racing")
-    assert later.notice() == ("kiosk", f"{event.pk}:3")
-    assert reader() is not running
+    assert later.notice() == f"kiosk {event.pk}:3"
+    assert running not in readers()
 
 
 @live
-def test_a_connection_lost_under_the_reader_costs_no_notice(event, server, reads):
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_a_connection_lost_under_the_reader_costs_no_notice(
+    event, server, reads, close_fails
+):
     """What a Postgres restart leaves: a connection each query fails on, until
-    the reader closes it and opens another."""
+    the reader closes it and opens another. A close that fails too does not
+    end the reader."""
     client = server("kiosk")
     client.notice()
     failed = []
@@ -380,12 +400,37 @@ def test_a_connection_lost_under_the_reader_costs_no_notice(event, server, reads
             connection.connection.close()
         return execute(sql, params, many, context)
 
+    close, closes = reads[-1].close, []
+
+    def close_it():
+        closes.append(close_fails)
+        close()
+        if closes == [True]:
+            raise OperationalError("the connection is gone")
+
+    reads[-1].close = close_it
     reads[-1].execute_wrappers.append(lose)
-    wait_until(lambda: failed)
+    wait_until(lambda: closes)
     apply_scene(event)
 
-    assert client.notice() == ("kiosk", f"{event.pk}:2")
+    assert client.notice() == f"kiosk {event.pk}:2"
     assert "sitestate" in failed[0]
+
+
+@live
+def test_a_backend_killed_under_the_reader_costs_no_notice(event, server, reads):
+    if connection.vendor != "postgresql":
+        pytest.skip("SQLite has no backend")
+    client = server("kiosk")
+    client.notice()
+    killed = reads[-1].connection.info.backend_pid
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_terminate_backend(%s)", [killed])
+    apply_scene(event)
+
+    assert client.notice() == f"kiosk {event.pk}:2"
+    assert killed not in backends()
 
 
 @live
@@ -404,38 +449,45 @@ def test_a_run_of_failed_reads_is_logged_once(event, server, monkeypatch, caplog
     wait_until(lambda: len(failures) == 3)
     apply_scene(event)
 
-    assert client.notice() == ("kiosk", f"{event.pk}:2")
+    assert client.notice() == f"kiosk {event.pk}:2"
     failures.clear()
     wait_until(lambda: len(failures) == 3)
     messages = [r.getMessage() for r in caplog.records if r.name == "kiosks.stream"]
     assert messages == ["events: a read failed; trying again"] * 2
 
 
+def backends() -> dict[int, str]:
+    """The last query of each connection to the test's Postgres database."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pid, query FROM pg_stat_activity WHERE datname = current_database()"
+        )
+        return dict(cursor.fetchall())
+
+
 @live
 def test_five_streams_hold_one_connection_on_postgres(event, server):
+    """The reader's. A view's own ends a moment after its stream begins, so
+    the count is waited for."""
     if connection.vendor != "postgresql":
         pytest.skip("SQLite lists no connections")
-    coordinator = Client()
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pid FROM pg_stat_activity")
-        before = {pid for (pid,) in cursor}
-    name = "RaceCoordinator"
+    coordinator, name = Client(), "RaceCoordinator"
     coordinator.post("/login/", {"name": name, "password": PASSWORDS[name]})
     session = coordinator.cookies[settings.SESSION_COOKIE_NAME]
+    before = backends()
+
+    def opened() -> list[str]:
+        return [query for pid, query in backends().items() if pid not in before]
 
     clients = [server(Cookie=f"{settings.SESSION_COOKIE_NAME}={session.value}")]
     clients += [server() for _ in range(4)]
     for client in clients:
         client.tokens()
+    wait_until(lambda: len(opened()) == 1)
 
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT pid, query FROM pg_stat_activity WHERE datname = current_database()"
-        )
-        new = {pid: query for pid, query in cursor if pid not in before}
-    assert len(new) == 1
-    (query,) = new.values()
+    (query,) = opened()
     assert "core_sitestate" in query or "kiosks_topic" in query
+    assert stream.HUB._open == len(clients) == 5
 
 
 # ----- the constants -----
@@ -456,4 +508,4 @@ def test_a_script_with_no_django_reads_the_limit():
         check=True,
     )
 
-    assert found.stdout.split() == [str(stream_limits.MAX_STREAMS), "False"]
+    assert found.stdout == f"{stream_limits.MAX_STREAMS} False\n"

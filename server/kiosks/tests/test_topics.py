@@ -6,11 +6,12 @@ leaves the version as it was. `ui/tests/test_event_stream.py` tests the
 stream that reads the versions."""
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import timedelta
 
 import pytest
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from django.utils import timezone
 
@@ -23,8 +24,9 @@ from kiosks import topics
 from kiosks.models import Kiosk, Scene, Topic
 from kiosks.topics import KIOSK, RACE
 from legacy_api.tests.conftest import post
+from legacy_api.tests.test_race_control_concurrency import concurrent, in_threads
+from legacy_api.tests.test_read_only_event import rows
 from racing.models import HeatLane, TimerStatus
-from racing.services import audit
 from roster.models import Racer
 from ui.tests.race import add_racers, race_setup, run_heat, scheduled
 
@@ -205,22 +207,98 @@ def test_a_committed_change_bumps_its_topic(client, event, racing, topic, site):
     assert version(event, topic) > before
 
 
+class CommitRefused(DatabaseError):
+    pass
+
+
+@contextmanager
+def before_each_commit(look):
+    """Calls `look` with the statements of each transaction inside, as it is
+    about to commit. A test runs in a transaction of its own, so each is a
+    savepoint there. A statement outside them is a transaction of its own."""
+    open = []
+
+    def watch(execute, sql, params, many, context):
+        if sql.startswith("SAVEPOINT "):
+            open.append((f"RELEASE {sql}", []))
+        elif open and sql == open[-1][0]:
+            _, statements = open.pop()
+            if open:
+                open[-1][1].extend(statements)
+            else:
+                look(statements)
+        elif open:
+            open[-1][1].append((sql, params))
+        elif "SAVEPOINT" not in sql:
+            look([(sql, params)])
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(watch):
+        yield
+
+
+def is_bump(statement, topic: str) -> bool:
+    sql, params = statement
+    return sql.startswith(("UPDATE", "INSERT")) and (
+        "kiosks_topic" in sql and topic in params
+    )
+
+
 @each_site
-def test_a_change_that_rolls_back_leaves_its_topic(
-    client, event, racing, topic, site, monkeypatch
-):
-    """The audit's own transaction follows the change's (D26) and refuses to
-    run inside this test's, so it is left out."""
-    monkeypatch.setattr(audit, "write", lambda *args: None)
+def test_a_change_that_rolls_back_leaves_its_topic(client, event, racing, topic, site):
+    """The transaction that bumps the topic fails as it commits, and takes
+    the whole change with it."""
     change = site(client, event, racing)
-    before = version(event, topic)
+    before = rows(event)
+    refused = []
 
-    with transaction.atomic():
+    def refuse(statements):
+        if any(is_bump(s, topic) for s in statements):
+            refused.append(statements)
+            raise CommitRefused
+
+    # The dashboard's view raises it, and `action.php` answers a failure,
+    # which the site's own checks do not take.
+    with before_each_commit(refuse), suppress(CommitRefused, AssertionError, KeyError):
         change()
-        assert version(event, topic) > before
-        transaction.set_rollback(True)
 
-    assert version(event, topic) == before
+    assert len(refused) == 1
+    assert rows(event) == before
+
+
+@each_site
+def test_each_bump_comes_under_the_race_state_lock(client, event, racing, topic, site):
+    if connection.vendor != "postgresql":
+        pytest.skip("SQLite locks no row: BEGIN IMMEDIATE takes the whole database")
+    change = site(client, event, racing)
+    committed = []
+
+    with before_each_commit(committed.append):
+        change()
+
+    bumping = [t for t in committed if any(is_bump(s, topic) for s in t)]
+    assert bumping
+    for statements in bumping:
+        first = next(n for n, s in enumerate(statements) if is_bump(s, topic))
+        assert any(
+            'FROM "core_racestate"' in sql and sql.endswith("FOR UPDATE")
+            for sql, _ in statements[:first]
+        )
+
+
+@concurrent
+def test_eight_first_bumps_at_once_make_one_row(event):
+    """Each would create the row that an event from before the table lacks.
+    The lock makes them take turns."""
+    Topic.objects.filter(event=event).delete()
+
+    def change():
+        with transaction.atomic():
+            lock_race_state(event.pk)
+
+    in_threads(*[change] * 8)
+
+    assert version(event, RACE) == 8
 
 
 # ----- what sends no notice -----
@@ -240,11 +318,16 @@ def topic_writes():
         yield touched
 
 
-def test_a_kiosk_s_own_poll_writes_no_topic(client, event, racing):
+@pytest.mark.parametrize("address", ["K1", "K2"], ids=["known", "new"])
+def test_a_kiosk_s_own_poll_writes_no_topic(client, event, racing, address):
+    """Not when it takes its pending reload, or adds itself, either."""
+    Kiosk.objects.filter(event=event).update(reload_requested=True)
     with topic_writes() as writes:
-        response = client.get("/action.php?query=poll.kiosk&address=K1")
+        client.get(f"/action.php?query=poll.kiosk&address={address}")
 
-    assert json.loads(response.content)["kiosk-setting"]["name"] == "Main"
+    kiosk = Kiosk.objects.get(event=event, address=address)
+    assert kiosk.last_contact is not None
+    assert not kiosk.reload_requested
     assert writes == []
 
 
@@ -281,8 +364,34 @@ def test_a_malfunction_that_needed_a_reset_is_the_same_trouble(client, event, ra
     assert writes == []
 
 
-def test_the_end_of_a_malfunction_with_no_message_sends_a_notice(client, event, racing):
+def test_a_malfunction_that_ran_out_and_comes_back_sends_a_notice(
+    client, event, racing
+):
+    """The polls stopped showing it when it ran out, though the row still
+    holds it until the timer's next message."""
+    timer(client, "MALFUNCTION&detectable=0&error=Gate+stuck")
+    TimerStatus.objects.filter(event=event).update(
+        malfunction_expires_at=timezone.now() - timedelta(seconds=5)
+    )
+    with topic_writes() as writes:
+        timer(client, "MALFUNCTION&detectable=0&error=Gate+stuck")
+
+    assert len(writes) == 1
+
+
+def test_a_malfunction_with_no_message_sends_a_notice(client, event, racing):
     """Only whether an expiry is set tells the rows before and after apart."""
+    with topic_writes() as writes:
+        timer(client, "MALFUNCTION&detectable=0&error=")
+
+    row = TimerStatus.objects.get(event=event)
+    assert row.state == TimerStatus.State.STAGING
+    assert row.malfunction_message == ""
+    assert len(writes) == 1
+
+
+def test_a_heartbeat_after_a_malfunction_ran_out_sends_a_notice(client, event, racing):
+    """No message went out when it did, since nothing was written then."""
     TimerStatus.objects.filter(event=event).update(
         malfunction_expires_at=timezone.now() - timedelta(seconds=5)
     )
@@ -348,7 +457,8 @@ def test_one_raced_heat_bumps_race_five_times(client, event, racing):
     started = version(event, RACE)
     timer(client, "FINISHED&lane1=3.1&lane2=3.2&lane3=3.3&lane4=3.4")
 
-    assert (started - before, version(event, RACE) - started) == (1, 4)
+    assert started - before == 1
+    assert version(event, RACE) - started == 4
 
 
 # ----- the rows and the tokens -----
@@ -390,9 +500,37 @@ def test_the_first_bump_of_an_event_with_no_rows_changes_the_token(event):
     assert after == {KIOSK: before[KIOSK], RACE: f"{event.pk}:1"}
 
 
+@concurrent
+def test_the_migration_leaves_an_event_that_can_bump_and_reset(event):
+    """An event from before the table has no rows after it, and a token of
+    each topic all the same. A change and then a reset give new ones."""
+
+    def migrate(*targets):
+        executor = MigrationExecutor(connection)
+        executor.migrate(targets or executor.loader.graph.leaf_nodes())
+
+    migrate(("kiosks", "0002_params_as_text"))
+    assert Topic._meta.db_table not in connection.introspection.table_names()
+    migrate()
+    seen = [topics.current_tokens()]
+    assert not Topic.objects.exists()
+
+    with transaction.atomic():
+        lock_race_state(event.pk)
+    seen.append(topics.current_tokens())
+    reset_event(event)
+    seen.append(topics.current_tokens())
+
+    assert seen[0] == {KIOSK: f"{event.pk}:0", RACE: f"{event.pk}:0"}
+    assert seen[1] == {KIOSK: f"{event.pk}:0", RACE: f"{event.pk}:1"}
+    assert seen[2][KIOSK] != seen[1][KIOSK]
+    assert seen[2][RACE] not in (seen[0][RACE], seen[1][RACE])
+
+
 def test_a_reset_leaves_another_event_s_topics(event):
     other = EventFactory()
 
     reset_event(event)
 
-    assert (version(other, KIOSK), version(other, RACE)) == (1, 1)
+    assert version(other, KIOSK) == 1
+    assert version(other, RACE) == 1

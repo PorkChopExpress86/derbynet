@@ -76,6 +76,10 @@ class Hub:
             while True:
                 began = time.monotonic()
                 try:
+                    if failing:
+                        # A lost connection fails every query until it is
+                        # closed, and the close can fail too.
+                        connection.close()
                     tokens = topics.current_tokens()
                 except Exception:
                     # Whatever it is: a dead reader leaves each stream alive
@@ -83,8 +87,6 @@ class Hub:
                     if not failing:
                         logger.exception("events: a read failed; trying again")
                     failing = True
-                    # A lost connection fails every query until it is closed.
-                    connection.close()
                 else:
                     failing = False
                     with self._woken:

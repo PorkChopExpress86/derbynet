@@ -290,6 +290,9 @@ def handle_message(
         timer = TimerState.read(row, now)
         timed_out = time_out(event, row, timer, now) if timer.timed_out else None
         was, shown = row.state, _shown(row)
+        # The polls stopped showing it by the clock, with no notice, so any
+        # message sends one: it ends the malfunction or starts another (#818).
+        ran_out = timer.malfunction_expires_at != row.malfunction_expires_at
         message = _text(fields.get("message"))
         msg = _Message(
             event,
@@ -327,7 +330,7 @@ def handle_message(
         _after(msg)
         timer.store(row, now, renew=True)
         row.save(update_fields=[*_STATE_FIELDS, *_IDENTITY_FIELDS])
-        if _shown(row) != shown:
+        if ran_out or _shown(row) != shown:
             topics.bump(race, topics.RACE)
         if timer.state != was:
             msg.records.append(audit.timer_state_changed(_ref(race), was, timer.state))
