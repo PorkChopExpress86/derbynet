@@ -102,6 +102,10 @@ Plug the timer into a computer, and connect it with the browser timer. [Timer op
 
 A kiosk is any screen that shows the race: a TV, a projector, a second monitor. On that screen's browser, open `/kiosk.php`, or "Be a Kiosk" on the login page. No login is needed. Each kiosk appears on the Kiosk Dashboard.
 
+Use one browser for each kiosk screen. When the server's address starts with `http://`, open at most five kiosk pages in one browser, counting its tabs and windows together. An address that starts with `https://` did not show this limit.
+
+About 20 seconds after a sixth opens, the kiosks show "Lost contact with the server: 0 (likely timeout). Trying again." No page of the server loads in that browser. A race dashboard already open there stops updating, and does not say so. Close one kiosk page, and the other kiosks and the dashboard come back within a few seconds. Reloading a kiosk page does not help, and neither does opening another page of the server in its tab: that waits too. The cause is that a browser opens only six connections at a time to a server on `http://`, and each open kiosk page keeps one.
+
 ![The Kiosk Dashboard on a phone](img/running-a-race/kiosks.png)
 
 Tap a kiosk's "Name" and pick a name, such as Main. The scenes reach only named kiosks. A scene, such as Welcome or Racing, sets the page of every named kiosk at once. "Page" sets one kiosk's page by hand.

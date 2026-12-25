@@ -121,7 +121,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 
 - The built-in kiosk pages are rebuilt with new looks and animations (ADR-10, D10, D62, D66).
 - Kiosks switch scene together, within a second of the change (D21, ADR-15). A kiosk that misses the change shows it up to 5 seconds later, as PHP's kiosks do.
-- Open at most five kiosk pages in one browser, counting its tabs and windows together, when the address starts with `http://`. With a sixth, no page of the server loads in that browser any more, the race dashboard included.
+- Open at most five kiosk pages in one browser, counting its tabs and windows together, when the address starts with `http://`. With a sixth, no page of the server loads in that browser, the race dashboard included, until you close one.
 - The kiosk dashboard shows a thumbnail of each kiosk's page (D84).
 - On the kiosk dashboard, the timer status card and the photo racer list, a tap that spans a refresh still taps its button (D102, D125, D156).
 - On the kiosk dashboard, focus stays on the control after a refresh, and a held Enter taps its button once (D126, D127). A held Space taps on release only when released within one poll interval, and taps nothing after a longer hold (D131).
