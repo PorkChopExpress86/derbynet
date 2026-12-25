@@ -2,16 +2,17 @@
 // no camera or serial port (#873): the timer's no-serial page, the replay
 // page and the Remote Camera page.
 //
-// The code is in a file of its own, and the replay pages load it after
-// video-device-picker.js, for the browser that still holds the scripts of an
-// older server: static files carry no version, so it can go on using those,
-// and an old picker brings a show_no_camera_warning() of its own, which this
-// one replaces
-// (test_https_links.py::test_the_link_is_right_beside_a_picker_from_before).
+// The replay pages load this file after video-device-picker.js, which has a
+// show_no_camera_warning() too. Both stand there on purpose until static files
+// carry a version (#903): a browser goes on using the files it holds from
+// another version of the server. After an update, a page may get an old picker,
+// and the function here replaces its. After a return to an older server, a page
+// may get the picker of this one, and it never asks for this file
+// (test_https_links.py::test_the_picker_alone_still_links_to_https).
 'use strict';
 
-// The port DERBYNET_HTTPS_PORT publishes, from this script's own tag.
-var HTTPS_PORT = document.currentScript.dataset.httpsPort;
+// The port DERBYNET_HTTPS_PORT publishes, from this script's own tag, or 443.
+var HTTPS_PORT = document.currentScript.dataset.httpsPort || '443';
 
 // `path` over https on the host name this page was opened by, with no port
 // when it is 443.

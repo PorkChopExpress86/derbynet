@@ -125,3 +125,21 @@ function stop_stream(video) {
   }
   video.srcObject = null;
 }
+
+// The no-camera warning: the browser gives no camera to a page that is not
+// a secure context, so plain http:// links to the https:// address, as
+// replay.php:244-247 and camera.php:65-68 do.
+function show_no_camera_warning(warning) {
+  warning.hidden = false;
+  if (window.location.protocol == 'http:') {
+    var https_url = 'https://' + window.location.hostname + window.location.pathname;
+    var p = document.createElement('p');
+    p.append('You may need to switch to ');
+    var a = document.createElement('a');
+    a.href = https_url;
+    a.textContent = https_url;
+    a.className = 'font-medium text-accent underline underline-offset-2';
+    p.appendChild(a);
+    warning.appendChild(p);
+  }
+}

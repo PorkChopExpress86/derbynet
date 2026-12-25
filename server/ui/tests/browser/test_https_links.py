@@ -22,35 +22,28 @@ PAGES = {
 }
 
 
-# The warning as video-device-picker.js had it before #873, for a browser that
-# holds that file.
-OLD_WARNING = """
-function show_no_camera_warning(warning) {
-  warning.hidden = false;
-  if (window.location.protocol == 'http:') {
-    var https_url = 'https://' + window.location.hostname + window.location.pathname;
-    var a = document.createElement('a');
-    a.href = https_url;
-    a.textContent = https_url;
-    warning.appendChild(a);
-  }
-}
-"""
-
-
-def at(page, live_server, root: str) -> None:
+def at(page, live_server, root: str, without: str | None = None) -> list[int]:
     """The live server's pages under `root` too, an address with or without a
     path, each request sent on with the host and the scheme a proxy there
-    passes, and the context's session."""
+    passes, and the context's session. `without` is a pattern to take out of
+    each page; the list it returns gets the number taken out."""
+    taken = []
     scheme, _, rest = root.partition("://")
     passed = {"host": rest.partition("/")[0], "x-forwarded-proto": scheme}
 
-    def answer(route):
+    def pass_on(route):
         url = route.request.url.replace(root, live_server.url, 1)
         headers = {**route.request.headers, **passed}
-        route.fulfill(response=route.fetch(url=url, headers=headers))
+        answer = route.fetch(url=url, headers=headers)
+        if without and route.request.resource_type == "document":
+            body, count = re.subn(without, "", answer.text())
+            taken.append(count)
+            route.fulfill(response=answer, body=body)
+        else:
+            route.fulfill(response=answer)
 
-    page.route(re.compile(re.escape(root) + "/"), answer)
+    page.route(re.compile(re.escape(root) + "/"), pass_on)
+    return taken
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -95,32 +88,35 @@ def test_the_link_keeps_the_path_the_server_is_under(
 
 
 @pytest.mark.parametrize("name", ["replay", "camera"])
-def test_the_link_is_right_beside_a_picker_from_before(
-    settings, login, live_server, name
-):
-    """A browser goes on using a static file it holds from an older server, so
-    a page can load the old video-device-picker.js. The page's own warning is
-    drawn once, with the port, and the script goes on past it."""
+def test_the_picker_alone_still_links_to_https(settings, login, live_server, name):
+    """After a return to an older server, its pages do not ask for
+    https-link.js, and a browser may hold this server's
+    video-device-picker.js. The page then warns as the older server's did, with
+    no port, and its script goes on past the warning."""
     settings.HTTPS_PORT = 8443
     path, place, linked = PAGES[name]
     page = login("RaceCoordinator")
-    at(page, live_server, f"http://{IPV6}:8088")
-
-    served = []
-
-    def old_picker(route):
-        served.append(route.request.url)
-        answer = route.fetch(url=f"{live_server.url}/static/ui/video-device-picker.js")
-        route.fulfill(response=answer, body=answer.text() + OLD_WARNING)
-
-    page.route(re.compile(r"/video-device-picker\.js$"), old_picker)
+    tag = r'<script src="[^"]*/https-link\.js"[^>]*></script>'
+    taken = at(page, live_server, f"http://{IPV6}:8088", without=tag)
     page.goto(f"http://{IPV6}:8088{path}")
-    links = page.locator(place).get_by_role("link")
-    expect(links).to_have_count(1)
-    expect(links).to_have_attribute("href", f"https://{IPV6}:8443{linked}")
-    assert served == [f"http://{IPV6}:8088/static/ui/video-device-picker.js"]
+    expect(page.locator(place).get_by_role("link")).to_have_attribute(
+        "href", f"https://{IPV6}{linked}"
+    )
     if name == "replay":
         expect(page.locator("#device-picker")).to_have_text("Remote Camera")
+    assert taken == [1]
+
+
+def test_a_tag_with_no_port_gives_a_link_with_none(settings, login, live_server):
+    settings.HTTPS_PORT = 8443
+    page = login("RaceCoordinator")
+    port = r' data-https-port="8443"'
+    taken = at(page, live_server, f"http://{IPV6}:8088", without=port)
+    page.goto(f"http://{IPV6}:8088/timer/no-serial/")
+    expect(page.locator("[data-not-secure] a")).to_have_attribute(
+        "href", f"https://{IPV6}/timer.php"
+    )
+    assert taken == [1]
 
 
 @pytest.mark.parametrize("name", PAGES)
