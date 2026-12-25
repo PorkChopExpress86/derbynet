@@ -574,9 +574,11 @@ Each kiosk page opens one `EventSource` on the URL in its `kiosk_config`. A page
 - A `race` notice that finds a content poll out makes it run once more when its reply is in, since that reply may have been read before the change. However many notices come meanwhile, it runs once more.
 - Each poll of the slideshow shows the next slide, so it registers with `Kiosk.poll(fetch, ms, mode, {notices: false})` and no notice runs it.
 - Now racing holds its polls through a replay, those a notice asks for too (D137). The other pages go on (D140).
+- A notice asks for the kiosk's setting beside the 5 s timer, so two `poll.kiosk` requests can be out at once. The page takes no reply that was asked for before one it took already.
+- Please check in used to refresh every 30 s alone, and now does at each `race` notice too. A reply that changes nothing leaves the page alone, and in one that does only a name that was not there fades in.
 - A standings kiosk that already shows its list does not refresh it when a result changes (D178). It has no content poll for a notice to run.
 - The first token of each topic after each connection counts as a change, whatever it says, so nothing written while the page was not connected is missed. The browser reconnects a stream that dropped by itself. It gives up on an answer that is no stream, such as the 204, the 503 or nginx's 502, and the page then opens a new one 5 to 10 s later, at random, so that ten kiosks do not come back together. It shows no lost-contact banner for that, and polls on.
-- Over plain HTTP/1.1 a browser opens at most six connections to one host, and each open kiosk window holds one for its stream. With six windows open, a seventh page of the server does not load in that browser (Chromium and WebKit, the probe in #820's PR), so give each kiosk a browser of its own, as a kiosk laptop has.
+- Over plain HTTP/1.1 a browser opens at most six connections to one host, and each open kiosk window holds one for its stream. Five windows of one browser work. With a sixth, nothing else gets through: none of the six polls any more, most show the lost-contact banner, and no other page of the server loads in that browser (Chromium and WebKit, the probe in #820's PR). So give each kiosk a browser of its own, as a kiosk laptop has. Over https through Caddy the browsers speak HTTP/2, and twelve windows streamed at once.
 
 ## The replay page and the remote camera (#53)
 

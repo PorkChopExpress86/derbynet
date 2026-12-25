@@ -2,12 +2,13 @@
 poll at once, so three kiosks switch scene together (D21, ADR-15), and with
 the stream blocked its polls go on as before.
 
-Two tests time a scene switch on the page's own clock. The others pause it
-before the page loads, so none of the page's timers runs and only a notice,
+Two tests time a scene switch, with the test's clock. The others pause the
+page's before it loads, so none of the page's timers runs and only a notice,
 or the reply to an earlier poll, can have sent a request. Most hear the live
 server's stream; a stand-in stream (`answer_the_stream`) says what the server
 says only in a rare case, such as the same token twice."""
 
+import json
 import time
 from datetime import datetime
 
@@ -17,11 +18,12 @@ from playwright.sync_api import expect
 
 from core.services import KIOSK_NAMES
 from kiosks.models import Kiosk, Scene
+from kiosks.services import assign
 from racing.services import heats
 from roster.models import Racer
 from roster.services.racers import pass_racer
-from ui.tests.browser.helpers import pause_clock_at, post_message
-from ui.tests.browser.test_kiosk_pages import day, open_kiosk  # noqa: F401
+from ui.tests.browser.helpers import pause_clock_at, post_message, wait_until
+from ui.tests.browser.test_kiosk_pages import ADDRESS, day, open_kiosk  # noqa: F401
 from ui.tests.roles import PASSWORDS
 
 pytestmark = pytest.mark.sizes("desktop", reason="a kiosk is a TV")
@@ -160,7 +162,7 @@ def test_three_kiosks_switch_scene_together_within_1_s(page, three_kiosks):
     switch = three_kiosks()
     # The first token each hears sends a kiosk poll, which could bring the
     # scene too, were it still out.
-    wait_for(page, lambda: len(answered) == len(KIOSK_NAMES), "the first polls")
+    wait_until(page, lambda: len(answered) == len(KIOSK_NAMES), "the first polls")
     for tab in page.context.pages:
         # one read: the page starts its kiosk poll as its document is parsed.
         assert tab.evaluate("stretched") == 1
@@ -180,6 +182,7 @@ def test_three_kiosks_with_the_stream_blocked_switch_within_one_poll(
     poll's reply, the reload and the new page."""
     page_errors.allow(r"^request failed: \S+/events\?\S+ ")
     page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
     page.context.route(EVENTS, lambda route: route.abort())
     switch = three_kiosks()
 
@@ -200,18 +203,10 @@ def asked(page, path) -> list[str]:
     return urls
 
 
-def wait_for(page, true, what):
-    """Wait until `true()` holds, handling Playwright's events."""
-    end = time.monotonic() + 30
-    while not true():
-        assert time.monotonic() < end, f"{what} not within 30 s"
-        page.wait_for_timeout(20)
-
-
 def exactly(page, urls, count):
     """`urls` comes to `count` requests, and to no more while the test
     watches."""
-    wait_for(page, lambda: len(urls) >= count, f"{count} requests")
+    wait_until(page, lambda: len(urls) >= count, f"{count} requests")
     page.wait_for_timeout(WATCH_MS)
     assert len(urls) == count, urls
 
@@ -224,19 +219,25 @@ def notices(*said) -> dict:
     return {"content_type": "text/event-stream", "body": f"retry: 100\n\n{body}"}
 
 
-def answer_the_stream(page, *answers) -> list[str]:
-    """Answer the page's requests for `/events` with `answers` in turn, each
-    `route.fulfill`'s arguments, and never answer the ones after. Returns the
-    URL of each, as they come."""
-    urls = []
+@pytest.fixture
+def answer_the_stream(page, page_errors):
+    """`answer_the_stream(*answers)` answers the page's requests for
+    `/events` with `answers` in turn, each `route.fulfill`'s arguments, and
+    never the ones after. It returns the URL of each, as they come."""
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
 
-    def answer(route):
-        urls.append(route.request.url)
-        if len(urls) <= len(answers):
-            route.fulfill(**answers[len(urls) - 1])
+    def start(*answers):
+        urls = []
 
-    page.route(EVENTS, answer)
-    return urls
+        def answer(route):
+            urls.append(route.request.url)
+            if len(urls) <= len(answers):
+                route.fulfill(**answers[len(urls) - 1])
+
+        page.route(EVENTS, answer)
+        return urls
+
+    return start
 
 
 @pytest.fixture
@@ -266,7 +267,7 @@ def change(page, event, day):  # noqa: F811
         before = heard(page, "race")
         racer = next(waiting)
         pass_racer(racer, False)
-        wait_for(page, lambda: heard(page, "race") > before, "the notice")
+        wait_until(page, lambda: heard(page, "race") > before, "the notice")
         return f"{racer.last_name}, {racer.first_name}"
 
     return turn_back
@@ -289,7 +290,7 @@ class Held:
         self._reply = route.fetch()
 
     def wait(self):
-        wait_for(self._page, lambda: self._reply is not None, "the held reply")
+        wait_until(self._page, lambda: self._reply is not None, "the held reply")
 
     def release(self):
         self._route.fulfill(response=self._reply)
@@ -325,16 +326,24 @@ def test_a_page_opens_one_stream_of_what_it_polls_for(page, event, day, url, top
     [("kiosk", KIOSK_POLL, CHECK_IN), ("race", CHECK_IN, KIOSK_POLL)],
     ids=["kiosk", "race"],
 )
-def test_a_notice_runs_its_own_polls_alone(page, event, day, topic, runs, leaves):  # noqa: F811
+def test_a_notice_runs_its_own_polls_alone(
+    page,
+    event,
+    day,  # noqa: F811
+    answer_the_stream,
+    topic,
+    runs,
+    leaves,
+):
     """The first token a page hears counts as a change, so nothing written
     between its render and its connection is missed: a `kiosk` one runs the
     kiosk poll, and a `race` one the content poll."""
     ran, left = asked(page, runs), asked(page, leaves)
-    streams = answer_the_stream(page, notices(f"{topic} 1:1"))
+    streams = answer_the_stream(notices(f"{topic} 1:1"))
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
 
     # The browser asks for the next stream once it has given the page this one.
-    wait_for(page, lambda: len(streams) == 2, "the second stream")
+    wait_until(page, lambda: len(streams) == 2, "the second stream")
     exactly(page, ran, 1)
 
     assert left == []
@@ -350,9 +359,16 @@ def test_a_notice_runs_its_own_polls_alone(page, event, day, topic, runs, leaves
     ],
     ids=["the-same", "a-reset", "an-older-event"],
 )
-def test_a_token_that_differs_is_a_change_larger_or_not(page, event, day, said, polls):  # noqa: F811
+def test_a_token_that_differs_is_a_change_larger_or_not(
+    page,
+    event,
+    day,  # noqa: F811
+    answer_the_stream,
+    said,
+    polls,
+):
     content = asked(page, CHECK_IN)
-    answer_the_stream(page, notices(*said))
+    answer_the_stream(notices(*said))
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
 
     exactly(page, content, polls)
@@ -442,7 +458,7 @@ def test_a_poll_that_waits_after_each_reply_runs_once_more_too(
     for heat in (2, 3):
         before = heard(page, "race")
         heats.select_heat(event, round_id=day["Lions"].pk, heat=heat, now_racing=True)
-        wait_for(page, lambda n=before: heard(page, "race") > n, "the notice")
+        wait_until(page, lambda n=before: heard(page, "race") > n, "the notice")
         held.wait()
     exactly(page, content, 3)
 
@@ -450,6 +466,92 @@ def test_a_poll_that_waits_after_each_reply_runs_once_more_too(
 
     expect(page.locator('tr.k-current[data-heat$="_3"]')).to_have_count(1)
     exactly(page, content, 4)
+
+
+@pytest.mark.usefixtures("paused")
+def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event):
+    """A notice asks beside a kiosk poll that is still out, so the reply read
+    first can come last. The page goes on taking the ones after."""
+
+    def say(title):
+        assign(event, ADDRESS, params=json.dumps({"title": title, "content": "a"}))
+
+    kiosk = asked(page, KIOSK_POLL)
+    title = page.locator("[data-qr-title]")
+    open_kiosk(page, event, "kiosks/qrcode.kiosk", '{"title":"One","content":"a"}')
+    exactly(page, kiosk, 1)
+    held = Held(page, KIOSK_POLL)
+    say("Two")
+    held.wait()
+    say("Three")
+    expect(title).to_have_text("Three")
+
+    held.release()
+
+    page.wait_for_timeout(WATCH_MS)
+    expect(title).to_have_text("Three")
+    say("Four")
+    expect(title).to_have_text("Four")
+
+
+# ----- the check-in list, which used to refresh every 30 s alone -----
+
+# Each animation the page starts, as "<its name> <the text it moves>".
+ANIMATED = """window.animated = [];
+addEventListener('animationstart', (e) =>
+  animated.push(`${e.animationName} ${e.target.textContent}`), true);"""
+
+
+@pytest.mark.usefixtures("paused")
+@pytest.mark.parametrize("waiting", [2, 0], ids=["two-to-come", "all-in"])
+def test_a_notice_that_changes_no_name_leaves_the_check_in_page_alone(
+    page,
+    event,
+    day,  # noqa: F811
+    waiting,
+):
+    """A race sends one for each heat. What the page showed fades in once, as
+    it loads, and is not drawn again."""
+    late = Racer.objects.filter(event=event).order_by("car_number")[:waiting]
+    for racer in late:
+        pass_racer(racer, False)
+    fades = [f"k-fade {r.last_name}, {r.first_name}" for r in late]
+    content = asked(page, CHECK_IN)
+    page.add_init_script(ANIMATED)
+    open_kiosk(page, event, "kiosks/please-check-in.kiosk")
+    exactly(page, content, 1)
+    page.evaluate(
+        "() => { window.drawn ="
+        " document.querySelector('[data-check-in] li, [data-all-in]'); }"
+    )
+
+    for heat in (2, 3):
+        heats.select_heat(event, round_id=day["Lions"].pk, heat=heat, now_racing=True)
+        exactly(page, content, heat)
+
+    # one read: the last reply has been in for WATCH_MS.
+    assert page.evaluate("drawn.isConnected")
+    # one read: as above, and it lists every animation from the load on.
+    assert page.evaluate("animated") == (fades or ["k-rise "])
+
+
+@pytest.mark.usefixtures("paused")
+def test_only_a_name_new_to_the_check_in_list_fades_in(page, event, day, change):  # noqa: F811
+    page.add_init_script(ANIMATED)
+    names = page.locator("[data-wanted] li")
+    open_kiosk(page, event, "kiosks/please-check-in.kiosk")
+    first, second = change(), change()
+    expect(names).to_have_text([first, second])
+
+    third = change()
+    expect(names).to_have_text([first, second, third])
+    pass_racer(Racer.objects.filter(event=event).order_by("car_number")[0], True)
+    expect(names).to_have_text([second, third])
+
+    page.wait_for_timeout(WATCH_MS)
+    # one read: every animation the page started.
+    faded = [each for each in page.evaluate("animated") if "k-fade" in each]
+    assert faded == [f"k-fade {name}" for name in (first, second, third)]
 
 
 # ----- a replay -----
@@ -505,7 +607,7 @@ def test_a_slideshow_keeps_its_slide_through_three_notices(page, event, day, cha
     alone runs it, and the nudge."""
     slides = asked(page, "query=slide.next")
     open_kiosk(page, event, "kiosks/slideshow.kiosk")
-    wait_for(page, lambda: heard(page, "race") == 1, "the first token")
+    wait_until(page, lambda: heard(page, "race") == 1, "the first token")
     for _ in range(3):
         change()
     assert heard(page, "race") == 4
@@ -521,17 +623,22 @@ def test_a_slideshow_keeps_its_slide_through_three_notices(page, event, day, cha
 
 
 @pytest.mark.usefixtures("paused")
-def test_a_stream_the_browser_reopens_brings_one_poll_of_each(page, event, day):  # noqa: F811
+def test_a_stream_the_browser_reopens_brings_one_poll_of_each(
+    page,
+    event,
+    day,  # noqa: F811
+    answer_the_stream,
+):
     """A stream that dropped comes back by itself, with the tokens it had:
     a change made in between brought no notice, so the page asks whatever
     they say (ADR-15). The page opens none of its own beside it, not even
     once 10 s have gone by."""
     kiosk, content = asked(page, KIOSK_POLL), asked(page, CHECK_IN)
     same = notices("kiosk 1:4", "race 1:9")
-    streams = answer_the_stream(page, same, same)
+    streams = answer_the_stream(same, same)
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
 
-    wait_for(page, lambda: len(streams) == 3, "the third stream")
+    wait_until(page, lambda: len(streams) == 3, "the third stream")
 
     exactly(page, content, 2)
     exactly(page, kiosk, 2)
@@ -547,6 +654,7 @@ def test_a_stream_that_ended_for_good_is_opened_again_5_to_10_s_later(
     page_errors,
     event,
     day,  # noqa: F811
+    answer_the_stream,
     random,
     after_ms,
 ):
@@ -560,7 +668,7 @@ def test_a_stream_that_ended_for_good_is_opened_again_5_to_10_s_later(
     page.add_init_script(f"Math.random = () => {random}")
     content = asked(page, CHECK_IN)
     said = notices("race 1:9")
-    streams = answer_the_stream(page, said, {"status": 204}, said)
+    streams = answer_the_stream(said, {"status": 204}, said)
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
     exactly(page, streams, 2)
     exactly(page, content, 1)

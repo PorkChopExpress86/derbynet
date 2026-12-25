@@ -773,13 +773,15 @@ STOP_SENDING = """(barrier) => {
 }"""
 
 # Keeps each `EventSource` a frame opens, for STOP_SENDING to close, and logs
-# an error for one the browser gave up on, as it does when the server answers
-# with no stream. The network events do not tell: Chromium ends a 204 as
-# finished, and WebKit fails any such answer as it fails a stream its page
-# left (`test_a_stream_the_server_refuses_is_a_page_error`, #820). Chromium
-# gives up on a stream as its frame moves on too, so the error waits for the
-# next task, which a document that has gone never runs
-# (`test_a_stream_a_frame_leaves_is_no_page_error`): a message's, since a
+# an error for one that ended, which the browser opens again
+# (`test_a_stream_the_server_ends_is_a_page_error`), and for one the browser
+# gave up on, as it does when the server answers with no stream
+# (`test_a_stream_the_server_refuses_is_a_page_error`, #820). The network
+# events do not tell: a stream that ended is a request that finished, and so
+# is a 204 in Chromium, and WebKit fails any such answer as it fails a stream
+# its page left. Chromium gives up on a stream as its frame moves on too, so
+# the error waits for the next task, which a document that has gone never
+# runs (`test_a_stream_a_frame_leaves_is_no_page_error`): a message's, since a
 # test may hold the page's timers still.
 KEEP_STREAMS = """(() => {
   const streams = window.__derbynetStreams = [];
@@ -788,9 +790,9 @@ KEEP_STREAMS = """(() => {
       super(...args);
       streams.push(this);
       this.addEventListener('error', () => {
-        if (this.readyState !== this.CLOSED) return;
+        const what = this.readyState === this.CLOSED ? 'refused' : 'ended';
         const {port1, port2} = new MessageChannel();
-        port1.onmessage = () => console.error(`event stream refused: ${this.url}`);
+        port1.onmessage = () => console.error(`event stream ${what}: ${this.url}`);
         port2.postMessage(null);
       });
     }

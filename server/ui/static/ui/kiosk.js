@@ -114,9 +114,17 @@
     });
   }
 
+  // A notice asks beside the 5 s timer, so two of these can be out at once.
+  // The page takes no reply that was asked for before one it took already.
+  var asked = 0;
+  var taken = 0;
+
   Kiosk.pollKiosk = function () {
     if (!config.address) return Promise.resolve();
+    var turn = ++asked;
     return Kiosk.action({query: 'poll.kiosk', address: config.address}).then(function (data) {
+      if (turn < taken) return;
+      taken = turn;
       if (data.cease) {
         location.href = config.home;
         return;

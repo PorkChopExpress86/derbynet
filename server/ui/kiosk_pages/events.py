@@ -24,8 +24,9 @@ def event_stream(request):
         )
     active_event(request)
     if not request.META.get("wsgi.multithread"):
-        # A stream would hold this worker, and every other request with it. An
-        # EventSource does not come back after a 204, so the page only polls.
+        # A stream would hold this worker, and every other request with it. The
+        # browser gives up on a 204, and the page polls on and asks again 5 to
+        # 10 s later (kiosk.js `listen()`).
         return HttpResponse(status=204)
     if request.method == "HEAD":
         response = HttpResponse(content_type=CONTENT_TYPE)

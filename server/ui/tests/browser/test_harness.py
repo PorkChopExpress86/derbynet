@@ -28,7 +28,7 @@ from ui.tests.browser.conftest import (
     font_config,
     stop_timers,
 )
-from ui.tests.browser.helpers import pause_clock_at
+from ui.tests.browser.helpers import pause_clock_at, wait_until
 from ui.tests.browser.renderer_guard import RendererGuard, renderers
 from ui.tests.browser.tab_closing import after_the_stop, at_the_server
 from ui.tests.event_streams import readers
@@ -1372,16 +1372,6 @@ def test_the_collection_hook_runs_the_harness_check():
     here = Path(conftest.__file__).parent
     with pytest.raises(pytest.UsageError, match=r"^test_b\.py::t lost "):
         conftest.pytest_collection_modifyitems([collected(here / "test_b.py", "page")])
-
-
-def wait_until(page, check, what):
-    """Wait until `check()` holds, reading Playwright's events every 20 ms,
-    for at most `InFlight.TIMEOUT_MS`."""
-    for _ in range(InFlight.TIMEOUT_MS // 20):
-        if check():
-            return
-        page.wait_for_timeout(20)
-    raise AssertionError(f"{what} not within {InFlight.TIMEOUT_MS} ms")
 
 
 class Sent:
@@ -2848,6 +2838,21 @@ def test_a_stream_the_server_refuses_is_a_page_error(page, page_errors, event, s
     page_errors.errors.clear()
 
 
+def test_a_stream_the_server_ends_is_a_page_error(page, page_errors, event):
+    """The network's own events say that the request finished."""
+    ends = {"content_type": "text/event-stream", "body": "retry: 60000\n\n"}
+    page.route(EVENTS, lambda route: route.fulfill(**ends))
+    page.goto("/login/")
+    with page.expect_console_message(lambda m: "event stream ended" in m.text):
+        page.evaluate(OPEN_STREAM)
+
+    origin = page.url.rsplit("/", 2)[0]
+    assert page_errors.errors == [
+        f"console: event stream ended: {origin}/events?topics=race"
+    ]
+    page_errors.errors.clear()
+
+
 def test_a_stream_the_network_drops_is_a_page_error(page, page_errors, event):
     page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
     page.route(EVENTS, lambda route: route.abort())
@@ -2859,9 +2864,12 @@ def test_a_stream_the_network_drops_is_a_page_error(page, page_errors, event):
 
     text = ABORT_TEXTS[engine(page)]["failed"]
     origin = page.url.rsplit("/", 2)[0]
-    failed = f"request failed: {origin}/events?topics=race {text}"
-    wait_until(page, lambda: page_errors.errors, "the page error")
-    assert page_errors.errors == [failed]
+    both = {
+        f"request failed: {origin}/events?topics=race {text}",
+        f"console: event stream ended: {origin}/events?topics=race",
+    }
+    wait_until(page, lambda: len(page_errors.errors) == 2, "the page errors")
+    assert set(page_errors.errors) == both
     page_errors.errors.clear()
 
 
@@ -2875,8 +2883,10 @@ def test_the_settle_closes_a_stream_and_opens_no_other(
         frame = frame_of(page, FRAMED)
     else:
         page.goto("/login/")
-    open_stream(frame)
     asked = streams_asked_for(page)
+    open_stream(frame)
+    before = [*asked]
+    assert before
 
     with page.expect_event("requestfailed", lambda r: "/events" in r.url):
         assert _settle(page) == []
@@ -2885,7 +2895,7 @@ def test_the_settle_closes_a_stream_and_opens_no_other(
     assert frame.evaluate(CLOSED)
     frame.evaluate(OPEN_STREAM)
     page.wait_for_timeout(300)
-    assert asked == []
+    assert asked == before
     page.in_flight.report_held()
     assert page_errors.errors == []
 
@@ -2894,8 +2904,10 @@ def test_close_tab_closes_a_stream_and_opens_no_other(page, event):
     page.goto("/login/")
     tab = page.context.new_page()
     tab.goto("/login/")
-    open_stream(tab)
     asked = streams_asked_for(page)
+    open_stream(tab)
+    before = [*asked]
+    assert before
     found = []
     close = tab.close
 
@@ -2910,7 +2922,7 @@ def test_close_tab_closes_a_stream_and_opens_no_other(page, event):
     close_tab(page, tab)
 
     assert found == [True]
-    assert asked == []
+    assert asked == before
     assert page.in_flight.closed_with == []
 
 
