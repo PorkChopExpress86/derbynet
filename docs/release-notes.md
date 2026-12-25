@@ -164,7 +164,6 @@ These answers on the legacy contract differ from the PHP server's.
 
 This section lists the work still open as these notes are written. The owner removes it at release.
 
-- In the Docker image the kiosks do not switch scene together yet: each one shows a change up to 5 seconds later (D21, ADR-15), ticket #819.
 - The upgrade guide for PHP users, with its snapshot path: ticket #789.
 - Apple's browsers: the iPhone check in ticket #299 (D88, D147), and the paths Playwright's WebKit run skips, on a real Safari, in ticket #569.
 - In ticket #52, the owner's look at every kiosk page on a real kiosk laptop, beside its recording (D170). In ticket #58, `derby-timer.jar` racing a heat against the container, a `GUNICORN_WORKERS` setting sized from the load run, and the developer set-up followed on a clean machine.

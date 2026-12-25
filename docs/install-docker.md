@@ -224,7 +224,7 @@ A server that already runs a web server or a proxy, such as Nginx Proxy Manager,
 - `DERBYNET_TRUSTED_PROXIES`: the address the proxy reaches the container from, so the server believes the proxy when it says a request came over HTTPS, and which client sent it (D118). For a proxy on the host, on Docker's default network, that address is `172.17.0.1`; `docker network inspect bridge` shows it. For a proxy in another container on a shared Docker network, it is that network's subnet, which `docker network inspect <network>` shows.
 - `DERBYNET_CSRF_TRUSTED_ORIGINS`: the site's HTTPS address, such as `https://derby.example.org`, so forms posted from it are taken.
 
-The server keeps a reply open at `/events`, or at `/my-derbynet/events` under a path, for as long as a client listens there for changes. No page listens yet (ADR-15). A proxy has to pass that reply on as it comes, without buffering, and must not give up on it when it is quiet: the server sends a line every 4 seconds then, so a read timeout has to be longer than that. nginx's own defaults do both, because the reply asks it not to buffer.
+The server keeps a reply open at `/events`, or at `/my-derbynet/events` under a path, for as long as a client listens there for changes, as each open kiosk page does (ADR-15). A proxy has to pass that reply on as it comes, without buffering, and must not give up on it when it is quiet: the server sends a line every 4 seconds then, so a read timeout has to be longer than that. nginx's own defaults do both, because the reply asks it not to buffer.
 
 None of these three proxies is tested by the project's checks (D107). The server uses no websockets yet, so the websocket settings below change nothing today.
 
