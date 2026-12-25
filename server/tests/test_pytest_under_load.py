@@ -661,9 +661,33 @@ def group_empty(pgid):
     return False
 
 
-def wait_until_empty(pgid, seconds=5):
-    """Wait until group `pgid` holds no process, for at most `seconds`."""
-    wait_until(lambda: group_empty(pgid), f"end of group {pgid}", seconds)
+def kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def end_group(pgid, seconds=5):
+    """Waits until group `pgid`, whose processes were told to end, is empty,
+    and after `seconds` kills what is left. A process that is ending has no
+    environment any more, so tools/kill_guard.py cannot tell that it is the
+    run's and refuses a signal to it, and tools/mutate.py reads a refusal as
+    a killed mutant (#891)."""
+    try:
+        wait_until(lambda: group_empty(pgid), f"end of group {pgid}", seconds)
+    except AssertionError:
+        kill_group(pgid)
+
+
+def end_run(run):
+    """Ends `run`, and what it left in its group once it has ended itself."""
+    try:
+        run.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        kill_group(run.pid)
+    else:
+        end_group(run.pid)
 
 
 def finish(tmp_path, *runs):
@@ -671,25 +695,21 @@ def finish(tmp_path, *runs):
     lets each stub and each stand-in hand-off end, those still waiting in
     the line too once they start, and `go-NAME` beside each `at-NAME` lets
     each run waiting in a pause go on; a run still going after the wait is
-    killed, and so is what a run that ended left in its group and did not
-    end in wait_until_empty()'s time. During it a process of the group may
-    be ending: its environment is gone, so tools/kill_guard.py cannot tell
-    that it is the run's and refuses the signal, and tools/mutate.py reads a
-    refusal as a killed mutant (#891)."""
+    killed. An error at one run, such as a refusal of tools/kill_guard.py, is
+    raised once end_run() has had every run."""
     for folder in tmp_path.iterdir():
         if folder.is_dir():
             (folder / "go").write_text("")
     for pause in list(tmp_path.glob("at-*")):
         (tmp_path / f"go-{pause.name[3:]}").write_text("")
+    errors = []
     for run in runs:
         try:
-            run.wait(timeout=90)
-            wait_until_empty(run.pid)
-        except subprocess.TimeoutExpired, AssertionError:
-            try:
-                os.killpg(run.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            end_run(run)
+        except BaseException as error:  # the guard's KillRefused is no Exception
+            errors.append(error)
+    if errors:
+        raise errors[0]
 
 
 def test_a_second_load_run_waits_for_the_first_and_names_it(tmp_path):
@@ -1263,12 +1283,17 @@ def environment(pid):
         return b""
 
 
+def start_run(*command):
+    """Starts `command` as finish() gets a run, in a session of its own. Its
+    stdin is a pipe that only this process holds open, so a `cat` that a
+    failed test leaves ends with the test run at the latest."""
+    return subprocess.Popen(command, stdin=subprocess.PIPE, start_new_session=True)
+
+
 def ended_run(*left):
-    """A run in a session of its own that has ended, and left the command
-    `left` in its group."""
-    run = subprocess.Popen(
-        ["bash", "-c", '"$@" &', "bash", *left], start_new_session=True
-    )
+    """A run that has ended, and left the command `left` in its group, with
+    the run's stdin."""
+    run = start_run("bash", "-c", '"$@" <&0 &', "bash", *left)
     assert run.wait(timeout=30) == 0
     return run
 
@@ -1296,16 +1321,12 @@ def test_finish_signals_no_group_whose_last_process_is_still_ending(
     (#891). Its first thread has ended and another still runs, as in a pytest
     that a signal stops: it stays in its group, with no environment to
     read."""
-    # It ends once `release` is there, or by itself when nobody writes that.
     still_ending = """if True:
-        import ctypes, os, sys, threading, time
+        import ctypes, os, sys, threading
         from pathlib import Path
 
         def last_thread():
-            for _ in range(6000):
-                if Path(sys.argv[1]).with_name("release").exists():
-                    break
-                time.sleep(0.01)
+            os.read(0, 1)  # until the pipe is closed
             os._exit(0)
 
         threading.Thread(target=last_thread).start()
@@ -1326,14 +1347,16 @@ def test_finish_signals_no_group_whose_last_process_is_still_ending(
 
     def sleep(seconds):
         """Lets the process end during finish()'s first sleep, and returns
-        once it is collected, however long that takes the computer."""
-        (tmp_path / "release").write_text("")
+        once it is collected. Fails after 3000 looks, 0.01 s apart."""
+        run.stdin.close()
         for _ in range(3000):
             if group_empty(run.pid):
                 break
             real_time.sleep(0.01)
+        else:
+            # No AssertionError, which end_group() takes for its deadline.
+            pytest.fail(f"group {run.pid} is not empty 3000 looks after its end")
         move_on(seconds)
-        clock.sleep = move_on
 
     clock.sleep = sleep
     finish(tmp_path, run)
@@ -1345,7 +1368,7 @@ def test_finish_signals_no_group_whose_last_process_is_still_ending(
 def test_finish_kills_what_an_ended_run_left_running(tmp_path, monkeypatch):
     """A group that does not empty gets SIGKILL after 5 s, and not before
     (#891)."""
-    run = ended_run("sleep", "300")
+    run = ended_run("cat")
     clock = fake_clock(monkeypatch)
     sent = record_kills(monkeypatch, clock)
     finish(tmp_path, run)
@@ -1357,7 +1380,7 @@ def test_finish_kills_what_an_ended_run_left_running(tmp_path, monkeypatch):
 
 def test_finish_kills_a_run_still_going_after_its_wait_at_once(tmp_path, monkeypatch):
     """A run still going after its own wait gets no second one (#891)."""
-    run = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    run = start_run("cat")
     clock = fake_clock(monkeypatch)
     sent = record_kills(monkeypatch, clock)
     wait = run.wait
@@ -1369,6 +1392,30 @@ def test_finish_kills_a_run_still_going_after_its_wait_at_once(tmp_path, monkeyp
     finish(tmp_path, run)
     assert sent == [(run.pid, signal.SIGKILL, 0)]
     assert wait(timeout=30) == -signal.SIGKILL
+
+
+def test_finish_ends_the_other_runs_when_the_guard_refuses_one(tmp_path, monkeypatch):
+    """tools/kill_guard.py refuses a group that holds a process which is
+    still ending beside one that runs on: finish() ends the runs after it
+    too, then raises the refusal (#891)."""
+
+    class Refused(BaseException):
+        """As the guard's KillRefused, which only a run with the guard has."""
+
+    refused, other = ended_run("cat"), ended_run("cat")
+    clock = fake_clock(monkeypatch)
+    sent = record_kills(monkeypatch, clock)
+    recorded = os.killpg
+
+    def killpg(pgid, sig):
+        if pgid == refused.pid and sig != 0:
+            raise Refused
+        recorded(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    with pytest.raises(Refused):
+        finish(tmp_path, refused, other)
+    assert [group for group, _, _ in sent] == [other.pid]
 
 
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
@@ -1446,6 +1493,18 @@ def test_a_run_under_a_holder_of_another_lock_takes_its_own(
     assert lock.read_text().startswith("pid ")
 
 
+def command_group(handoff):
+    """The pids of the command `handoff` runs, `(...) & wait`, and of its
+    child: hold-load-lock.sh gives the command a process group of its own,
+    named by the command's pid."""
+    command = [pid for pid, _ in child_pids(handoff.pid)]
+    assert len(command) == 1
+    group = command + [pid for pid, _ in child_pids(command[0])]
+    assert len(group) == 2
+    assert {os.getpgid(pid) for pid in group} == set(command)
+    return group
+
+
 def stop_a_hand_off(tmp_path, sig):
     """A hand-off whose command runs a child that waits for `go`, stopped
     by `sig` once that child has started: (the command's pid and its
@@ -1454,21 +1513,10 @@ def stop_a_hand_off(tmp_path, sig):
     lock = tmp_path / "load.lock"
     handoff = hold(tmp_path, lock, f"({HAND_OFF}) & wait")
     wait_until((tmp_path / "handoff" / "started").exists, "the hand-off's command")
-    command = [pid for pid, _ in child_pids(handoff.pid)]
-    assert len(command) == 1
-    group = command + [pid for pid, _ in child_pids(command[0])]
-    assert len(group) == 2
+    group = command_group(handoff)
     os.kill(handoff.pid, sig)
     handoff.wait(timeout=30)
     return group, free(lock)
-
-
-def kill_all(pids):
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
 
 def test_a_sigterm_stops_the_hand_off_s_command_and_frees_the_lock(tmp_path):
@@ -1478,7 +1526,7 @@ def test_a_sigterm_stops_the_hand_off_s_command_and_frees_the_lock(tmp_path):
         assert freed
         wait_until(lambda: not any(alive(p) for p in group), "its command gone", 10)
     finally:
-        kill_all(group)
+        end_group(group[0])
 
 
 def test_a_sigkill_frees_the_lock_though_the_hand_off_s_command_lives_on(tmp_path):
@@ -1489,7 +1537,8 @@ def test_a_sigkill_frees_the_lock_though_the_hand_off_s_command_lives_on(tmp_pat
         assert freed
         assert all(alive(p) for p in group)
     finally:
-        kill_all(group)
+        (tmp_path / "handoff" / "go").write_text("")
+        end_group(group[0])
 
 
 def held_lock(tmp_path):
@@ -3602,16 +3651,14 @@ def test_a_second_signal_during_the_hand_off_s_cleanup_still_frees_all(
         tmp_path, lock, f"({HAND_OFF}) & wait", extra_env=paused_kill(tmp_path)
     )
     wait_until((tmp_path / "handoff" / "started").exists, "the hand-off's command")
-    command = [pid for pid, _ in child_pids(handoff.pid)]
-    group = command + [pid for pid, _ in child_pids(command[0])]
-    assert len(group) == 2
+    group = command_group(handoff)
     try:
         second_signal_inside_the_cleanup(tmp_path, handoff.pid, signals)
         handoff.wait(timeout=30)
         assert free(lock)
         wait_until(lambda: not any(alive(p) for p in group), "its command gone", 10)
     finally:
-        kill_all(group)
+        end_group(group[0])
 
 
 def test_a_journalctl_that_reads_no_kernel_log_is_named_not_counted(tmp_path):
