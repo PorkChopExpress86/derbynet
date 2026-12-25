@@ -1,0 +1,4 @@
+{
+  "about": "The pages make_banner() of templates/banner.inc draws a back button for, its in_array list (#824). While templates/banner.inc exists, ui/tests/test_banner.py compares this file with it.",
+  "pages": ["index.php", "setup.php", "checkin.php", "kiosk-dashboard.php", "coordinator.php"]
+}

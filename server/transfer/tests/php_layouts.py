@@ -32,18 +32,12 @@ LAYOUTS = {
     "windows": Layout("C:\\DerbyNet\\Data", "\\", False),
 }
 
-WRITE_CONFIG_FILES = (
-    Path(__file__).resolve().parents[3] / "website" / "inc" / "write-config-files.inc"
+# The `config-roles.inc` PHP's setup writes, which
+# `accounts/tests/test_import_roles.py` compares with PHP's text
+# (`website/inc/write-config-files.inc:49-71`).
+CONFIG_ROLES = (
+    Path(__file__).resolve().parents[2] / "accounts/tests/data/config-roles-default.inc"
 )
-
-
-def config_roles():
-    """The `config-roles.inc` PHP's setup writes: the heredoc of
-    `write_config_roles_file()`."""
-    text = WRITE_CONFIG_FILES.read_text()
-    body = text[text.index("function write_config_roles_file") :]
-    heredoc = body[body.index("<<<END\n") + len("<<<END\n") : body.index("\nEND;")]
-    return heredoc.replace("\\$", "$")
 
 
 def var_export(value):
@@ -159,7 +153,7 @@ def php_install(tmp_path, layout_name, *, homedir=True, roles=True):
     install.add_event("2022", "Webelos")
     install.write_config_database("2023", "Pack 1", homedir=homedir)
     if roles:
-        (config_dir / "config-roles.inc").write_text(config_roles())
+        (config_dir / "config-roles.inc").write_text(CONFIG_ROLES.read_text())
     (config_dir / "imagery").mkdir()
     (config_dir / "imagery" / "shared.png").write_bytes(b"shared image")
     (config_dir / "slides").mkdir()

@@ -1,0 +1,16 @@
+{
+  "about": "The number inputs of website/settings.php and the replay choices of website/coordinator.php, as their markup gives them (#824). While website/ exists, ui/tests/test_settings_bounds.py compares this file with the two pages.",
+  "number_inputs": {
+    "n-lanes": {"min": "0", "max": "20"},
+    "track-length": {"min": "0", "max": "999"},
+    "now-racing-linger-sec": {"step": "0.1"},
+    "n-pack-trophies": {"min": "0", "max": "20"},
+    "n-den-trophies": {"min": "0", "max": "20"},
+    "n-rank-trophies": {"min": "0", "max": "20"}
+  },
+  "replay_choices": {
+    "replay-skipback": ["2500", "3000", "3500", "4000", "4500", "5000", "6000"],
+    "replay-rate": ["10", "25", "50", "75", "100"],
+    "replay-num-showings": ["1", "2", "3"]
+  }
+}

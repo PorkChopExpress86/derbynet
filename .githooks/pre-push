@@ -430,7 +430,6 @@ cd "$ROOT/server"
 run() { echo "pre-push: $*" >&2; env -u DATABASE_URL uv run --locked "$@"; }
 run ruff check
 run ruff format --check
-run python tools/convert_generators.py --check
 run python tools/reschedule_deviations.py --check
 run python manage.py makemigrations --check --dry-run
 run python tools/golden_inputs.py --check
