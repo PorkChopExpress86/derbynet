@@ -294,6 +294,9 @@ class Held:
     def release(self):
         self._route.fulfill(response=self._reply)
 
+    def fail(self):
+        self._route.fulfill(status=502, body="Bad Gateway")
+
 
 @pytest.mark.usefixtures("paused")
 @pytest.mark.parametrize(
@@ -355,6 +358,20 @@ def test_a_token_that_differs_is_a_change_larger_or_not(page, event, day, said, 
     exactly(page, content, polls)
 
 
+@pytest.mark.usefixtures("no_stream")
+def test_a_page_with_no_event_source_raises_no_error(page, event, day):  # noqa: F811
+    """In a browser that has none, it only polls
+    (`test_a_scene_reaches_the_kiosk_within_one_poll_with_no_stream`)."""
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    open_kiosk(page, event, "kiosks/please-check-in.kiosk")
+
+    # one read: the page's scripts ran before its load event.
+    assert page.evaluate("typeof window.EventSource") == "undefined"
+    assert errors == []
+
+
 # ----- a notice while a poll is out -----
 
 
@@ -380,6 +397,30 @@ def test_a_notice_while_a_reply_is_out_brings_one_more_request(
     exactly(page, content, 2)
 
     held.release()
+
+    expect(page.locator("[data-wanted] li")).to_have_text(names)
+    exactly(page, content, 3)
+
+
+@pytest.mark.usefixtures("paused")
+def test_a_poll_that_fails_as_a_notice_waits_runs_once_more_too(
+    page,
+    page_errors,
+    event,
+    day,  # noqa: F811
+    change,
+):
+    page_errors.allow(r"^console: Failed to load resource: .* status of 502 ")
+    content = asked(page, CHECK_IN)
+    open_kiosk(page, event, "kiosks/please-check-in.kiosk")
+    exactly(page, content, 1)
+    held = Held(page, CHECK_IN)
+    names = [change()]
+    held.wait()
+    names.append(change())
+    exactly(page, content, 2)
+
+    held.fail()
 
     expect(page.locator("[data-wanted] li")).to_have_text(names)
     exactly(page, content, 3)
@@ -483,7 +524,8 @@ def test_a_slideshow_keeps_its_slide_through_three_notices(page, event, day, cha
 def test_a_stream_the_browser_reopens_brings_one_poll_of_each(page, event, day):  # noqa: F811
     """A stream that dropped comes back by itself, with the tokens it had:
     a change made in between brought no notice, so the page asks whatever
-    they say (ADR-15)."""
+    they say (ADR-15). The page opens none of its own beside it, not even
+    once 10 s have gone by."""
     kiosk, content = asked(page, KIOSK_POLL), asked(page, CHECK_IN)
     same = notices("kiosk 1:4", "race 1:9")
     streams = answer_the_stream(page, same, same)
@@ -493,6 +535,9 @@ def test_a_stream_the_browser_reopens_brings_one_poll_of_each(page, event, day):
 
     exactly(page, content, 2)
     exactly(page, kiosk, 2)
+
+    page.clock.run_for(10_000)
+    exactly(page, streams, 3)
 
 
 @pytest.mark.usefixtures("paused")
@@ -519,10 +564,11 @@ def test_a_stream_that_ended_for_good_is_opened_again_5_to_10_s_later(
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
     exactly(page, streams, 2)
     exactly(page, content, 1)
+    # Now, since a poll's reply hides the banner again.
+    expect(page.locator("#ajax-failure")).to_be_hidden()
 
     page.clock.run_for(after_ms - 1)
     exactly(page, streams, 2)
     page.clock.run_for(1)
 
     exactly(page, content, 2)
-    expect(page.locator("#ajax-failure")).to_be_hidden()
