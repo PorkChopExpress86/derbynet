@@ -37,6 +37,43 @@ def legacy_folder(tmp_path, name, *, sql=(), folder=None, photos=True):
     return database
 
 
+def wal_source(tmp_path, name="derbynet.sqlite3"):
+    """A v10 folder whose last write, car 101's name, lives only in its -wal."""
+    database = legacy_folder(tmp_path, "v10", photos=False)
+    writer = sqlite3.connect(database)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute(
+        "UPDATE RegistrationInfo SET carname = 'From WAL' WHERE carnumber = 101"
+    )
+    writer.commit()
+    # As a crashed PHP server leaves it: the -wal with no checkpoint, no -shm.
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    shutil.copyfile(database, frozen / name)
+    shutil.copyfile(f"{database}-wal", frozen / f"{name}-wal")
+    writer.close()
+    return frozen / name
+
+
+def crashed_source(tmp_path, name="derbynet.sqlite3"):
+    """A v10 folder with an unfinished write, of every car's name, in its
+    -journal."""
+    database = legacy_folder(tmp_path, "v10", folder="live", photos=False)
+    writer = sqlite3.connect(database, isolation_level=None)
+    writer.execute("PRAGMA cache_size=1")
+    writer.execute("BEGIN")
+    # Big enough to spill the one-page cache, so the journal is hot.
+    writer.execute("UPDATE RegistrationInfo SET carname = hex(randomblob(500))")
+    crashed = tmp_path / "crashed"
+    crashed.mkdir()
+    for suffix in ("", "-journal"):
+        shutil.copyfile(f"{database}{suffix}", crashed / f"{name}{suffix}")
+    writer.execute("ROLLBACK")
+    writer.close()
+    return crashed / name
+
+
 def source_rows(database, sql):
     connection = sqlite3.connect(database)
     connection.row_factory = sqlite3.Row
