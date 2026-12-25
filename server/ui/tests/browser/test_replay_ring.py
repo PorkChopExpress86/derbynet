@@ -97,25 +97,23 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     the legacy API, at 1920x1080 and 60 fps. The clip starts 1 s before
     RACE_STARTS arrived and ends 1 s after the finish, 12 s at most.
 
-    The page counts from when it heard each command, at a poll that a
-    loaded machine delays, so the heat it heard is not the 9.999 s sent:
-    the finish came from 1.14 s early to 0.9 s late (#724). It must come
-    more than `9999 - 2000 = 7999 ms` after RACE_STARTS, as in
-    test_replay.py's
-    `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`, so a
-    RACE_STARTS time taken 3 s late fails. It must come less than
-    `10000 + 1000 = 11000 ms` after, when the page's RACE_STARTS timeout,
-    its longest heat plus the post-roll, would replay first. The clip is as
-    long as the heat heard, the pre-roll and the post-roll, `heard_ms +
-    2000`, and no longer than the longest clip.
+    The page counts from when it hears each command, at a poll that a
+    loaded machine delays (#724), so each of the clip's two times must fall
+    while the page handled its command. The finish comes more than
+    `9999 - 2000 = 7999 ms` after RACE_STARTS, as in test_replay.py's
+    `test_a_long_heat_cut_to_the_longest_clip_plays_its_last_seconds`, and
+    less than `10000 + 1000 = 11000 ms`, when the page's RACE_STARTS
+    timeout, its longest heat plus the post-roll, would replay first. The
+    clip is as long as the heat the page heard, the pre-roll and the
+    post-roll together, up to the longest clip.
 
     A loaded machine skips some frames: 250 ms of slack at the clip's
-    start, as in test_replay.py. The ring stamps a frame when it reads it,
-    so a page that is busy as the clip ends stops its ring before it reads
-    the frames that waited (#845). So the last frame may come up to the
-    post-roll before the end, which still shows the finish, and
-    `stopped_at` says the ring recorded to the end. The page's timer stops
-    it, up to 0.1 ms early by `performance.now()`: 1 ms of slack.
+    start, as in test_replay.py. At its end more can be missing (#845): a
+    busy page stops its ring before it reads the frames that waited, and a
+    slow encoder still holds the last ones when the clip plays. So the last
+    frame may come up to the 1 s post-roll before the end, which is still
+    after the finish. The page must not stop its ring before the end, with
+    1 ms of slack for its timer.
 
     Its playback decodes at most DECODE_AHEAD frames ahead of the one it
     shows, so the page holds DECODE_AHEAD decoded frames at most, and
@@ -134,8 +132,31 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     page.add_init_script(COUNT_DECODED_FRAMES)
     open_at_1080p60(page)
     ring_holds(page, 1250)
+    # Keeps from when to when the page handled each command, and when it
+    # stopped its ring.
+    page.evaluate(
+        """() => {
+      window.__seen = {RACE_STARTS: [0, 0], REPLAY: [0, 0], stops: []};
+      const handle = window.handle_replay_message;
+      window.handle_replay_message = (command) => {
+        const from = performance.now();
+        handle(command);
+        window.__seen[command.split(' ')[0]] = [from, performance.now()];
+      };
+      const stop = g_recorder.stop_recording;
+      g_recorder.stop_recording = () => {
+        window.__seen.stops.push(performance.now());
+        stop();
+      };
+    }"""
+    )
     clip = race_a_heat(page, event, HEAT_MS)
 
+    # one read: the clip plays, so the page has handled its commands and
+    # stopped its ring
+    seen = page.evaluate("window.__seen")
+    for time, command in (("race_start", "RACE_STARTS"), ("finish", "REPLAY")):
+        assert seen[command][0] <= clip[time] <= seen[command][1], (seen, clip)
     heard_ms = clip["finish"] - clip["race_start"]
     assert HEAT_MS - 2000 < heard_ms < 10000 + 1000, clip
     assert clip["end"] - clip["finish"] == 1000, clip
@@ -144,7 +165,7 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     assert playing_ms == pytest.approx(min(heard_ms + 2000, LONGEST_MS)), clip
     assert 0 <= clip["first"] - clip["start"] < 250, clip
     assert 0 <= clip["end"] - clip["last"] < 1000, clip
-    assert clip["stopped_at"] > clip["end"] - 1, clip
+    assert seen["stops"] and min(seen["stops"]) > clip["end"] - 1, (seen, clip)
 
     decoding_ms = (clip["frames"] + 60) / DECODE_FPS_LOADED * 1000
     page.wait_for_function(
