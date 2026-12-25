@@ -52,6 +52,7 @@ def raced(event):
     return rounds
 
 
+@pytest.mark.usefixtures("no_stream")
 @pytest.mark.sizes("desktop", reason="the kiosk is a TV")
 def test_the_results_kiosk_polls_and_glides_through_a_replay(page, event, raced):
     """After `replay-started`, results-by-racer still polls (results/rounds/
@@ -76,6 +77,7 @@ def test_the_results_kiosk_polls_and_glides_through_a_replay(page, event, raced)
     page.wait_for_function(GLIDED, timeout=RESULTS_WAIT_MS)
 
 
+@pytest.mark.usefixtures("no_stream")
 @pytest.mark.sizes("desktop", reason="the kiosk is a TV")
 def test_the_standings_kiosk_scrolls_through_a_replay(page, event, raced):
     """After `replay-started`, the standings still move a row every 2 s

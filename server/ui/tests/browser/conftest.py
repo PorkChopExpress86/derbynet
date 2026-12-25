@@ -11,8 +11,9 @@ installing Chromium once:
     uv run playwright install chromium
     uv run pytest -m browser ui
 
-Every page fails its test on a page error, a console error, or a failed
-request for a static file, unless the test expects that error with
+Every page fails its test on a page error, a console error, a failed
+request for a static file, or an event stream that ends while its page
+stays, unless the test expects that error with
 `page_errors.allow(pattern)`. `shoot(page, name)` saves a screenshot under
 `DERBYNET_SCREENSHOT_DIR` (default `server/var/screenshots`), which CI
 uploads, and `assert_accessible(page)` runs axe-core and fails on a serious or
@@ -32,6 +33,10 @@ in flight before any fixture tears down (#45 and
 #53 retros), so a late reply or a late poll never meets a flushed database
 or `settings` already put back. Close a second tab with
 `close_tab(page, tab)`: a tab closed with a request out fails the test.
+A kiosk page's event stream (#820) stays open as long as its page, so it is
+never waited for: the harness closes it, and lets none open after that. A
+test that rests on a poll's own turn, or on its own `kioskNudge()`, takes
+the `no_stream` fixture, or a notice does the fetch it credits to them.
 In WebKit, a page's renderer that passes 800 MB, or that leaves the settle
 or the teardown's read waiting past its bound, is killed and fails its test
 with a message naming the kill and #702, where a renderer under load stopped
@@ -486,6 +491,12 @@ class InFlight:
 
     TIMEOUT_MS = 10_000
     ORPHANED = ("xhr", "fetch", "image", "script", "stylesheet")
+    # An `EventSource`'s request never joins the set: it ends with its page,
+    # or when the harness closes it (`STOP_SENDING`, #820).
+    STREAM = "eventsource"
+    # `failure()`'s text for a stream the browser cut: its document went, or
+    # called `close()`. A stream the server or the network ended has another.
+    STREAM_CUT = "net::ERR_ABORTED"
 
     def __init__(self, context):
         self.requests = set()
@@ -590,6 +601,19 @@ class InFlight:
         if request.resource_type == "xhr":
             self.xhr_frame = frame
 
+    def stream_cut(self, request, report):
+        """An event stream failed with `STREAM_CUT`. That is no page error
+        when its document went: WebKit fails it before the navigation's own
+        request, so it is held as `cancelled` holds a request; Chromium fails
+        a frame's after it, and the page's own not at all; and a frame whose
+        page navigates is gone by the time the held failure is reported. A
+        page that closes its stream and stays is reported
+        (`test_a_stream_a_page_leaves_is_no_page_error`,
+        `test_a_stream_the_page_closes_is_a_page_error`, #820)."""
+        frame = _frame_of(request)
+        if frame not in self.leaving:
+            self.cancelled(request, lambda: frame.is_detached() or report())
+
     def hold_with(self, frame, report) -> bool:
         """Hold `report`, htmx's console error for such a request, with the
         failure held for `frame`, if one is: WebKit fires the cancelled
@@ -631,6 +655,8 @@ class InFlight:
                 for urls, _ in self.held[frame]:
                     self.aborted -= urls
                 self.report_held(frame)
+        if request.resource_type == self.STREAM:
+            return
         referer = request.headers.get("referer")
         if (
             request.resource_type in self.ORPHANED
@@ -717,12 +743,38 @@ STOP_TIMERS = """() => {
 # reply handled after the stop that queues htmx's next request or chains a
 # fetch, an animation-frame loop, a native timer under the fake clock then
 # starts no request, and no handler of theirs runs on a failure
-# (`test_a_reply_handled_after_the_stop_starts_no_request`).
+# (`test_a_reply_handled_after_the_stop_starts_no_request`). It also closes
+# the frame's event streams, which end no other way while the page stays,
+# and makes every later `EventSource` one that connects to nothing, as a
+# kiosk page opens a new stream 5 to 10 s after it lost one
+# (`test_the_stop_closes_a_frame_s_stream_and_opens_no_other`, #820).
 STOP_SENDING = """(barrier) => {
   if (barrier) fetch(barrier).catch(() => {});
   window.fetch = () => new Promise(() => {});
   XMLHttpRequest.prototype.send = function () {};
+  for (const stream of window.__derbynetStreams || []) stream.close();
+  window.EventSource = class extends EventTarget { close() {} };
 }"""
+
+# Keeps each `EventSource` a frame opens, for STOP_SENDING to close, and logs
+# an error for one the browser gave up on, as it does when the server answers
+# with no stream. The network events do not tell: Chromium ends a 204 as
+# finished, and WebKit fails any such answer as it fails a stream its page
+# left (`test_a_stream_the_server_refuses_is_a_page_error`, #820).
+KEEP_STREAMS = """(() => {
+  const streams = window.__derbynetStreams = [];
+  window.EventSource = class extends window.EventSource {
+    constructor(...args) {
+      super(...args);
+      streams.push(this);
+      this.addEventListener('error', () => {
+        if (this.readyState === this.CLOSED) {
+          console.error(`event stream refused: ${this.url}`);
+        }
+      });
+    }
+  };
+})();"""
 
 
 def stop_timers(tab):
@@ -1071,6 +1123,7 @@ def _settle(page) -> list[str]:
         if tab != page:
             close_tab(page, tab)
     if not getattr(page, "blocker", None):
+        page.settling = True
         stop_timers(page)
         stop_sending(page, but=page.main_frame)
         _barrier(page)
@@ -1196,6 +1249,7 @@ def _open_page(browser, live_server, size, page_errors, guard):
         **SIZES[size], **engine_options(browser), base_url=live_server.url
     )
     context.add_init_script(UNBOUND_AFTER_SWAP)
+    context.add_init_script(KEEP_STREAMS)
     if browser.browser_type.name != "chromium":
         # Interception on from the start, so the settle's route for its
         # barrier never turns it on: in WebKit a document that committed as
@@ -1256,6 +1310,15 @@ def _open_page(browser, live_server, size, page_errors, guard):
         if request.failure in BLOCKED and getattr(page, "blocker", None):
             return
         if (
+            request.resource_type == InFlight.STREAM
+            and failure(request) == InFlight.STREAM_CUT
+        ):
+            # The settle closes the page's streams itself (`STOP_SENDING`).
+            if not getattr(page, "settling", False):
+                error = f"request failed: {request.url} {InFlight.STREAM_CUT}"
+                in_flight.stream_cut(request, lambda: page_errors.add(error))
+            return
+        if (
             request.failure == WEBKIT_CANCELLED
             and request.url.endswith(SETTLE_BARRIER)
             and getattr(page, "barrier_sent", False)
@@ -1290,6 +1353,14 @@ def _open_page(browser, live_server, size, page_errors, guard):
         in_flight.report_held()
         context.close()
     return page
+
+
+@pytest.fixture
+def no_stream(page):
+    """No page of the test has an `EventSource`, as in a browser that lacks
+    it, so no notice makes a kiosk page poll (#820): what it fetches, its
+    own timers or the test's `kioskNudge()` asked for."""
+    page.context.add_init_script("delete window.EventSource")
 
 
 @pytest.fixture

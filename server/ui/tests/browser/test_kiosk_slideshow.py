@@ -161,7 +161,7 @@ SETTLED = "document.getAnimations().every(a => a.playState !== 'running')"
 
 
 @pytest.fixture
-def slideshow(settings, tmp_path, page, event, day):  # noqa: F811
+def slideshow(settings, tmp_path, no_stream, page, event, day):  # noqa: F811
     """The slideshow kiosk at rest on its title slide, with the narrow slide
     and two racers' drawn photos to come, and its own timer stretched."""
     settings.DATA_DIR = tmp_path / "data"

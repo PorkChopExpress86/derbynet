@@ -2,9 +2,10 @@
 fetches the page's poll endpoint at once and renders what it answers, and
 with no push stream a `scene.apply` reaches a kiosk within one 5 s poll.
 
-Each test changes what the server would answer, calls `kioskNudge()`, and
-waits less than the page's own poll interval would take, so only the nudge
-can have fetched it. #56 calls `kioskNudge()` from the push stream."""
+Each nudge test changes what the server would answer, calls `kioskNudge()`,
+and waits less than the page's own poll interval would take, on a page with
+no event stream (`no_stream`), so only the nudge can have fetched it. What a
+notice of the stream does is test_kiosk_stream.py's (#820)."""
 
 import json
 
@@ -61,11 +62,15 @@ def settled(page):
 
 def nudge(page, endpoint: str):
     """Call kioskNudge() and wait, for less than any page's poll interval,
-    for the request it sends to `endpoint`."""
+    for the request it sends to `endpoint`. The test takes `no_stream`, or a
+    notice could have sent it."""
+    # one read: `no_stream` takes it from each document before its scripts.
+    assert page.evaluate("typeof window.EventSource") == "undefined"
     with page.expect_request(lambda r: endpoint in r.url, timeout=NUDGE_MS):
         page.evaluate("kioskNudge()")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_no_content_poll_the_nudge_asks_poll_kiosk_and_shows_the_name(page, event, day):
     open_kiosk(page, event, "kiosks/identify.kiosk")
     Kiosk.objects.filter(address=ADDRESS).update(name="Front TV")
@@ -80,6 +85,7 @@ def test_no_content_poll_the_nudge_asks_poll_kiosk_and_shows_the_name(page, even
     shoot(page, "kiosk-identify")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_qrcode_takes_new_parameters_from_the_nudge(page, event, day):
     open_kiosk(page, event, "kiosks/qrcode.kiosk", '{"title":"One","content":"a"}')
     Kiosk.objects.filter(address=ADDRESS).update(
@@ -96,6 +102,7 @@ def test_qrcode_takes_new_parameters_from_the_nudge(page, event, day):
     shoot(page, "kiosk-qrcode")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_now_racing_shows_the_next_heat_at_the_nudge(page, event, day):
     open_kiosk(page, event, "kiosks/now-racing.kiosk")
     expect(page.locator('[data-lane="1"] [data-car]')).not_to_be_empty()
@@ -111,6 +118,7 @@ def test_now_racing_shows_the_next_heat_at_the_nudge(page, event, day):
     expect(page.locator(".k-lane.k-p1")).to_have_count(1, timeout=3000)
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_ondeck_draws_the_chart_from_the_nudge(page, event, day):
     open_kiosk(page, event, "kiosks/ondeck.kiosk")
     expect(page.locator("tr.k-current")).to_have_count(1)
@@ -125,6 +133,7 @@ def test_ondeck_draws_the_chart_from_the_nudge(page, event, day):
     shoot(page, "kiosk-ondeck")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_please_check_in_refreshes_at_the_nudge(page, event, day):
     open_kiosk(page, event, "kiosks/please-check-in.kiosk")
     expect(page.locator("[data-all-in]")).to_be_visible()
@@ -141,6 +150,7 @@ def test_please_check_in_refreshes_at_the_nudge(page, event, day):
     shoot(page, "kiosk-please-check-in")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_standings_change_key_at_the_nudge(page, event, day):
     """The rows reveal one every 1.5 s, last place first (kiosk-standings.js).
     The last catalog entry here lists the 4 Lions, so the shot waits for
@@ -165,6 +175,7 @@ def test_standings_change_key_at_the_nudge(page, event, day):
     shoot(page, "kiosk-standings")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_the_award_kiosk_shows_the_current_award_at_the_nudge(
     page, page_errors, event, day
 ):
@@ -202,6 +213,7 @@ def test_the_award_kiosk_shows_the_current_award_at_the_nudge(
     shoot(page, "kiosk-award-presentations")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_the_slideshow_asks_slide_next_at_the_nudge(
     settings, tmp_path, page, event, day
 ):
@@ -230,6 +242,7 @@ def test_the_slideshow_asks_slide_next_at_the_nudge(
     shoot(page, "kiosk-slideshow")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_results_by_racer_polls_its_rounds_at_the_nudge(page, event, day):
     run_heat(event)
     run_heat(event)
@@ -281,6 +294,7 @@ def test_each_page_with_no_other_test_draws_at_rest(page, event, day, name):
     shoot(page, f"kiosk-{name}")
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_a_scene_reaches_the_kiosk_within_one_poll_with_no_stream(page, event, day):
     """No EventSource is involved: the 5 s poll.kiosk alone carries it."""
     from kiosks import services
@@ -295,6 +309,7 @@ def test_a_scene_reaches_the_kiosk_within_one_poll_with_no_stream(page, event, d
     )
 
 
+@pytest.mark.usefixtures("no_stream")
 @pytest.mark.sizes("desktop", reason="one size is enough for a 15 s wait")
 def test_a_poll_that_never_answers_is_given_up_after_15_s(
     page, page_errors, event, day
@@ -331,6 +346,7 @@ def next_poll(tab):
             pass
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_d12_two_racing_kiosks_show_the_leaders_through_the_intermission(
     page, live_server
 ):
@@ -421,6 +437,7 @@ WATCH_PLACES = """() => {
 }"""
 
 
+@pytest.mark.usefixtures("no_stream")
 @pytest.mark.parametrize(
     "name", ("now-racing-columnar", "now-racing-columnar-reversed")
 )
@@ -470,6 +487,7 @@ def test_a_columnar_page_keeps_the_places_through_the_linger(page, event, day, n
             assert kind == "childList"
 
 
+@pytest.mark.usefixtures("no_stream")
 @pytest.mark.parametrize(
     "name", ("now-racing-columnar", "now-racing-columnar-reversed")
 )
