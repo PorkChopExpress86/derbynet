@@ -844,12 +844,13 @@ exec "$@\"""",
     )
 
 
-def phone(repo, env=None, served="No serve config", restart=""):
-    """Runs bin/phone; RESTART is a line the stand-in bin/restart runs too."""
+def phone(repo, env=None, served="No serve config", doctor="", restart=""):
+    """Runs bin/phone; DOCTOR and RESTART are lines its stand-in bin/doctor and
+    bin/restart run too."""
     stand_ins(repo, served)
-    for name in ("doctor", "restart"):
+    for name, line in (("doctor", doctor), ("restart", restart)):
         path = repo / ".claude" / "skills" / "verify" / "bin" / name
-        path.write_text(STEP % name + (restart if name == "restart" else ""))
+        path.write_text(STEP % name + line)
     return helper(repo, "phone", env={"VERIFY_SUDO": "env", **(env or {})})
 
 
@@ -942,14 +943,70 @@ def test_phone_starts_nothing_when_the_run_serves_both_ports(repo):
     assert serves(calls) == []
 
 
+# Where a server whose port Docker picks was before a `docker restart`, which
+# gives it another port.
+MOVED = "http://127.0.0.1:32768"
+
+
 def test_phone_serves_anew_a_server_that_docker_moved(repo):
-    """A `docker restart` gives a VERIFY_PORT=0 run's server another port."""
-    record(repo, 443, "http://127.0.0.1:32768")
-    result, calls = phone(repo, served=web(443, "http://127.0.0.1:32768"))
+    record(repo, 443, MOVED)
+    result, calls = phone(repo, served=web(443, MOVED))
 
     assert result.returncode == 0, result.stderr
     assert serves(calls) == [HTTPS_ON]
     assert left_served(repo) == web(443, BASE)
+
+    # The old address is no longer this run's: another run may have it now.
+    now_served(repo, web(443, MOVED))
+    cleaned, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == web(443, MOVED)
+
+
+# How the start of a moved server's serve can end, as a stand-in `sudo` and
+# what else phone runs with.
+CUT_SHORT = pytest.mark.parametrize(
+    "script, env",
+    [
+        ('exec "$@"', {"STUB_SERVE_FAILS": "--https=443"}),
+        ('[ "$1" = true ] || { kill -KILL "$PPID"; exit 1; }', {}),
+        ('"$@"; [ "$1" = true ] || kill -KILL "$PPID"', {}),
+    ],
+    ids=["fails", "killed-before", "killed-after"],
+)
+
+
+def cut_short(repo, script, env):
+    record(repo, 443, MOVED)
+    result, _ = phone(
+        repo,
+        env={**env, "VERIFY_SUDO": sudo_that(repo, script)},
+        served=both(OTHERS, web(443, MOVED)),
+    )
+    assert result.returncode != 0
+
+
+@CUT_SHORT
+def test_cleanup_knows_a_moved_server_s_serve_after_a_start_cut_short(
+    repo, script, env
+):
+    cut_short(repo, script, env)
+    result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+
+    assert result.returncode == 0, result.stderr
+    said = result.stdout.splitlines()
+    assert said[0] == "stopped tailscale serve for https://h.ts.net"
+    assert said[1].startswith("cleaned verify-v1 ")
+    assert left_served(repo) == OTHERS
+
+
+@CUT_SHORT
+def test_phone_knows_a_moved_server_s_serve_after_a_start_cut_short(repo, script, env):
+    cut_short(repo, script, env)
+    result, _ = phone(repo, served=left_served(repo))
+
+    assert result.returncode == 0, result.stderr
+    assert left_served(repo) == both(OTHERS, web(443, BASE))
 
 
 HTTPS_ON = ["--bg", "--https=443", BASE]
@@ -1251,6 +1308,55 @@ def test_phone_starts_over_a_record_that_a_kill_left_empty(repo):
 
     assert result.returncode == 0, result.stderr
     assert serves(calls) == [HTTPS_ON]
+
+
+def test_cleanup_takes_nothing_for_the_run_s_by_an_empty_record(repo):
+    started(repo, 443, OTHERS)
+    (state(repo) / "phone-serve").write_text("")
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "false"})
+
+    assert result.returncode == 0, result.stderr
+    assert "tailscale serve for port 443 was off already" in result.stdout
+    assert serves(calls) == []
+
+
+@pytest.mark.parametrize(
+    "fails, what",
+    [
+        ({"doctor": "exit 1\n"}, "doctor fails"),
+        ({"restart": "echo no server; exit 1\n"}, "no server"),
+        ({"env": {"STUB_BASE": "502"}}, f"FAIL {BASE}/login/ answered 502"),
+        ({"env": {"STUB_BASE": "no-css"}}, f"FAIL {BASE}/static/ui/app.css"),
+    ],
+    ids=["doctor", "restart", "login", "css"],
+)
+def test_phone_says_an_earlier_serve_is_on_when_the_server_fails(repo, fails, what):
+    record(repo, 443)
+    record(repo, 80)
+    served = both(OTHERS, web(443, BASE), web(80, BASE))
+    result, calls = phone(repo, served=served, **fails)
+
+    assert result.returncode == 1
+    assert what in result.stderr
+    assert "this run's serve on port 443 80 is still on" in result.stderr
+    assert result.stdout == ""
+    assert serves(calls) == []
+    cleaned = cleaned_by(repo, result.stderr)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == OTHERS
+
+
+def test_phone_says_its_http_is_on_beside_another_program_s_path(repo):
+    """A run that asks for https alone does not stop for port 80, and Django
+    trusts that origin no more."""
+    record(repo, 80)
+    shared = web(80, BASE)
+    shared["Web"]["h.ts.net:80"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:9999"}
+    result, _ = phone(repo, served=shared)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["phone https://h.ts.net/"]
+    assert "this run's serve on port 80 is still on" in result.stderr
 
 
 def test_phone_knows_the_serve_it_was_killed_after(repo):

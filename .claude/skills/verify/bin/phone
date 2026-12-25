@@ -19,8 +19,16 @@ BIN="$(cd "$(dirname "$0")" && pwd)"
 source "$BIN/env.sh"
 source "$BIN/serves.sh"
 [ "$KIND" = django ] || { echo "phone applies to VERIFY_SERVER=django" >&2; exit 2; }
-"$BIN/doctor" > /dev/null || { echo "doctor fails; run bin/launch first" >&2; exit 1; }
 tailscale=$(command -v tailscale) || { echo "no tailscale on this machine" >&2; exit 1; }
+
+# `stop` ends a run that cannot go on, naming each serve of it that stays on.
+stop() {
+  read_serves 2> /dev/null || true
+  still_on 443 80
+  exit 1
+}
+
+"$BIN/doctor" > /dev/null || { echo "doctor fails; run bin/launch first" >&2; stop; }
 host=$("$tailscale" status --json \
   | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))') \
   || { echo "tailscale is not up" >&2; exit 1; }
@@ -28,18 +36,6 @@ host=$("$tailscale" status --json \
 css="$DJANGO_STATE/phone-css"
 answer="$DJANGO_STATE/phone-answer"
 curl_error="$DJANGO_STATE/phone-curl"
-
-# `stop` ends a run that cannot go on, naming each serve of it that stays on.
-stop() {
-  local port still=()
-  for port in 443 80; do
-    ! has_ours "$port" || still+=("$port")
-  done
-  [ ${#still[@]} = 0 ] || echo "this run's serve on port ${still[*]} is still on;" \
-    "turn it off with: VERIFY_RUN=$RUN VERIFY_PORT=${VERIFY_PORT:-8090} VERIFY_SERVER=django" \
-    "VERIFY_SUDO=$(printf %q "${SUDO[*]}") $(printf %q "$BIN/cleanup")" >&2
-  exit 1
-}
 
 # `free_or_ours PORT...` reads the serves, and stops when something this run
 # did not start is on a PORT, which starting a serve there would replace.
@@ -105,20 +101,20 @@ ports=(443)
 free_or_ours "${ports[@]}"
 # Also while an earlier run's port 80 is still served, which Django must
 # keep trusting.
-if [ -z "${VERIFY_PHONE_HTTP:-}" ] && ours 80; then
-  ports+=(80)
+if [ -z "${VERIFY_PHONE_HTTP:-}" ]; then
+  if ours 80; then ports+=(80); else still_on 80; fi
 fi
 origins="https://$host"
 [ ${#ports[@]} = 1 ] || origins+=",http://$host"
 echo "$origins" > "$ORIGIN_FILE"
 "$BIN/restart" >> "$EVIDENCE/phone.log" 2>&1 \
-  || { tail -15 "$EVIDENCE/phone.log" >&2; exit 1; }
+  || { tail -15 "$EVIDENCE/phone.log" >&2; stop; }
 # A page whose stylesheet and icons 404 shows huge icons and dead links on a
 # phone (the first #42 and #54 phone checks, a runserver with no --insecure).
 fetch "$BASE/login/" "$answer"
-[ -z "$problem" ] || { echo "FAIL $BASE/login/ $problem" >&2; exit 1; }
+[ -z "$problem" ] || { echo "FAIL $BASE/login/ $problem" >&2; stop; }
 fetch "$BASE/static/ui/app.css" "$css"
-[ -z "$problem" ] || { echo "FAIL $BASE/static/ui/app.css $problem" >&2; exit 1; }
+[ -z "$problem" ] || { echo "FAIL $BASE/static/ui/app.css $problem" >&2; stop; }
 # Read again, since the restart gave another program time.  A port that is
 # taken by now stops the run before it starts a serve on the other.
 free_or_ours "${ports[@]}"
@@ -130,10 +126,14 @@ done
 for port in "${start[@]}"; do
   free_or_ours "$port"
   about "$port"
-  # The record comes first, so that a run killed here knows its serve.
-  echo "$scheme://$host $BASE" > "$record"
+  # The record names the new serve before it starts, beside the one that is on
+  # for a server docker moved, and drops that one, in one step, once the new one
+  # is on.  So a run killed anywhere here knows its serve.
+  echo "$scheme://$host $BASE" >> "$record"
   "${SUDO[@]}" "$tailscale" serve --bg "$option" "$BASE" >> "$EVIDENCE/phone.log" 2>&1 \
     || { tail -5 "$EVIDENCE/phone.log" >&2; stop; }
+  echo "$scheme://$host $BASE" > "$record.new"
+  mv "$record.new" "$record"
   served+=$'\n'"$port"$'\t'"/ $BASE"
 done
 # The first request after tailscale serve starts waits for its certificate:

@@ -4,8 +4,8 @@
 served=""
 
 # `about PORT` sets what this run calls its serve on PORT, and from the record
-# bin/phone writes there, `recorded` and `target`: the address the serve gives
-# the run's server and the $BASE it proxies to.  The record holds $BASE since
+# bin/phone writes there, `recorded` and `targets`: the address the serve gives
+# the run's server and each $BASE it may proxy to.  The record holds $BASE since
 # docker names the port of a VERIFY_PORT=0 run no more once its server is gone.
 about() {
   case "$1" in
@@ -13,8 +13,12 @@ about() {
     80) scheme=http name=phone-http record="$HTTP_SERVE_FILE" ;;
   esac
   option="--$scheme=$1"
-  recorded="" target=""
-  [ ! -f "$record" ] || read -r recorded target < "$record" || true
+  recorded="" targets=""
+  if [ -f "$record" ]; then
+    recorded=$(awk 'NR == 1 { print $1 }' "$record")
+    targets=$(awk '{ print $2 }' "$record")
+  fi
+  recorded=${recorded:-port $1}
 }
 
 # Sets `served` to a line "PORT<tab>PATH TARGET" for each thing tailscale serve
@@ -69,22 +73,37 @@ on() {
 # `has_ours PORT`: the serve this run started is on PORT, where another
 # program may serve a path beside it.
 has_ours() {
+  local target
   about "$1"
-  grep -qxF "/ $target" <<<"$(on "$1")"
+  for target in $targets; do
+    ! grep -qxF "/ $target" <<<"$(on "$1")" || return 0
+  done
+  return 1
 }
 
 # `ours PORT`: the serve this run started is on PORT, and nothing else is.
 ours() {
-  about "$1"
-  [ "$(on "$1")" = "/ $target" ]
+  has_ours "$1" && [ "$(on "$1" | wc -l)" = 1 ]
+}
+
+# `still_on PORT...` names each PORT where the serve this run started is on, and
+# the command that turns it off.
+still_on() {
+  local port on_ports=()
+  for port in "$@"; do
+    ! has_ours "$port" || on_ports+=("$port")
+  done
+  [ ${#on_ports[@]} = 0 ] || echo "this run's serve on port ${on_ports[*]} is still on;" \
+    "turn it off with: VERIFY_RUN=$RUN VERIFY_PORT=${VERIFY_PORT:-8090} VERIFY_SERVER=django" \
+    "VERIFY_SUDO=$(printf %q "${SUDO[*]}") $(printf %q "$BIN/cleanup")" >&2
 }
 
 # `ask_root` has VERIFY_SUDO ask for its password, so that the read before a
 # change of the serves can come after it: sudo remembers the password for the
 # commands of one shell, so call this outside a subshell.  The moment between
-# that read and the change stays open, and nothing here can close it: a serve
-# that another program, or another run of these scripts, starts in it is
-# replaced, or turned off.
+# that read and the change stays open: a serve that another program, or another
+# run of these scripts, starts in it is replaced, or turned off.  That moment is
+# as long as a second password prompt where sudo is set to ask every time.
 ask_root() {
   "${SUDO[@]}" true || { echo "VERIFY_SUDO (${SUDO[*]}) grants no root" >&2; return 1; }
 }
