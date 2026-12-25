@@ -128,7 +128,8 @@ def _read_tables(path, real, copy):
             raise SourceError(
                 f"{path} has an unfinished write in {real}-journal: the PHP server"
                 f" crashed or is still running. Stop it, back up the folder"
-                f" {real.parent}, roll the write back with: python -m sqlite3"
+                f" {real.parent}, roll the write back, as root or as the folder's"
+                " owner, with: python -m sqlite3"
                 f" {shlex.quote(str(real))} 'SELECT count(*) FROM sqlite_master'"
                 " and import again."
             ) from None

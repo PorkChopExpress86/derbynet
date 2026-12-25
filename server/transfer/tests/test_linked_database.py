@@ -200,8 +200,8 @@ def test_a_linked_hot_journal_is_refused_by_its_real_path(tmp_path, make_link):
     assert str(raised.value) == (
         f"{link} has an unfinished write in {real}-journal: the PHP server crashed"
         f" or is still running. Stop it, back up the folder {real.parent}, roll the"
-        f" write back with: python -m sqlite3 {real} 'SELECT count(*) FROM"
-        " sqlite_master' and import again."
+        " write back, as root or as the folder's owner, with: python -m sqlite3"
+        f" {real} 'SELECT count(*) FROM sqlite_master' and import again."
     )
     assert folder_states(php) == before
     assert not Event.objects.exists()
@@ -222,7 +222,7 @@ def test_the_command_the_refusal_gives_lets_the_import_go_on(tmp_path, command, 
     with pytest.raises(CommandError) as raised:
         command(database)
     assert not Event.objects.exists()
-    [step] = re.findall("back with: (.*) and import again", str(raised.value))
+    [step] = re.findall("owner, with: (.*) and import again", str(raised.value))
 
     subprocess.run(step, shell=True, check=True, timeout=60)
     command(database)
