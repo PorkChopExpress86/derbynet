@@ -47,8 +47,21 @@
 #   forwarded-proto
 #              a client's X-Forwarded-Proto counts only from
 #              DERBYNET_TRUSTED_PROXIES
-#   stop       docker stop ends the container at once, with status 0
-#   reload     GUNICORN_RELOAD=1 shows a template edit without a rebuild
+#   stop       docker stop ends the container at once, with status 0, with
+#              no client, with three /events streams open, and while it
+#              migrates; it keeps a write in progress, when a second stop
+#              comes too, and gives up on a request that hangs, with status
+#              0, before Docker's kill (#819)
+#   events     the /events stream (#819), through the image's nginx, Caddy on
+#              HTTP and on HTTPS, and a second nginx that buffers by default:
+#              a notice within 1 s of scene.apply, past
+#              DERBYNET_REQUEST_TIMEOUT too; with every stream there may be
+#              open, /index.php answers within 1 s and one more gets a 503;
+#              DERBYNET_URL_PREFIX, /events among them; the container exits
+#              when gunicorn, the events gunicorn or nginx dies, and its next
+#              start answers no 502
+#   reload     GUNICORN_RELOAD=1 shows a template edit without a rebuild, and
+#              an edit of /events' code in the events gunicorn
 #   timeout    DERBYNET_REQUEST_TIMEOUT reaches gunicorn and nginx
 #   engine     a volume refuses to start on the other database engine, in
 #              both directions
@@ -66,8 +79,9 @@
 #              nothing; collectstatic, one of the build's commands, still runs
 #              as root; and manage.py check passes with -u derbynet, as uid
 #              2345 (D103)
-#   bad-env    values that would reach nginx's configuration malformed stop
-#              the container with a message
+#   bad-env    values that would reach nginx's configuration malformed, and
+#              a GUNICORN_EVENT_THREADS that is no whole number above the
+#              stream limit, stop the container with one line
 #   allowed-hosts
 #              with DERBYNET_ALLOWED_HOSTS naming a host, the image's own
 #              HEALTHCHECK passes and Docker reports the container healthy;
@@ -1360,24 +1374,222 @@ check_acme() {
     "${compose[@]}" down --volumes
 }
 
+# stop_st1 <what> <bound in ms> [exit status] [least ms]: docker stop of st1
+# ends it within the bound, with that status, 0 when none is named, and no
+# sooner than the least.
+stop_st1() {
+    local began took status lines bound="$2" least="${4:-1}"
+    [[ "$bound" =~ ^[1-9][0-9]*$ && "$least" =~ ^[1-9][0-9]*$ ]] \
+        || fail "stop_st1 takes its bounds in ms, not '$bound' and '$least'"
+    began="$(date +%s%N)"
+    docker stop "$PREFIX-st1" >/dev/null
+    took=$(( ($(date +%s%N) - began) / 1000000 ))
+    status="$(docker inspect -f '{{.State.ExitCode}}' "$PREFIX-st1")"
+    lines="$(docker logs "$PREFIX-st1" 2>&1 | wc -l)"
+    say "docker stop $1: $took ms, exit status $status, $lines log lines"
+    [ "$status" = "${3:-0}" ] || fail "the container exited with $status"
+    (( took < bound )) || fail "docker stop took $took ms"
+    (( took >= least )) || fail "docker stop took $took ms, less than $least"
+    (( lines < 200 )) || fail "the log grew to $lines lines while stopping"
+}
+
+# open_streams: three clients in st1 that read /events and never leave, once
+# each has had its first notice.
+open_streams() {
+    docker exec "$PREFIX-st1" bash -c '
+        for n in 1 2 3; do
+            curl -m 60 -sN "http://127.0.0.1/events?topics=race" >"/tmp/stream$n" 2>&1 &
+        done
+        for _ in $(seq 100); do
+            [ "$(grep -l "^event: race" /tmp/stream[123] | wc -l)" != 3 ] || break
+            sleep 0.1
+        done
+        [ "$(grep -l "^event: race" /tmp/stream[123] | wc -l) $(jobs -rp | wc -l)" = "3 3" ]' \
+        || fail "three streams did not open"
+}
+
+# write_in_progress <seconds> <TERMs>: a kiosk's poll, whose write waits in
+# gunicorn for the database until <seconds> after a docker stop has begun,
+# which is when gunicorn takes its socket away.  A second into it, tini gets
+# <TERMs> more signals of the kind docker stop sends it.
+write_in_progress() {
+    docker exec -d "$PREFIX-st1" python -c '
+import os, sqlite3, sys, time
+c = sqlite3.connect("/var/lib/derbynet/derbynet.sqlite3", isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+open("/tmp/locked", "w").close()
+while os.path.exists("/run/derbynet/gunicorn.sock"):
+    time.sleep(0.05)
+time.sleep(1)
+for _ in range(int(sys.argv[2])):
+    os.kill(1, 15)
+time.sleep(int(sys.argv[1]) - 1)
+c.execute("COMMIT")' "$1" "$2"
+    docker exec "$PREFIX-st1" bash -c '
+        for _ in $(seq 100); do [ -e /tmp/locked ] && break; sleep 0.1; done
+        curl -m 60 -s "http://127.0.0.1/action.php?query=poll.kiosk&address=in-progress" >/tmp/poll 2>&1 &
+        sleep 2
+        [ -e /tmp/locked ] && [ -n "$(jobs -rp)" ]' || fail "no write waits for the database"
+}
+
 # The bare `wait` this guards against spun on about half the stops (2 of 4
-# on one machine), so the check stops the container STOPS times.
+# on one machine), so the check stops the container STOPS times.  docker
+# stop's grace is 10 s, and a stop that waits for no request gets half of it.
 check_stop() {
-    local began took status lines round
+    local round kept more
+    for more in 0 1; do
+        say "a write in progress is kept, with $more more TERM while it waits"
+        start st1 "$PREFIX-stop$more"
+        docker exec "$PREFIX-st1" curl -m 120 -fsS -o /dev/null -d 'action=setup.nodata&ez-new=checks' \
+            http://127.0.0.1/action.php
+        write_in_progress 2 "$more"
+        stop_st1 "with a write in progress" 9000
+        stop st1
+        kept="$(docker run --rm -v "$PREFIX-stop$more:/var/lib/derbynet" --entrypoint python "$IMAGE" -c '
+import sqlite3
+c = sqlite3.connect("/var/lib/derbynet/derbynet.sqlite3")
+print(*c.execute("select count(*) from kiosks_kiosk where address = ?", ["in-progress"]).fetchone())')"
+        echo "the kiosk's rows: $kept"
+        [ "$kept" = 1 ] || fail "docker stop lost the write in progress"
+    done
+
+    say "a request that hangs gets 4 s, and is cut before Docker's kill at 10 s, which would give status 137"
+    start st1 "$PREFIX-stop0"
+    write_in_progress 60 1
+    stop_st1 "with a request that hangs" 9000 0 4000
+    stop st1
+
+    say "while it migrates, before it serves: status 143, a TERM's"
+    docker run -d --name "$PREFIX-st1" -v "$PREFIX-stop-new:/var/lib/derbynet" "$IMAGE" >/dev/null
+    for _ in $(seq 300); do
+        ! grep -q 'derbynet: applying migrations' <<<"$(docker logs "$PREFIX-st1" 2>&1)" || break
+        sleep 0.1
+    done
+    stop_st1 "while it migrates" 5000 143
+    docker logs "$PREFIX-st1" 2>&1 | tail -n 3
+    if grep -q 'serving plain HTTP' <<<"$(docker logs "$PREFIX-st1" 2>&1)"; then
+        fail "the server had started before docker stop"
+    fi
+    stop st1
+
     for round in $(seq "${STOPS:-8}"); do
-        start st1 "$PREFIX-stop"
-        began="$(date +%s%N)"
-        docker stop "$PREFIX-st1" >/dev/null
-        took=$(( ($(date +%s%N) - began) / 1000000 ))
-        status="$(docker inspect -f '{{.State.ExitCode}}' "$PREFIX-st1")"
-        lines="$(docker logs "$PREFIX-st1" 2>&1 | wc -l)"
-        say "docker stop $round: $took ms, exit status $status, $lines log lines"
-        [ "$status" = 0 ] || fail "the container exited with $status"
-        # docker stop's grace is 10 s; the check allows half of it.
-        (( took < 5000 )) || fail "docker stop took $took ms"
-        (( lines < 200 )) || fail "the log grew to $lines lines while stopping"
+        start st1 "$PREFIX-stop0"
+        stop_st1 "$round" 5000
+        docker start "$PREFIX-st1" >/dev/null
+        wait_ready "$PREFIX-st1"
+        open_streams
+        # The bound tells the events gunicorn's graceful timeout, 1 s, from a
+        # longer one.  With a longer one it stops once its streams end, and
+        # each ends at its next alive, up to 4 s later, as nginx has gone.
+        stop_st1 "$round, with three streams open" 3500
         stop st1
     done
+}
+
+# streams <seconds> [option] <name=url>...: opens a stream by each url and
+# times what it hears (server/docker/ci/event_streams.py says how).
+streams() {
+    in_dev python3 -I server/docker/ci/event_streams.py "$@" || fail "the /events stream, above"
+}
+
+# starts_whole <container>: docker start, and the first answers it gives.  A
+# killed gunicorn leaves its socket, and nginx starts once both new ones are
+# there, so none is a 502.
+starts_whole() {
+    local got
+    docker start "$1" >/dev/null
+    got="$(docker exec "$1" bash -c '
+        for path in /events /index.php; do
+            for _ in $(seq 600); do
+                code="$(curl -m 10 -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1$path" 2>/dev/null)"
+                [ "$code" = 000 ] || break
+                sleep 0.05
+            done
+            echo "$path $code"
+        done')"
+    echo "the first answers after docker start: ${got//$'\n'/, }"
+    # No topics: the view answers 400.
+    [[ "$got" == "/events 400"$'\n'"/index.php "[23]?? ]] || fail "the container did not start again whole"
+}
+
+# The /events stream (#819) by each way a kiosk reaches it, and the gunicorn
+# of its own that serves it.
+check_events() {
+    local project="$PREFIX-events" work="$RUNNER_TEMP_DIR/events" lan url http https name got status
+    local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml" -f "$work/compose.yaml")
+    lan="$(lan_address)"
+    mkdir -p "$work"
+    cat > "$work/compose.yaml" <<'EOF_COMPOSE'
+services:
+  server:
+    environment:
+      DERBYNET_REQUEST_TIMEOUT: "10"
+    ports:
+      - "127.0.0.1:0:80"
+EOF_COMPOSE
+    export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT="$lan:0" DERBYNET_HTTPS_PORT="$lan:0" DERBYNET_ADDRESS="$lan"
+    compose_up "${compose[@]}"
+    unset DERBYNET_ADDRESS
+    url="http://$("${compose[@]}" port server 80)"
+    http="$lan:$(caddy_port 80 "${compose[@]}" | sed 's/.*://')"
+    https="$lan:$(caddy_port 443 "${compose[@]}" | sed 's/.*://')"
+    in_dev curl -fsS -m 30 -o "$work/root.crt" "http://$http/derbynet-ca.crt" \
+        || fail "http://$http/derbynet-ca.crt serves no root"
+    # The image's nginx package, with its own nginx.conf: a proxy that nobody
+    # told about the stream.
+    docker run -d --name "$PREFIX-events-outer" --network "${project}_default" -p 127.0.0.1::80 \
+        --entrypoint sh "$IMAGE" -c '
+            echo "server { listen 80; location / { proxy_pass http://server; } }" > /etc/nginx/conf.d/outer.conf
+            exec nginx -g "daemon off;"' >/dev/null
+    wait_ready "$PREFIX-events-outer"
+    new_event "$url"
+    say "four ways in, with DERBYNET_REQUEST_TIMEOUT=10"
+    streams 12 --fill --cacert "$work/root.crt" "the image's nginx=$url" "Caddy on HTTP=http://$http" \
+        "Caddy on HTTPS=https://$https" "a second nginx=http://$(docker port "$PREFIX-events-outer" 80/tcp)"
+    stop events-outer
+    "${compose[@]}" down --volumes
+
+    name="$PREFIX-ev1"
+    say "DERBYNET_REQUEST_TIMEOUT=3, less than the 4 s from one alive to the next, under" \
+        "DERBYNET_URL_PREFIX=/my-derbynet too, with the fewest threads GUNICORN_EVENT_THREADS takes"
+    start ev1 "$PREFIX-events" -p 127.0.0.1::80 -e DERBYNET_REQUEST_TIMEOUT=3 \
+        -e DERBYNET_URL_PREFIX=/my-derbynet -e GUNICORN_EVENT_THREADS=49
+    url="http://$(docker port "$name" 80/tcp)"
+    docker exec "$name" pgrep -f -- '--threads 49 ' >/dev/null || fail "no gunicorn runs with --threads 49"
+    new_event "$url"
+    streams 15 --fill "/events=$url" "/my-derbynet/events=$url/my-derbynet"
+
+    local process signal pattern exits logs
+    while IFS='|' read -r process signal pattern exits logs; do
+        say "$process gets a SIG$signal, by itself"
+        docker exec "$name" pkill "-$signal" -o -f "$pattern"
+        status="$(timeout 30 docker wait "$name")" || fail "the container ran on for 30 s"
+        got="$(docker logs "$name" 2>&1 | grep '^derbynet: .* exited' | tail -n 1)"
+        echo "exit status $status, $got"
+        [ "$status" = "$exits" ] || fail "the container exited with $status, not $exits"
+        [ "$got" = "derbynet: $process exited ($logs); stopping" ] || fail "no line names $process"
+        starts_whole "$name"
+    done <<'EOF_PROCESSES'
+the events gunicorn|KILL|unix:/run/derbynet/events.sock|137|137
+gunicorn|KILL|unix:/run/derbynet/gunicorn.sock|137|137
+nginx|TERM|nginx: master process|1|0
+EOF_PROCESSES
+    say "docker kill of the container, which leaves both sockets"
+    docker kill "$name" >/dev/null
+    starts_whole "$name"
+    stop ev1
+
+    say "DERBYNET_URL_PREFIX=/events: /events is the site, and its stream is at /events/events"
+    start ev2 "$PREFIX-events" -e DERBYNET_URL_PREFIX=/events
+    got="$(docker exec "$PREFIX-ev2" curl -m 30 -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/events)"
+    echo "/events: $got"
+    [ "$got" = "301 http://127.0.0.1/events/" ] || fail "/events answered $got"
+    # curl ends the stream itself, at its -m, with status 28.
+    got="$(docker exec "$PREFIX-ev2" curl -m 2 -sN -o /dev/null -w '%{http_code} %{content_type}' \
+        'http://127.0.0.1/events/events?topics=race')" || true
+    echo "/events/events: $got"
+    [ "$got" = "200 text/event-stream" ] || fail "/events/events answered $got"
+    stop ev2
 }
 
 check_reload() {
@@ -1405,18 +1617,37 @@ check_reload() {
     done
     [[ "$page" == *"$marker"* ]] || fail "the edit never showed"
     echo "the login page shows <!-- $marker -->"
+    say "after an edit of the view of /events, which the events gunicorn alone serves"
+    # A worker reads its views at its first request, so it gets one before.
+    page="$(in_dev curl -m 10 -sS "$url/events")"
+    [[ "$page" == "topics must name"* ]] || fail "/events answers $page before the edit"
+    sed -i "s/topics must name/$marker/" "$work/server/ui/kiosk_pages/events.py"
+    for _ in $(seq 30); do
+        # gunicorn looks once a second at the files it has loaded, and takes
+        # each as it first finds it, so it misses an edit made before that
+        # look.  The view was loaded by the request above, so it is saved
+        # again at each try.  The template above needs none of that: it is in
+        # the first look, before the worker serves (--reload-extra-file).
+        touch "$work/server/ui/kiosk_pages/events.py"
+        page="$(in_dev curl -m 10 -sS "$url/events")"
+        [[ "$page" == *"$marker"* ]] && break
+        sleep 1
+    done
+    [[ "$page" == *"$marker"* ]] || fail "the edit never showed: /events answers $page"
+    echo "/events answers: $page"
 }
 
 check_bad_env() {
     local setting out status
     for setting in 'MAX_UPLOAD_SIZE=16MB' 'DERBYNET_CONFIG_DIR=/var/lib/derbynet;evil' \
                    'DERBYNET_DATA_DIR=relative' 'DERBYNET_TRUSTED_PROXIES=10.0.0.1; evil' \
-                   'DERBYNET_URL_PREFIX=/a b' 'DERBYNET_REQUEST_TIMEOUT=30s'; do
+                   'DERBYNET_URL_PREFIX=/a b' 'DERBYNET_REQUEST_TIMEOUT=30s' \
+                   'GUNICORN_EVENT_THREADS=64.5' 'GUNICORN_EVENT_THREADS=48'; do
         status=0
         out="$(timeout 60 docker run --rm -e "$setting" "$IMAGE" 2>&1)" || status=$?
-        say "$setting: exit status $status: $(echo "$out" | tail -1)"
+        say "$setting: exit status $status: $out"
         [ "$status" != 0 ] || fail "the container started with $setting"
-        [[ "$out" == *"derbynet: ${setting%%=*}"* ]] || fail "no message names ${setting%%=*}"
+        [[ "$out" == "derbynet: ${setting%%=*}"* && "$out" != *$'\n'* ]] || fail "no one line names ${setting%%=*}"
     done
 }
 
@@ -1617,8 +1848,8 @@ check_timeout() {
     local args
     args="$(docker exec "$PREFIX-t1" ps -e -o args)"
     args="$(grep '[g]unicorn' <<<"$args")"
-    echo "${args%%$'\n'*}"
-    [[ "$args" == *"--timeout 600 "* ]] || fail "gunicorn's --timeout is not 600"
+    echo "$args"
+    if grep -v -e '--timeout 600 ' <<<"$args"; then fail "a gunicorn's --timeout is not 600"; fi
 }
 
 check_engine() {
@@ -1816,10 +2047,14 @@ check_allowed_hosts() {
     echo "docker: $(docker inspect -f '{{.State.Health.Status}}' "$name")"
     [ "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy ] \
         || fail "the container is not healthy with DERBYNET_ALLOWED_HOSTS set"
-    say "the named host answers, and another host is refused"
+    # With no event open, a request that passes the host check gets a 404.
+    say "the named host answers, at /events too, and another host is refused"
     code="$(docker exec "$name" curl -m 120 -sS -o /dev/null -w '%{http_code}' -H 'Host: derby.example.org' http://127.0.0.1/index.php)"
     echo "derby.example.org: $code"
     case "$code" in 2??|3??) ;; *) fail "the named host answered $code" ;; esac
+    code="$(docker exec "$name" curl -m 120 -sS -o /dev/null -w '%{http_code}' -H 'Host: derby.example.org' 'http://127.0.0.1/events?topics=race')"
+    echo "derby.example.org/events: $code"
+    [ "$code" = 404 ] || fail "/events answered the named host $code"
     code="$(docker exec "$name" curl -m 120 -sS -o /dev/null -w '%{http_code}' -H 'Host: other.example.org' http://127.0.0.1/index.php)"
     echo "other.example.org: $code"
     [ "$code" = 400 ] || fail "another host answered $code"
@@ -1973,7 +2208,7 @@ readme_ports_free() {
 }
 
 [ $# -gt 0 ] || set -- tls secret user upload bind-mount uid-env uid-root uid-takeover \
-    uid-exec client-ip forwarded-proto stop \
+    uid-exec client-ip forwarded-proto stop events \
     reload timeout engine postgres-password exec-database root bad-env allowed-hosts docs timer \
     caddy old-cert readme-compose acme
 [[ " $* " != *" readme-compose "* ]] || readme_ports_free
@@ -1998,6 +2233,7 @@ for check in "$@"; do
         engine) check_engine ;;
         forwarded-proto) check_forwarded_proto ;;
         stop) check_stop ;;
+        events) check_events ;;
         reload) check_reload ;;
         postgres-password) check_postgres_password ;;
         exec-database) check_exec_database ;;
