@@ -345,7 +345,13 @@ body[data-thumbnail] .k-row[hidden] { display: grid !important; }
 .k-scale img { position: absolute; bottom: 45%; left: 45vw; max-width: 10vw; z-index: 0; opacity: .55; }
 
 /* ----- flag ----------------------------------------------------------------- */
-.k-flag img { animation: k-wave 4s ease-in-out infinite; transform-origin: left center; }
+/* The wave turns the flag about its left edge, so its right end comes nearer
+   and draws past where the still flag ends. 75vw leaves that end room
+   inside the window all through the wave, where .k-center's 90% let the
+   window cut it; `test_kiosk_flag.py` steps the wave (#815, D10/ADR-10).
+   A flag that 70vh holds narrower than that keeps its size, as the default
+   flag does at 1920x1080. */
+.k-flag img { max-width: 75vw; animation: k-wave 4s ease-in-out infinite; transform-origin: left center; }
 
 /* ----- qrcode ---------------------------------------------------------------- */
 .k-qr { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh; }
