@@ -382,6 +382,108 @@ def saved_choice(page) -> dict:
     return page.evaluate("JSON.parse(localStorage.getItem('derbynet.replay.camera'))")
 
 
+def tracks_say(rate: str) -> str:
+    """A script that has every track's `getSettings()` give `rate`, a
+    JavaScript number, as its frame rate."""
+    return f"""(() => {{
+      const real = MediaStreamTrack.prototype.getSettings;
+      MediaStreamTrack.prototype.getSettings = function () {{
+        return Object.assign({{}}, real.call(this), {{frameRate: {rate}}});
+      }};
+    }})()"""
+
+
+def replay_plays(page):
+    """Waits for the ring to hold a frame, replays, and waits until a clip
+    that has frames has played to its end, when the page lets go of its
+    ring."""
+    page.wait_for_function("g_recorder !== null && g_recorder.oldest() !== null")
+    page.evaluate("handle_replay_message('TEST 1000 1 100')")
+    page.wait_for_function(
+        "g_last_clip !== null && g_last_clip.frames > 0 && g_last_clip.ring === null"
+    )
+    expect(replay_state(page)).to_have_attribute("data-replay-state", "setup")
+    # one read: the clip has played, and the canvas keeps its last frame
+    assert page.evaluate(
+        "() => { const c = document.getElementById('playback');"
+        " return c.getContext('2d')"
+        ".getImageData(c.width / 2, c.height / 2, 1, 1).data[3]; }"
+    ), "the replay drew nothing"
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+@pytest.mark.parametrize("rate", ["Infinity", "90000"])
+def test_a_camera_whose_rate_no_camera_has_records_and_replays(login, event, rate):
+    """Acceptance (#853): a camera whose track says an infinite frame rate,
+    or 90000, records and shows a replay with no page error. The page takes
+    the rate as a missing one, so it shows and remembers 0, a number, and
+    shows no "Infinity" or "NaN"."""
+    fast_replays(event, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error.message))
+    page.add_init_script(tracks_say(rate))
+    page.goto("/replay/")
+    # The first camera opened becomes the browser's choice, so it is saved.
+    page.wait_for_function("localStorage.getItem('derbynet.replay.camera') !== null")
+    # one read: the page saves the choice in the task that opens the camera,
+    # the one that makes the ring
+    assert page.evaluate("[g_recorder !== null, g_choice.frameRate]") == [True, 0]
+    # one read: saved once, as the first camera opens
+    assert saved_choice(page)["frameRate"] == 0
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, 0 fps$"))
+    replay_plays(page)
+    expect(page.locator("#replay")).not_to_contain_text(re.compile("Infinity|NaN"))
+    assert errors == []
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remembered_choice_with_no_rate_opens_its_camera(login, event):
+    """#853: a visit before the fix saved an infinite rate as null. The page
+    asks the camera for no rate then, opens it with no camera error, and
+    replays."""
+    fast_replays(event, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    first, _ = cameras(page)
+    page.evaluate(
+        "(label) => localStorage.setItem('derbynet.replay.camera', JSON.stringify("
+        "{deviceId: 'stale', label, width: 1280, height: 720, frameRate: null}))",
+        first,
+    )
+    open_replay(page)
+    expect(page.locator("#device-picker option:checked")).to_have_text(first)
+    expect(stream_info(page)).to_have_text(re.compile(r"^1280x720, [1-9]\d* fps$"))
+    expect(page.locator("#camera-error")).to_be_hidden()
+    replay_plays(page)
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_remembered_rate_no_camera_has_is_replaced_by_the_next_choice(login, event):
+    """#853: a visit before the fix saved 90000 as it came. No camera opens
+    at it, so the page says so, opens the camera at its own rate and
+    replays, and the operator's next choice is saved with a rate the camera
+    has."""
+    fast_replays(event, replay_post_roll_ms=500)
+    page = login("RaceCoordinator")
+    first, _ = cameras(page)
+    page.evaluate(
+        "(label) => localStorage.setItem('derbynet.replay.camera', JSON.stringify("
+        "{deviceId: 'stale', label, width: 640, height: 480, frameRate: 90000}))",
+        first,
+    )
+    open_replay(page)
+    expect(page.locator("#camera-error")).to_contain_text(
+        "This camera cannot record at 640 × 480, 90000 fps"
+    )
+    replay_plays(page)
+    page.get_by_label("Frame rate").select_option("15")
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, 15 fps$"))
+    expect(page.locator("#camera-error")).to_be_hidden()
+    page.wait_for_function(
+        "JSON.parse(localStorage.getItem('derbynet.replay.camera')).frameRate === 15"
+    )
+
+
 def test_an_unplugged_camera_stays_remembered(login, event):
     """The page opens another camera meanwhile, and keeps the choice for
     when the camera is back, until the operator chooses again."""

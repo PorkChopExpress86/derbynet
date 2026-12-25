@@ -299,7 +299,7 @@ function measure_camera(stream, connection, ms, options) {
             height: height,
             first: {width: start.width, height: start.height},
             frame_rate: counts_frames ? (seconds > 0 ? (last.presented - start.presented) / seconds : 0)
-              : (settings.frameRate || 0),
+              : track_frame_rate(settings),
             frame_rate_measured: counts_frames,
             settle_waited: start.settle_waited,
             settle_ms: start.settle_ms,

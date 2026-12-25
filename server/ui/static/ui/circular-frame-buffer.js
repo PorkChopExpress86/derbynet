@@ -194,7 +194,8 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   // browser's own does; and at REPLAY_MAX_FPS, the Frame rate picker's
   // highest (REPLAY_FRAME_RATES), where it gives none, as a
   // MediaStreamTrackGenerator's does not, nor a livestream's before its
-  // first frame (probe_756_settings.py in the same patch). The longest gap
+  // first frame (probe_756_settings.py in the same patch); a rate no
+  // camera has counts as none (track_frame_rate(), #853). The longest gap
   // between the ring's reads that run saw, 988 ms, at 60 fps is
   // 988 * 60 / 1000 = 59.3 frames, under the 60 one second holds. A frame
   // it holds keeps its camera buffer open until it is read.
@@ -203,7 +204,7 @@ function CircularFrameBuffer(stream, length_ms, fps) {
   var read_ended = Promise.resolve();
   function read_track_frames() {
     var track = stream.getVideoTracks()[0];
-    var track_rate = track.getSettings().frameRate;
+    var track_rate = track_frame_rate(track.getSettings());
     var buffer_fps = track_rate ? Math.max(frame_rate, track_rate) : REPLAY_MAX_FPS;
     var reader = new MediaStreamTrackProcessor(
       {track: track, maxBufferSize: Math.ceil(buffer_fps * TRACK_BUFFER_MS / 1000)}).readable.getReader();

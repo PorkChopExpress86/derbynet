@@ -29,9 +29,15 @@ function ice_candidate_key(candidate) {
 // Each viewer's video keeps its frame rate and gives up size under load,
 // capped by the codec negotiated (D158, D160). With the browser's
 // defaults, Chrome may lower the frame rate under load, and a replay at
-// half speed shows half as many.
+// half speed shows half as many. A track with no frame rate a camera has
+// (track_frame_rate()) is capped as for the Frame rate picker's highest: a
+// cap of 0, which none, 0 or an infinite one gave, sent no video (#853,
+// test_replay_odd_rates.py::
+// test_the_camera_sends_video_when_its_track_gives_no_rate_a_camera_has).
 function set_send_parameters(sender) {
   var settings = sender.track.getSettings();
+  var size = {width: settings.width, height: settings.height,
+              frameRate: track_frame_rate(settings) || REPLAY_FRAME_RATES[REPLAY_FRAME_RATES.length - 1]};
   var params = sender.getParameters();
   // Safari gives a sender no encodings before negotiation; the answer
   // sets them again. libwebrtc sends the first of params.codecs, which the
@@ -40,7 +46,7 @@ function set_send_parameters(sender) {
   var codec = params.codecs && params.codecs.length ? params.codecs[0].mimeType : '';
   params.degradationPreference = 'maintain-framerate';
   params.encodings.forEach(function (encoding) {
-    encoding.maxBitrate = send_bitrate(settings, codec);
+    encoding.maxBitrate = send_bitrate(size, codec);
   });
   return sender.setParameters(params);
 }
