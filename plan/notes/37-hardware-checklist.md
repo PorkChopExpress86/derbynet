@@ -29,13 +29,13 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 The jar is `$tree/timer/dist/lib/derby-timer.jar`. The build takes only an empty `$tree`: a second run prints `fatal: destination path '/tree' already exists and is not an empty directory.`, builds nothing and leaves the first jar there. To build again, first move the folder away with the logs in it, `mv "$tree" "$tree-$(date +%H%M%S)"`, then run the block again. The cleanup below leaves the moved folder for you to delete.
 
-The kiosk laptop reaches the server over the tailnet, as #569's checklist serves the iPhone. The laptop must be on the tailnet. **This step is unproven:** it was checked by reading `bin/phone` and was not run for this checklist. `bin/phone` refuses while `tailscale serve` serves anything it did not start (lines 26 to 36), and on 2026-12-18 the desktop already served something on port 8443. Run `tailscale serve status` first. If it lists a serve, ask before changing it, since it belongs to another service. Run this once, and paste what it printed into the comment on #37:
+The kiosk laptop reaches the server over the tailnet, as #569's checklist serves the iPhone. The laptop must be on the tailnet. **This step is unproven:** it was checked by reading `bin/phone` and was not run for this checklist. `bin/phone` starts beside the serves of other programs and leaves them as they are, such as the two the desktop had on ports 8443 and 8444 on 2026-12-21. When one of them is on port 443 or 80, `bin/phone` names the port and what is served there, starts nothing, and exits 1. That serve belongs to another service, so ask before changing it. Run this once, and paste what it printed into the comment on #37:
 
 ```bash
 VERIFY_PHONE_HTTP=1 .claude/skills/verify/bin/phone
 ```
 
-It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
+It asks for `sudo` (its `VERIFY_SUDO` default) to start `tailscale serve`, and should print `phone https://<host>.ts.net/` and `phone-http http://<host>.ts.net/`. When it cannot check an address from the desktop, it prints `phone-unchecked https://<host>.ts.net/` or `phone-http-unchecked http://<host>.ts.net/` instead, with the reason and what listens on that port, and leaves the serve on. Open that address on the laptop, and post the line with what the laptop showed, with `<host>` in place of the computer's tailnet name, which the line can hold twice. On race day the laptop reaches the server through the desktop's reverse proxy on a domain instead (D63). This checklist does not set that route up.
 
 Clean up afterwards: `.claude/skills/verify/bin/cleanup` in the same terminal, then `docker rmi "$DERBYNET_TEST_PREFIX-harness"`, `rm -f testing/{cookies,debug,output}.curl` (step 6 writes them), and `rm -rf "$tree"` once the log is attached.
 
@@ -94,7 +94,7 @@ Do these after steps 1 to 5 are written down: the demo in step 6 replaces the ev
    - Tap `Scale MPH`, `Welcome`, `Flag` and `Identify`.
    - Tap `QR code`, which is blank until it is set. Press `Configure` on the laptop's card, fill in `Page title` and `QR code`, and press `Save`.
 8. **On every page, look for:**
-   - No scrollbar, no text cut off, nothing drawn over other text. One exception is expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge. The `Best heat times` strip of the column pages differs from the recordings, which were made before #812: it now shows all 15 times.
+   - No scrollbar, no text cut off, nothing drawn over other text. One exception is expected. A list that scrolls (on deck, results by racer, standings) shows a row partly off its top or bottom edge.
    - Motion as smooth as in the recording: lanes and places land on now racing, the on-deck chart glides to the next heat, results by racer and standings scroll, slides crossfade, the winner fades in with confetti at `Reveal`, the scale-MPH car drives across, and the flag waves.
 
 ## Record

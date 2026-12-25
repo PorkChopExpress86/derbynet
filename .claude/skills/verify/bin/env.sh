@@ -34,8 +34,9 @@ RESTART_FILE="$DJANGO_STATE/restart"
 # The origins bin/phone serves this run at, comma-separated: its https origin,
 # and its http origin with VERIFY_PHONE_HTTP=1.  bin/serve trusts them.
 ORIGIN_FILE="$DJANGO_STATE/phone-origin"
-# Written once bin/phone has started tailscale serve on https, and on plain
-# http; cleanup stops each then.
+# Written just before bin/phone starts tailscale serve on https, and on plain
+# http: the address and the $BASE it proxies to, on a line.  cleanup turns each
+# off then.
 SERVE_FILE="$DJANGO_STATE/phone-serve"
 HTTP_SERVE_FILE="$DJANGO_STATE/phone-serve-http"
 # tailscale serve needs root: VERIFY_SUDO is the command that grants it, with

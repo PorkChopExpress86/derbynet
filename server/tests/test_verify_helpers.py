@@ -5,7 +5,9 @@ from a copy of the skill in a scratch checkout, with a stand-in `docker` and
 helper asks Docker for and which refusals it makes. `bin/serve`, the loop
 in the server's container, runs with a stand-in `uv` and `python`."""
 
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -517,78 +519,339 @@ def test_cleanup_fails_when_docker_does_not_list_a_kind(repo, listing):
     assert "cleaned" not in result.stdout
 
 
-def tailscale(repo, status):
-    path = repo.parent / "bin" / "tailscale"
-    path.write_text(
-        f'#! /bin/bash\necho "tailscale $*" >> "$STUB_CALLS"\nexit {status}\n'
-    )
-    path.chmod(0o755)
-    state(repo).mkdir(parents=True, exist_ok=True)
-    (state(repo) / "phone-serve").write_text("https://h.ts.net\n")
-
-
 def test_cleanup_turns_off_the_serve_it_started(repo):
-    tailscale(repo, 0)
+    started(repo, 443, both(OTHERS, web(443, BASE)))
     result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
 
     assert result.returncode == 0, result.stderr
     assert "stopped tailscale serve for https://h.ts.net" in result.stdout
+    assert left_served(repo) == OTHERS
     assert not state(repo).exists()
 
 
 def test_cleanup_keeps_the_serve_record_when_serve_stays_on(repo):
-    tailscale(repo, 1)
+    started(repo, 443, web(443, BASE))
     pid(repo, 41)
-    result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+    result, _ = helper(
+        repo,
+        "cleanup",
+        env={"VERIFY_SUDO": "env", "STUB_SERVE_FAILS": "--https=443"},
+    )
 
     assert result.returncode == 1
-    assert "FAIL tailscale serve is still on" in result.stderr
+    assert "FAIL tailscale serve for https://h.ts.net is still on" in result.stderr
     assert sorted(p.name for p in state(repo).iterdir()) == ["phone-serve"]
+
+
+def test_cleanup_turns_the_serve_off_once_the_server_is_gone(repo):
+    """Docker names the port of a VERIFY_PORT=0 run no more by then."""
+    started(repo, 443, web(443, BASE))
+    result, _ = helper(
+        repo,
+        "cleanup",
+        env={"VERIFY_SUDO": "env", "VERIFY_PORT": "0", "STUB_PORT_AFTER_DEV": "1"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert left_served(repo) == {}
+
+
+@pytest.mark.parametrize("port", [443, 80])
+@pytest.mark.parametrize(
+    "served, what",
+    [
+        (lambda port: web(port, "http://127.0.0.1:9999"), "/ http://127.0.0.1:9999"),
+        # Another run of the verify skill, which took the port since.
+        (lambda port: web(port, "http://127.0.0.1:8091"), "/ http://127.0.0.1:8091"),
+        (lambda port: tcp(port), '{"TCPForward": "127.0.0.1:22"}'),
+        # Not the serve this run started, which --bg keeps out of Foreground.
+        (
+            lambda port: {"Foreground": {"a1": web(port, BASE)}},
+            "/ http://127.0.0.1:8090",
+        ),
+    ],
+    ids=["program", "run", "tcp", "foreground"],
+)
+def test_cleanup_leaves_a_serve_the_run_did_not_start(repo, port, served, what):
+    """A record tells only what this run once started there."""
+    config = served(port)
+    started(repo, port, config)
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+
+    assert result.returncode == 0, result.stderr
+    assert f"left port {port} alone" in result.stdout
+    assert what in result.stdout
+    assert "stopped" not in result.stdout
+    assert serves(calls) == []
+    assert left_served(repo) == config
+    assert not state(repo).exists()
+
+
+def test_cleanup_drops_the_record_of_a_port_it_left_alone(repo):
+    """Also when the run's other serve stays on, whose record the next cleanup
+    needs."""
+    started(repo, 443, both(web(443, "http://127.0.0.1:9999"), web(80, BASE)))
+    record(repo, 80)
+    result, _ = helper(
+        repo,
+        "cleanup",
+        env={"VERIFY_SUDO": "env", "STUB_SERVE_FAILS": "--http=80"},
+    )
+
+    assert result.returncode == 1
+    assert "left port 443 alone" in result.stdout
+    assert sorted(p.name for p in state(repo).iterdir()) == ["phone-serve-http"]
+
+
+def test_cleanup_leaves_another_program_s_path_on_the_run_s_port(repo):
+    shared = web(443, BASE)
+    shared["Web"]["h.ts.net:443"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:9999"}
+    started(repo, 443, shared)
+    result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+
+    assert result.returncode == 0, result.stderr
+    assert left_served(repo)["Web"]["h.ts.net:443"]["Handlers"] == {
+        "/x": {"Proxy": "http://127.0.0.1:9999"}
+    }
+    assert not state(repo).exists()
+
+
+def test_cleanup_says_when_the_serve_was_off_already(repo):
+    started(repo, 443, OTHERS)
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "false"})
+
+    assert result.returncode == 0, result.stderr
+    assert "tailscale serve for https://h.ts.net was off already" in result.stdout
+    assert serves(calls) == []
+    assert not state(repo).exists()
+
+
+@pytest.mark.parametrize(
+    "served, sudo",
+    [("error: not running", "env"), (None, "false")],
+    ids=["no-status", "no-password"],
+)
+def test_cleanup_keeps_the_record_of_a_serve_it_cannot_check(repo, served, sudo):
+    started(repo, 443, served or web(443, BASE))
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": sudo})
+
+    assert result.returncode == 1
+    assert "FAIL tailscale serve for https://h.ts.net may be on" in result.stderr
+    assert serves(calls) == []
+    assert (state(repo) / "phone-serve").exists()
+
+
+def test_cleanup_keeps_the_record_when_it_cannot_check_the_end(repo):
+    """The `off` worked, and the status broke after it."""
+    started(repo, 443, web(443, BASE))
+    script = (
+        """"$@"; [[ "$*" != *off ]] || echo "error: not running" > "$here/served\""""
+    )
+    result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": sudo_that(repo, script)})
+
+    assert result.returncode == 1
+    assert "FAIL tailscale serve for https://h.ts.net may be on" in result.stderr
+    assert "stopped" not in result.stdout
+    assert (state(repo) / "phone-serve").exists()
+
+
+def test_cleanup_leaves_a_serve_that_came_while_sudo_asked(repo):
+    started(repo, 443, web(443, BASE))
+    taken = web(443, "http://127.0.0.1:9999")
+    result, calls = helper(
+        repo, "cleanup", env={"VERIFY_SUDO": prompting_sudo(repo, taken)}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "left port 443 alone" in result.stdout
+    assert serves(calls) == []
+    assert left_served(repo) == taken
 
 
 # --- phone: tailscale serve for a real phone, over HTTPS and, on request, HTTP
 
-# A stand-in `tailscale` and `curl`, recording each call as docker's stub
-# does. `status --json` names the machine h.ts.net, `serve status` prints
-# STUB_SERVED, and `serve` exits STUB_SERVE_STATUS. `curl` answers 200,
-# or STUB_PLAIN_CODE for a plain-HTTP URL.
-TAILSCALE = r"""#! /bin/bash
-{ echo tailscale; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
-case "$1 $2" in
-  "status --json") echo '{"Self": {"DNSName": "h.ts.net."}}' ;;
-  "serve status") echo "${STUB_SERVED:-No serve config}" ;;
-  *) exit "${STUB_SERVE_STATUS:-0}" ;;
-esac
+# A stand-in `tailscale`, `curl` and `ss`; `tailscale` and `curl` record each
+# call as docker's stub does. `status --json` names the machine h.ts.net.
+# `serve status` prints the file `served` with --json, and text without it, and
+# exits STUB_STATUS_FAILS. `serve` changes that file as v1.106.6 does
+# (`removeWebServe` in its serve_v2.go: `off` takes the path of --set-path away,
+# or every path of the port without one, and fails when there is none), or
+# fails for an option STUB_SERVE_FAILS names. `curl` answers as this run's
+# server, or as STUB_BASE, STUB_HTTPS and STUB_HTTP say for the server's own
+# address and its https and http tailnet addresses: `down` gives no answer,
+# `cut` breaks off after the code, `other` is another server's page, `no-css`
+# lacks the stylesheet, `empty` answers with an empty file, and a number is the
+# code of every answer. `ss` prints STUB_SS as `ss -ltn` does: without -n ports
+# have names, without -t a column comes first, and without -l none listens.
+TAILSCALE = r"""#! /usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with open(os.environ["STUB_CALLS"], "a") as calls:
+    print("tailscale", *args, "--", sep="\n", file=calls)
+if args == ["status", "--json"]:
+    print('{"Self": {"DNSName": "h.ts.net."}}')
+    sys.exit()
+file = Path(__file__).with_name("served")
+text = file.read_text().strip()
+if args == ["serve", "status", "--json"]:
+    print(text)
+    sys.exit(int(os.environ.get("STUB_STATUS_FAILS", "0")))
+config = {} if text == "No serve config" else json.loads(text) or {}
+web = config.setdefault("Web", {})
+tcp = config.setdefault("TCP", {})
+if args == ["serve", "status"]:
+    for host, server in web.items():
+        print(f"https://{host} (tailnet only)")
+        for path, handler in server["Handlers"].items():
+            print(f"|-- {path} proxy {handler.get('Proxy')}")
+    sys.exit()
+option = next(arg for arg in args if arg.startswith("--http"))
+if option in os.environ.get("STUB_SERVE_FAILS", "").split():
+    sys.exit(f"error: no {option}")
+scheme, port = option[2:].split("=")
+host = f"h.ts.net:{port}"
+if args[-1] == "off":
+    handlers = web.get(host, {}).get("Handlers", {})
+    paths = [a.partition("=")[2] for a in args if a.startswith("--set-path=")]
+    paths = paths or list(handlers)
+    if not paths or not handlers.keys() >= set(paths):
+        sys.exit("error: failed to remove web serve: handler does not exist")
+    for path in paths:
+        del handlers[path]
+    if not handlers:
+        del web[host], tcp[port]
+else:
+    tcp[port] = {scheme.upper(): True}
+    handlers = web.setdefault(host, {}).setdefault("Handlers", {})
+    handlers["/"] = {"Proxy": args[-1]}
+file.write_text(json.dumps({key: value for key, value in config.items() if value}))
 """
 CURL = r"""#! /bin/bash
 { echo curl; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
-case "$*" in
-  *http://h.ts.net*) printf '%s' "${STUB_PLAIN_CODE:-200}" ;;
-  *) printf 200 ;;
+url=${!#} out=$(printf '%s\n' "$@" | sed -n '/^-o$/{n;p}')
+case "$url" in
+  http://127.0.0.1:*) as=${STUB_BASE:-} ;;
+  https://h.ts.net/*) as=${STUB_HTTPS:-} ;;
+  http://h.ts.net/*) as=${STUB_HTTP:-} ;;
 esac
+code=200 body="this run's $url"
+case "$url" in */static/ui/app.css) body="this run's css" ;; esac
+case "$as" in
+  down) echo "curl: (7) refused" >&2; printf 000; exit 7 ;;
+  cut) echo "curl: (18) cut off" >&2; printf 200; exit 18 ;;
+  other) body="another server's page" ;;
+  no-css) case "$url" in *app.css) code=404 body="not found" ;; esac ;;
+  empty) : > "$out"; printf 200; exit 0 ;;
+  ?*) code=$as ;;
+esac
+echo "$body" > "$out"
+printf '%s' "$code"
 """
+SS = r"""#! /bin/bash
+lines=${STUB_SS:-}
+[[ $1 = *n* ]] || lines=$(sed -e 's/:443 /:https /' -e 's/:80 /:http /' <<<"$lines")
+[[ $1 = *t* ]] || lines=$(sed 's/^/tcp /' <<<"$lines")
+[[ $1 = *l* ]] || lines=
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\n%s\n' "$lines"
+"""
+BASE = "http://127.0.0.1:8090"
+
+
+def web(port, target):
+    """A serve of TARGET on PORT, as `tailscale serve status --json` lists it."""
+    return {
+        "TCP": {str(port): {"HTTPS": True}},
+        "Web": {f"h.ts.net:{port}": {"Handlers": {"/": {"Proxy": target}}}},
+    }
+
+
+def both(*configs):
+    return {
+        key: {k: v for config in configs for k, v in config[key].items()}
+        for key in ("TCP", "Web")
+    }
+
+
+# Serves of other programs, in the shape #821 recorded.
+OTHERS = both(
+    web(8443, "http://127.0.0.1:9001"),
+    web(8444, "http://127.0.0.1:9002"),
+)
+
+
 # bin/doctor and bin/restart, which bin/phone runs, are stood in for.
 STEP = '#! /bin/bash\n{ echo %s; echo --; } >> "$STUB_CALLS"\n'
 
 
-def phone(repo, env=None, served=None):
+def now_served(repo, served):
+    """What `tailscale serve status` prints from now on: text, or a config."""
+    text = served if isinstance(served, str) else json.dumps(served, indent=2)
+    (repo.parent / "bin" / "served").write_text(text + "\n")
+
+
+def left_served(repo):
+    """The serves the stand-in `tailscale` has now."""
+    return json.loads((repo.parent / "bin" / "served").read_text())
+
+
+def stand_ins(repo, served):
     bin_dir = repo.parent / "bin"
-    for name, text in (("tailscale", TAILSCALE), ("curl", CURL)):
+    for name, text in (("tailscale", TAILSCALE), ("curl", CURL), ("ss", SS)):
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
-    for name in ("doctor", "restart"):
-        path = repo / ".claude" / "skills" / "verify" / "bin" / name
-        path.write_text(STEP % name)
+    now_served(repo, served)
     state(repo).mkdir(parents=True, exist_ok=True)
-    return helper(
+
+
+def record(repo, port, target=BASE):
+    """The record bin/phone keeps of the serve it started on PORT."""
+    name, scheme = {443: ("phone-serve", "https"), 80: ("phone-serve-http", "http")}[
+        port
+    ]
+    state(repo).mkdir(parents=True, exist_ok=True)
+    (state(repo) / name).write_text(f"{scheme}://h.ts.net {target}\n")
+
+
+def started(repo, port, served):
+    """A run that once started a serve on PORT, with SERVED on now."""
+    stand_ins(repo, served)
+    record(repo, port)
+
+
+def sudo_that(repo, script):
+    """A stand-in `sudo` that runs SCRIPT, with its command in "$@"."""
+    path = repo.parent / "bin" / "sudo"
+    path.write_text(f'#! /bin/bash\nhere=$(dirname "$0")\n{script}\n')
+    path.chmod(0o755)
+    return str(path)
+
+
+def prompting_sudo(repo, taken):
+    """Asks for a password once for each parent process, as sudoers says of
+    timestamp_type with no terminal, and TAKEN is served by the time it has
+    it."""
+    return sudo_that(
         repo,
-        "phone",
-        env={
-            "VERIFY_SUDO": "env",
-            **({"STUB_SERVED": served} if served else {}),
-            **(env or {}),
-        },
+        f"""[ -e "$here/asked-$PPID" ] || {{
+  touch "$here/asked-$PPID"
+  echo '{json.dumps(taken)}' > "$here/served"
+}}
+exec "$@\"""",
     )
+
+
+def phone(repo, env=None, served="No serve config", doctor="", restart=""):
+    """Runs bin/phone; DOCTOR and RESTART are lines its stand-in bin/doctor and
+    bin/restart run too."""
+    stand_ins(repo, served)
+    for name, line in (("doctor", doctor), ("restart", restart)):
+        path = repo / ".claude" / "skills" / "verify" / "bin" / name
+        path.write_text(STEP % name + line)
+    return helper(repo, "phone", env={"VERIFY_SUDO": "env", **(env or {})})
 
 
 def serves(calls):
@@ -622,7 +885,10 @@ def test_the_sudo_command_may_carry_options(repo):
     result, calls = helper(repo, "cleanup", env=sudo)
 
     assert result.returncode == 0, result.stderr
-    assert serves(calls) == [["--https=443", "off"], ["--http=80", "off"]]
+    assert serves(calls) == [
+        ["--https=443", "--set-path=/", "off"],
+        ["--http=80", "--set-path=/", "off"],
+    ]
 
 
 def test_phone_serves_plain_http_too_when_asked(repo):
@@ -641,48 +907,619 @@ def test_phone_serves_plain_http_too_when_asked(repo):
     assert (state(repo) / "phone-origin").read_text() == (
         "https://h.ts.net,http://h.ts.net\n"
     )
-    assert (state(repo) / "phone-serve-http").read_text() == "http://h.ts.net\n"
     assert "http://h.ts.net/static/ui/app.css" in curled(calls)
+    # The first answer waits for the serve's certificate.
+    asked = [c for c in calls if c[0] == "curl"]
+    assert {c[c.index("--max-time") + 1] for c in asked} == {"60"}
 
 
 def test_phone_adds_plain_http_to_the_serve_it_started(repo):
-    state(repo).mkdir(parents=True, exist_ok=True)
-    (state(repo) / "phone-serve").write_text("https://h.ts.net\n")
+    record(repo, 443)
     result, calls = phone(
         repo,
         env={"VERIFY_PHONE_HTTP": "1"},
-        served="https://h.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8090",
+        served=both(OTHERS, web(443, BASE)),
     )
 
     assert result.returncode == 0, result.stderr
     assert serves(calls) == [["--bg", "--http=80", "http://127.0.0.1:8090"]]
 
 
-def test_phone_leaves_a_serve_it_did_not_start(repo):
+def test_phone_starts_nothing_when_the_run_serves_both_ports(repo):
+    record(repo, 443)
+    record(repo, 80)
     result, calls = phone(
         repo,
-        env={"VERIFY_PHONE_HTTP": "1"},
-        served="https://h.ts.net\n|-- / proxy http://127.0.0.1:9999",
+        # A password asked for here would fail the run.
+        env={"VERIFY_PHONE_HTTP": "1", "VERIFY_SUDO": "false"},
+        served=both(web(443, BASE), web(80, BASE)),
     )
 
-    assert result.returncode == 1
-    assert "leaving it alone" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "phone https://h.ts.net/",
+        "phone-http http://h.ts.net/",
+    ]
     assert serves(calls) == []
 
 
-def test_phone_fails_when_the_plain_http_page_does_not_answer(repo):
-    result, _ = phone(repo, env={"VERIFY_PHONE_HTTP": "1", "STUB_PLAIN_CODE": "502"})
+# Where a server whose port Docker picks was before a `docker restart`, which
+# gives it another port.
+MOVED = "http://127.0.0.1:32768"
+
+
+def test_phone_serves_anew_a_server_that_docker_moved(repo):
+    record(repo, 443, MOVED)
+    result, calls = phone(repo, served=web(443, MOVED))
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [HTTPS_ON]
+    assert left_served(repo) == web(443, BASE)
+
+    # The old address is no longer this run's: another run may have it now.
+    now_served(repo, web(443, MOVED))
+    cleaned, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == web(443, MOVED)
+
+
+# How the start of a moved server's serve can end, as a stand-in `sudo` and
+# what else phone runs with.
+CUT_SHORT = pytest.mark.parametrize(
+    "script, env",
+    [
+        ('exec "$@"', {"STUB_SERVE_FAILS": "--https=443"}),
+        ('[ "$1" = true ] || { kill -KILL "$PPID"; exit 1; }', {}),
+        ('"$@"; [ "$1" = true ] || kill -KILL "$PPID"', {}),
+    ],
+    ids=["fails", "killed-before", "killed-after"],
+)
+
+
+def cut_short(repo, script, env):
+    record(repo, 443, MOVED)
+    result, _ = phone(
+        repo,
+        env={**env, "VERIFY_SUDO": sudo_that(repo, script)},
+        served=both(OTHERS, web(443, MOVED)),
+    )
+    assert result.returncode != 0
+
+
+@CUT_SHORT
+def test_cleanup_knows_a_moved_server_s_serve_after_a_start_cut_short(
+    repo, script, env
+):
+    cut_short(repo, script, env)
+    result, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+
+    assert result.returncode == 0, result.stderr
+    said = result.stdout.splitlines()
+    assert said[0] == "stopped tailscale serve for https://h.ts.net"
+    assert said[1].startswith("cleaned verify-v1 ")
+    assert left_served(repo) == OTHERS
+
+
+@CUT_SHORT
+def test_phone_knows_a_moved_server_s_serve_after_a_start_cut_short(repo, script, env):
+    cut_short(repo, script, env)
+    result, _ = phone(repo, served=left_served(repo))
+
+    assert result.returncode == 0, result.stderr
+    assert left_served(repo) == both(OTHERS, web(443, BASE))
+
+
+HTTPS_ON = ["--bg", "--https=443", BASE]
+HTTP_ON = ["--bg", "--http=80", BASE]
+ASKS_HTTP = {"VERIFY_PHONE_HTTP": "1"}
+
+
+@pytest.mark.parametrize(
+    "env, lines, started",
+    [
+        ({}, ["phone https://h.ts.net/"], [HTTPS_ON]),
+        (
+            ASKS_HTTP,
+            ["phone https://h.ts.net/", "phone-http http://h.ts.net/"],
+            [HTTPS_ON, HTTP_ON],
+        ),
+    ],
+    ids=["https", "http-too"],
+)
+def test_phone_starts_beside_the_serves_of_other_programs(repo, env, lines, started):
+    result, calls = phone(repo, env=env, served=OTHERS)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == lines
+    assert serves(calls) == started
+    assert "8443" not in str(calls)
+    assert "8444" not in str(calls)
+
+
+@pytest.mark.parametrize("status", ["{}", "null", "No serve config"])
+def test_phone_reads_an_empty_status_as_nothing_served(repo, status):
+    result, calls = phone(repo, served=status)
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [HTTPS_ON]
+
+
+def tcp(port):
+    return {"TCP": {str(port): {"TCPForward": "127.0.0.1:22"}}}
+
+
+@pytest.mark.parametrize(
+    "served, port, what",
+    [
+        (web(443, "http://127.0.0.1:9999"), 443, "/ http://127.0.0.1:9999"),
+        (web(80, "http://127.0.0.1:9999"), 80, "/ http://127.0.0.1:9999"),
+        # This run's own server, with no record that this run serves it.
+        (web(443, BASE), 443, f"/ {BASE}"),
+        (tcp(443), 443, '{"TCPForward": "127.0.0.1:22"}'),
+        ({"Web": web(443, "http://127.0.0.1:9999")["Web"]}, 443, "9999"),
+        ({"Web": {"h.ts.net:443": {"Handlers": {}}}}, 443, "nothing"),
+        (
+            {"Foreground": {"a1": web(443, "http://127.0.0.1:9999")}},
+            443,
+            "/ http://127.0.0.1:9999",
+        ),
+        (
+            {**OTHERS, "Foreground": {"a1": tcp(80)}},
+            80,
+            '{"TCPForward": "127.0.0.1:22"}',
+        ),
+        (
+            {"Web": {"h.ts.net:443": {"Handlers": {"/": {"Text": "hello"}}}}},
+            443,
+            '/ {"Text": "hello"}',
+        ),
+    ],
+    ids=[
+        "443",
+        "80",
+        "443-no-record",
+        "tcp",
+        "web-alone",
+        "web-no-handler",
+        "foreground",
+        "foreground-tcp-80",
+        "text",
+    ],
+)
+def test_phone_leaves_a_serve_it_did_not_start(repo, served, port, what):
+    result, calls = phone(repo, env=ASKS_HTTP, served=served)
 
     assert result.returncode == 1
-    assert "FAIL http://h.ts.net/login/ answered 502" in result.stderr
+    assert f"has something on port {port} that this run did not start" in result.stderr
+    assert what in result.stderr
+    assert result.stdout == ""
+    assert serves(calls) == []
+    assert ["restart"] not in calls
+    assert not (state(repo) / "phone-origin").exists()
+
+
+def test_phone_names_each_port_it_cannot_have(repo):
+    result, calls = phone(
+        repo,
+        env=ASKS_HTTP,
+        served=both(
+            web(443, "http://127.0.0.1:9998"), web(80, "http://127.0.0.1:9999")
+        ),
+    )
+
+    assert result.returncode == 1
+    assert "port 443" in result.stderr
+    assert "127.0.0.1:9998" in result.stderr
+    assert "port 80" in result.stderr
+    assert "127.0.0.1:9999" in result.stderr
+    assert serves(calls) == []
+
+
+def served_https_only(repo):
+    result, calls = phone(repo, served=web(80, "http://127.0.0.1:9999"))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["phone https://h.ts.net/"]
+    assert serves(calls) == [HTTPS_ON]
+    assert (state(repo) / "phone-origin").read_text() == "https://h.ts.net\n"
+
+
+def test_another_program_on_80_stops_no_run_that_did_not_ask_for_80(repo):
+    served_https_only(repo)
+
+
+def test_another_program_on_the_80_this_run_once_served_stops_no_run(repo):
+    record(repo, 80)
+    served_https_only(repo)
+
+
+@pytest.mark.parametrize(
+    "served, still_on",
+    [
+        (web(443, "http://127.0.0.1:80901"), False),
+        (
+            {
+                "Web": {
+                    "h.ts.net:443": {
+                        "Handlers": {
+                            "/": {"Proxy": BASE},
+                            "/x": {"Proxy": "http://127.0.0.1:9999"},
+                        }
+                    }
+                }
+            },
+            True,
+        ),
+        # A serve started without --bg, which this run's is not.
+        ({"Foreground": {"a1": web(443, BASE)}}, False),
+    ],
+    ids=["longer-port", "second-path", "foreground"],
+)
+def test_a_record_does_not_make_another_program_s_serve_the_run_s(
+    repo, served, still_on
+):
+    record(repo, 443)
+    result, calls = phone(repo, served=served)
+
+    assert result.returncode == 1
+    assert "has something on port 443" in result.stderr
+    assert ("this run's serve on port 443 is still on" in result.stderr) == still_on
+    assert serves(calls) == []
+
+
+@pytest.mark.parametrize(
+    "status, env",
+    [
+        ("error: not running", {}),
+        ("", {}),
+        ("[]", {}),
+        ('{"Web": {"h.ts.net": {}}}', {}),
+        ('{"Web": {"h.ts.net:443": {"Handlers": {"/": {"Proxy": 5}}}}}', {}),
+        ("{}", {"STUB_STATUS_FAILS": "1"}),
+    ],
+    ids=["text", "nothing", "list", "no-port", "number", "command-fails"],
+)
+def test_phone_starts_nothing_when_it_cannot_read_the_serves(repo, status, env):
+    result, calls = phone(repo, env=env, served=status)
+
+    assert result.returncode == 1
+    assert "what it serves is unknown" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert serves(calls) == []
+    assert ["restart"] not in calls
+
+
+def test_phone_starts_nothing_when_a_port_is_taken_during_the_restart(repo):
+    """Not the other port either, and it asks for no password."""
+    taken = json.dumps(web(80, "http://127.0.0.1:9999"))
+    result, calls = phone(
+        repo,
+        env={**ASKS_HTTP, "VERIFY_SUDO": "false"},
+        restart=f'echo \'{taken}\' > "$(dirname "$STUB_CALLS")/served"\n',
+    )
+
+    assert result.returncode == 1
+    assert "has something on port 80" in result.stderr
+    assert "still on" not in result.stderr
+    assert ["restart"] in calls
+    assert serves(calls) == []
+
+
+@pytest.mark.parametrize("env", [{}, {"VERIFY_PHONE_HTTP": "1"}], ids=["https", "both"])
+def test_phone_leaves_a_serve_that_came_while_sudo_asked(repo, env):
+    """The last read comes after the password."""
+    taken = web(443, "http://127.0.0.1:9999")
+    result, calls = phone(repo, env={**env, "VERIFY_SUDO": prompting_sudo(repo, taken)})
+
+    assert result.returncode == 1
+    assert "has something on port 443" in result.stderr
+    assert serves(calls) == []
+    assert left_served(repo) == taken
+
+
+def test_phone_starts_nothing_without_the_password(repo):
+    result, calls = phone(repo, env={"VERIFY_SUDO": "false"})
+
+    assert result.returncode == 1
+    assert "VERIFY_SUDO (false) grants no root" in result.stderr
+    assert result.stdout == ""
+    assert serves(calls) == []
+    assert not (state(repo) / "phone-serve").exists()
+
+
+def test_sudo_asks_for_its_password_once_a_command(repo):
+    """It asks again for a command of another parent process, such as a
+    subshell's, and a serve that came by then would be replaced."""
+    sudo = {"VERIFY_SUDO": sudo_that(repo, 'touch "$here/asked-$PPID"; exec "$@"')}
+    result, _ = phone(repo, env={**ASKS_HTTP, **sudo})
+    assert result.returncode == 0, result.stderr
+    asked = list((repo.parent / "bin").glob("asked-*"))
+    assert len(asked) == 1
+    asked[0].unlink()
+
+    result, _ = helper(repo, "cleanup", env=sudo)
+    assert result.returncode == 0, result.stderr
+    assert len(list((repo.parent / "bin").glob("asked-*"))) == 1
+
+
+def cleaned_by(repo, stderr):
+    """Runs the clean-up command a message of bin/phone gives."""
+    [line] = [line for line in stderr.splitlines() if "is still on" in line]
+    *variables, path = shlex.split(line.partition(" turn it off with: ")[2])
+    assert path == str(repo / ".claude" / "skills" / "verify" / "bin" / "cleanup")
+    env = dict(variable.split("=", 1) for variable in variables)
+    assert env.pop("VERIFY_PORT") == "8090"
+    assert env.keys() == {"VERIFY_RUN", "VERIFY_SERVER", "VERIFY_SUDO"}
+    result, _ = helper(repo, "cleanup", env=env)
+    return result
+
+
+def then_served(repo, text):
+    """A VERIFY_SUDO with a space in it, by the end of whose https serve `serve
+    status --json` prints TEXT."""
+    script = f"""[[ "$*" = *--bg*--https=443* ]] && echo '{text}' > "$here/served"
+exit 0"""
+    return "env " + sudo_that(repo, f'"$@" || exit\n{script}')
+
+
+def test_phone_says_its_https_is_on_when_another_program_takes_80(repo):
+    other = web(80, "http://127.0.0.1:9999")
+    sudo = then_served(repo, json.dumps(both(web(443, BASE), other)))
+    result, calls = phone(repo, env={**ASKS_HTTP, "VERIFY_SUDO": sudo})
+
+    assert result.returncode == 1
+    assert "has something on port 80" in result.stderr
+    assert result.stdout == ""
+    assert serves(calls) == [HTTPS_ON]
+    cleaned = cleaned_by(repo, result.stderr)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == other
+
+
+def test_phone_says_its_https_is_on_when_http_does_not_start(repo):
+    result, calls = phone(repo, env={**ASKS_HTTP, "STUB_SERVE_FAILS": "--http=80"})
+
+    assert result.returncode == 1
+    assert "error: no --http=80" in result.stderr
+    assert result.stdout == ""
+    assert serves(calls)[-1] == HTTP_ON
+    cleaned = cleaned_by(repo, result.stderr)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == {}
+
+
+def test_phone_says_its_https_is_on_when_the_status_breaks(repo):
+    sudo = then_served(repo, "error: not running")
+    result, calls = phone(repo, env={**ASKS_HTTP, "VERIFY_SUDO": sudo})
+
+    assert result.returncode == 1
+    assert "what it serves is unknown" in result.stderr
+    assert serves(calls) == [HTTPS_ON]
+    now_served(repo, web(443, BASE))
+    cleaned = cleaned_by(repo, result.stderr)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == {}
+
+
+def test_phone_starts_over_a_record_that_a_kill_left_empty(repo):
+    state(repo).mkdir(parents=True)
+    (state(repo) / "phone-serve").write_text("")
+    result, calls = phone(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert serves(calls) == [HTTPS_ON]
+
+
+def test_cleanup_takes_nothing_for_the_run_s_by_an_empty_record(repo):
+    started(repo, 443, OTHERS)
+    (state(repo) / "phone-serve").write_text("")
+    result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "false"})
+
+    assert result.returncode == 0, result.stderr
+    assert "tailscale serve for port 443 was off already" in result.stdout
+    assert serves(calls) == []
+
+
+@pytest.mark.parametrize(
+    "fails, what",
+    [
+        ({"doctor": "exit 1\n"}, "doctor fails"),
+        ({"restart": "echo no server; exit 1\n"}, "no server"),
+        ({"env": {"STUB_BASE": "502"}}, f"FAIL {BASE}/login/ answered 502"),
+        ({"env": {"STUB_BASE": "no-css"}}, f"FAIL {BASE}/static/ui/app.css"),
+    ],
+    ids=["doctor", "restart", "login", "css"],
+)
+def test_phone_says_an_earlier_serve_is_on_when_the_server_fails(repo, fails, what):
+    record(repo, 443)
+    record(repo, 80)
+    served = both(OTHERS, web(443, BASE), web(80, BASE))
+    result, calls = phone(repo, served=served, **fails)
+
+    assert result.returncode == 1
+    assert what in result.stderr
+    assert "this run's serve on port 443 80 is still on" in result.stderr
+    assert result.stdout == ""
+    assert serves(calls) == []
+    cleaned = cleaned_by(repo, result.stderr)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == OTHERS
+
+
+def test_phone_says_its_http_is_on_beside_another_program_s_path(repo):
+    """A run that asks for https alone does not stop for port 80, and Django
+    trusts that origin no more."""
+    record(repo, 80)
+    shared = web(80, BASE)
+    shared["Web"]["h.ts.net:80"]["Handlers"]["/x"] = {"Proxy": "http://127.0.0.1:9999"}
+    result, _ = phone(repo, served=shared)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["phone https://h.ts.net/"]
+    assert "this run's serve on port 80 is still on" in result.stderr
+
+
+def test_phone_knows_the_serve_it_was_killed_after(repo):
+    """The record is written first, so a kill right after the start leaves no
+    serve the run does not know."""
+    sudo = sudo_that(repo, '"$@"; [ "$1" = true ] || kill -KILL "$PPID"')
+    killed, _ = phone(repo, env={"VERIFY_SUDO": sudo})
+    assert killed.returncode == -9
+    now = left_served(repo)
+    assert now == web(443, BASE)
+
+    result, calls = phone(repo, env={"VERIFY_SUDO": "false"}, served=now)
+    assert result.returncode == 0, result.stderr
+    cleaned, _ = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert left_served(repo) == {}
+
+
+@pytest.mark.parametrize(
+    "base, line",
+    [
+        ("no-css", f"FAIL {BASE}/static/ui/app.css answered 404"),
+        ("502", f"FAIL {BASE}/login/ answered 502"),
+        ("down", f"FAIL {BASE}/login/ did not answer: curl: (7) refused"),
+    ],
+)
+def test_phone_starts_no_serve_for_a_server_that_does_not_answer(repo, base, line):
+    result, calls = phone(repo, env={**ASKS_HTTP, "STUB_BASE": base})
+
+    assert result.returncode == 1
+    assert line in result.stderr.splitlines()
+    assert serves(calls) == []
+    assert calls.index(["restart"]) < [c[0] for c in calls].index("curl")
+
+
+def test_phone_fails_when_tailscale_does_not_start_the_serve(repo):
+    result, calls = phone(repo, env={"STUB_SERVE_FAILS": "--https=443"})
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert serves(calls) == [HTTPS_ON]
+    assert "error: no --https=443" in result.stderr
+    assert "still on" not in result.stderr
+
+
+LISTENS = "LISTEN 0 4096 {}:{} 0.0.0.0:*"
+
+
+@pytest.mark.parametrize(
+    "answer, why",
+    [
+        ("other", "static/ui/app.css is not this run's"),
+        ("empty", "static/ui/app.css is not this run's"),
+        ("no-css", "static/ui/app.css answered 404"),
+        ("502", "login/ answered 502"),
+        ("down", "login/ did not answer: curl: (7) refused"),
+        ("cut", "login/ did not answer: curl: (18) cut off"),
+    ],
+)
+@pytest.mark.parametrize(
+    "var, good, bad, port, record",
+    [
+        (
+            "STUB_HTTPS",
+            "phone-http http://h.ts.net/",
+            "phone-unchecked https://h.ts.net/",
+            443,
+            "phone-serve",
+        ),
+        (
+            "STUB_HTTP",
+            "phone https://h.ts.net/",
+            "phone-http-unchecked http://h.ts.net/",
+            80,
+            "phone-serve-http",
+        ),
+    ],
+    ids=["https", "http"],
+)
+def test_phone_leaves_a_serve_on_that_it_cannot_check(
+    repo, var, good, bad, port, record, answer, why
+):
+    result, calls = phone(
+        repo, env={**ASKS_HTTP, var: answer, "STUB_PUBLISHER": "nginx"}, served=OTHERS
+    )
+
+    assert result.returncode == 3, result.stderr
+    unchecked = f"{bad} ({why}; container nginx publishes port {port} of this computer)"
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2
+    assert good in lines
+    assert unchecked in lines
+    # The serves this run started, and no command that turns them off.
+    assert len(serves(calls)) == 2
+    assert HTTPS_ON in serves(calls)
+    assert HTTP_ON in serves(calls)
+    assert (state(repo) / record).exists()
+    assert docker_calls(calls, "ps", "--filter", f"publish={port}")
+
+
+@pytest.mark.parametrize(
+    "listening, listener",
+    [
+        (["0.0.0.0"], "a program that is no container listens on 0.0.0.0:443"),
+        (["*"], "a program that is no container listens on *:443"),
+        (["[::]"], "a program that is no container listens on [::]:443"),
+        (["0.0.0.0", "[::]"], "listens on 0.0.0.0:443 [::]:443 of this computer"),
+        (["100.64.0.1%tailscale0"], "found nothing else that listens on port 443"),
+        (["127.0.0.1", "[::1]"], "found nothing else that listens on port 443"),
+        ([], "found nothing else that listens on port 443"),
+    ],
+)
+def test_phone_unchecked_names_the_address_a_program_listens_on(
+    repo, listening, listener
+):
+    """tailscale's own listener is on the tailnet address, so only a listener
+    on every address counts, and only on the serve's port."""
+    lines = [LISTENS.format(address, 443) for address in listening]
+    lines += [LISTENS.format("0.0.0.0", port) for port in (80, 4430, 8443)]
+    result, _ = phone(repo, env={"STUB_HTTPS": "502", "STUB_SS": "\n".join(lines)})
+
+    assert result.returncode == 3, result.stderr
+    assert result.stdout.startswith("phone-unchecked https://h.ts.net/ ")
+    assert listener in result.stdout
+    assert ":80" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "program, publisher, listener",
+    [
+        ("docker", "", "docker ps failed, so what is on port 443 is unknown"),
+        ("ss", "", "ss failed, so what is on port 443 is unknown"),
+        ("ss", "nginx", "container nginx publishes port 443 of this computer"),
+    ],
+    ids=["docker", "ss", "ss-behind-a-container"],
+)
+def test_phone_unchecked_says_when_it_cannot_list_what_listens(
+    repo, program, publisher, listener
+):
+    """A listing that failed does not say that nothing listens there."""
+    failing = repo.parent / "failing"
+    failing.mkdir()
+    (failing / program).write_text("#! /bin/bash\nexit 1\n")
+    (failing / program).chmod(0o755)
+    result, _ = phone(
+        repo,
+        env={
+            "PATH": f"{failing}:{repo.parent / 'bin'}:{os.environ['PATH']}",
+            "STUB_HTTPS": "502",
+            "STUB_PUBLISHER": publisher,
+        },
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert result.stdout.splitlines() == [
+        f"phone-unchecked https://h.ts.net/ (login/ answered 502; {listener})"
+    ]
 
 
 def test_phone_keeps_trusting_a_plain_http_serve_it_left_on(repo):
     phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
     (repo.parent / "bin" / "calls").write_text("")
-    result, calls = phone(
-        repo, served="https://h.ts.net\n|-- / proxy http://127.0.0.1:8090"
-    )
+    result, calls = phone(repo, served=both(web(443, BASE), web(80, BASE)))
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == "phone-http http://h.ts.net/"
@@ -693,12 +1530,16 @@ def test_phone_keeps_trusting_a_plain_http_serve_it_left_on(repo):
 
 
 def test_cleanup_turns_off_the_plain_http_serve_too(repo):
-    phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
+    """And only those two, beside the serves of other programs (#821)."""
+    phone(repo, env={"VERIFY_PHONE_HTTP": "1"}, served=OTHERS)
     (repo.parent / "bin" / "calls").write_text("")
     result, calls = helper(repo, "cleanup", env={"VERIFY_SUDO": "env"})
 
     assert result.returncode == 0, result.stderr
-    assert serves(calls) == [["--https=443", "off"], ["--http=80", "off"]]
+    assert serves(calls) == [
+        ["--https=443", "--set-path=/", "off"],
+        ["--http=80", "--set-path=/", "off"],
+    ]
     assert "stopped tailscale serve for http://h.ts.net" in result.stdout
     assert not state(repo).exists()
 
@@ -707,11 +1548,13 @@ def test_cleanup_keeps_the_plain_http_record_when_that_serve_stays_on(repo):
     phone(repo, env={"VERIFY_PHONE_HTTP": "1"})
     pid(repo, 41)
     result, _ = helper(
-        repo, "cleanup", env={"VERIFY_SUDO": "env", "STUB_SERVE_STATUS": "1"}
+        repo,
+        "cleanup",
+        env={"VERIFY_SUDO": "env", "STUB_SERVE_FAILS": "--https=443 --http=80"},
     )
 
     assert result.returncode == 1
-    assert "FAIL tailscale serve is still on" in result.stderr
+    assert "FAIL tailscale serve for http://h.ts.net is still on" in result.stderr
     assert sorted(p.name for p in state(repo).iterdir()) == [
         "phone-serve",
         "phone-serve-http",
