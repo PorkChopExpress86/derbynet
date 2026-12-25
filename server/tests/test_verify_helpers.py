@@ -556,9 +556,8 @@ def test_cleanup_keeps_the_serve_record_when_serve_stays_on(repo):
 # STUB_BASE, STUB_HTTPS and STUB_HTTP say for the server's own address and its
 # https and http tailnet addresses: `down` gives no answer, `cut` breaks off
 # after the code, `other` is another server's page, `no-css` lacks the
-# stylesheet, `empty` answers with no body, for which some versions of curl
-# write no file, and a number is the code of every answer. `ss` prints
-# STUB_SS.
+# stylesheet, `empty` answers and writes no file, and a number is the code of
+# every answer. `ss` prints STUB_SS.
 TAILSCALE = r"""#! /bin/bash
 { echo tailscale; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
 case "$1 $2" in
@@ -569,19 +568,19 @@ esac
 """
 CURL = r"""#! /bin/bash
 { echo curl; printf '%s\n' "$@"; echo --; } >> "$STUB_CALLS"
-while [ $# -gt 1 ]; do [ "$1" != -o ] || out=$2; shift; done
-case "$1" in
+url=${!#} out=$(printf '%s\n' "$@" | sed -n '/^-o$/{n;p}')
+case "$url" in
   http://127.0.0.1:*) as=${STUB_BASE:-} ;;
   https://h.ts.net/*) as=${STUB_HTTPS:-} ;;
   http://h.ts.net/*) as=${STUB_HTTP:-} ;;
 esac
-code=200 body="this run's $1"
-case "$1" in */static/ui/app.css) body="this run's css" ;; esac
+code=200 body="this run's $url"
+case "$url" in */static/ui/app.css) body="this run's css" ;; esac
 case "$as" in
   down) echo "curl: (7) refused" >&2; printf 000; exit 7 ;;
   cut) echo "curl: (18) cut off" >&2; printf 200; exit 18 ;;
   other) body="another server's page" ;;
-  no-css) case "$1" in *app.css) code=404 body="not found" ;; esac ;;
+  no-css) case "$url" in *app.css) code=404 body="not found" ;; esac ;;
   empty) printf 200; exit 0 ;;
   ?*) code=$as ;;
 esac
@@ -1001,6 +1000,38 @@ def test_phone_unchecked_names_the_address_a_program_listens_on(
     assert result.stdout.startswith("phone-unchecked https://h.ts.net/ ")
     assert listener in result.stdout
     assert ":80" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "program, publisher, listener",
+    [
+        ("docker", "", "docker ps failed, so what is on port 443 is unknown"),
+        ("ss", "", "ss failed, so what is on port 443 is unknown"),
+        ("ss", "nginx", "container nginx publishes port 443 of this computer"),
+    ],
+    ids=["docker", "ss", "ss-behind-a-container"],
+)
+def test_phone_unchecked_says_when_it_cannot_list_what_listens(
+    repo, program, publisher, listener
+):
+    """A listing that failed does not say that nothing listens there."""
+    failing = repo.parent / "failing"
+    failing.mkdir()
+    (failing / program).write_text("#! /bin/bash\nexit 1\n")
+    (failing / program).chmod(0o755)
+    result, _ = phone(
+        repo,
+        env={
+            "PATH": f"{failing}:{repo.parent / 'bin'}:{os.environ['PATH']}",
+            "STUB_HTTPS": "502",
+            "STUB_PUBLISHER": publisher,
+        },
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert result.stdout.splitlines() == [
+        f"phone-unchecked https://h.ts.net/ (login/ answered 502; {listener})"
+    ]
 
 
 def test_phone_keeps_trusting_a_plain_http_serve_it_left_on(repo):

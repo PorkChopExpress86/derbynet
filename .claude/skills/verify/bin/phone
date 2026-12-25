@@ -130,13 +130,15 @@ check() {
 # user's program only to root.
 listener() {
   local found
-  found=$(docker ps --filter "publish=$1" --format '{{.Names}}' | paste -sd ' ')
+  found=$(docker ps --filter "publish=$1" --format '{{.Names}}' | paste -sd ' ') \
+    || { echo "docker ps failed, so what is on port $1 is unknown"; return; }
   if [ -n "$found" ]; then
     echo "container $found publishes port $1 of this computer"
     return
   fi
   found=$(ss -ltn | awk -v port="$1" \
-    '$4 == "0.0.0.0:" port || $4 == "*:" port || $4 == "[::]:" port { print $4 }' | paste -sd ' ')
+    '$4 == "0.0.0.0:" port || $4 == "*:" port || $4 == "[::]:" port { print $4 }' | paste -sd ' ') \
+    || { echo "ss failed, so what is on port $1 is unknown"; return; }
   if [ -n "$found" ]; then
     echo "a program that is no container listens on $found of this computer"
   else
