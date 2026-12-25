@@ -13,7 +13,8 @@ from core.models import (
     SiteState,
     event_scoped_models,
 )
-from kiosks.models import ReplayStatus, Scene, SceneKiosk
+from kiosks import topics
+from kiosks.models import ReplayStatus, Scene, SceneKiosk, Topic
 from racing.models import TimerStatus
 
 # website/sql/sqlite/scene-tables.inc: (name, Main page, Aux1 page, Aux2 page).
@@ -66,6 +67,7 @@ def _create_event_rows(event, folders):
     RaceState.objects.create(event=event)
     TimerStatus.objects.create(event=event)
     ReplayStatus.objects.create(event=event)
+    topics.create(event)
     _create_legacy_scenes(event)
 
 
@@ -129,10 +131,14 @@ def _deletion_order():
 
     A foreign key is `PROTECT` in nearly every case, so a row cannot go before
     the rows that refer to it. The per-event rows are not emptied: they are put
-    back to their defaults first, which clears their references.
+    back to their defaults first, which clears their references. The topics'
+    rows stay too, since a version that started over could repeat a token an
+    open stream has sent (`_reset_rows`).
     """
     emptied = [
-        model for model in event_scoped_models() if not issubclass(model, PerEvent)
+        model
+        for model in event_scoped_models()
+        if not issubclass(model, PerEvent) and model is not Topic
     ]
     graph = {model: set() for model in emptied}
     for model in emptied:
@@ -189,7 +195,7 @@ def reset_event(event):
 
 @transaction.atomic
 def _reset_rows(event):
-    lock_race_state(event.pk)
+    state = lock_race_state(event.pk)
     # The per-event rows refer to other rows, so they are cleared first.
     _reset_to_defaults(event, keep=SCHEMA_KEPT_SETTINGS)
     # PHP's schema script recreates the scenes as ids 1 to 6, and the shell
@@ -203,6 +209,9 @@ def _reset_rows(event):
             rows = rows.exclude(pk__in=[scene.pk for scene in kept])
         deleted += rows.delete()[0]
     _create_legacy_scenes(event, reuse=kept)
+    # Everything both topics cover is gone, the kiosks too (#818).
+    for name in topics.TOPICS:
+        topics.bump(state, name)
     return deleted
 
 
@@ -235,8 +244,13 @@ def lock_race_state(event_id, *, writable=True):
     takes the lock without the refusal: for the event lifecycle itself, a
     read the change must match (a snapshot, an export, a copy), and the
     bookkeeping a field client writes to stay connected.
+
+    The writable lock bumps the `race` topic, so each of those writers sends
+    the kiosks one notice as its transaction commits (#818). A
+    `writable=False` caller that changes what a kiosk shows bumps it itself.
     """
     race = RaceState.objects.select_for_update().get(event_id=event_id)
     if writable:
         require_writable(event_id)
+        topics.bump(race, topics.RACE)
     return race

@@ -1,10 +1,11 @@
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from awards.models import Award, AwardPartition, BallotAward
 from awards.tests.factories import AwardFactory, BallotAwardFactory
 from core.models import RaceSettings
+from core.services import lock_race_state
 from racing.models import HeatLane, PlaylistEntry, RosterEntry, Round
 from racing.tests.factories import HeatLaneFactory, PlaylistEntryFactory
 from roster.models import Group, Partition, Racer, Subgroup
@@ -414,11 +415,21 @@ def test_by_partition_folds_case_of_names_cut_to_a_group_name(replay):
 
 
 def _writes(queries):
+    """Less the notice the lock sends the kiosks (#818)."""
     return [
         q["sql"]
         for q in queries
         if q["sql"].lstrip().split()[0].upper() in {"INSERT", "UPDATE", "DELETE"}
+        and "kiosks_topic" not in q["sql"]
     ]
+
+
+def test_writes_leaves_out_the_lock_s_notice_alone(replay):
+    with CaptureQueriesContext(connection) as queries, transaction.atomic():
+        lock_race_state(replay.event.pk)
+        RaceSettings.objects.filter(event=replay.event).update(lane_count=3)
+
+    assert len(_writes(queries)) == 1
 
 
 @pytest.mark.parametrize("with_result", [False, True])
