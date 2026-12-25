@@ -237,16 +237,33 @@ def test_junk_parameters_never_answer_500(coordinator, race, route, view):
 
 @contextmanager
 def counted_writes():
-    """The database writes the requests inside make, the session's left out."""
+    """The database writes the requests inside make, the session's left out,
+    and the topics' (#818): the lock bumps the race topic though the view then
+    changes nothing."""
     writes = []
 
     def count(execute, sql, params, many, context):
-        if WRITE.match(sql) and "django_session" not in sql:
+        if WRITE.match(sql) and not re.search("django_session|kiosks_topic", sql):
             writes.append(sql)
         return execute(sql, params, many, context)
 
     with connections["default"].execute_wrapper(count):
         yield writes
+
+
+def test_a_topic_s_bump_counts_as_no_write_and_a_stored_row_does(event):
+    from django.db import transaction
+
+    from core.services import lock_race_state
+
+    with counted_writes() as writes:
+        with transaction.atomic():
+            lock_race_state(event.pk)
+    assert writes == []
+
+    with counted_writes() as writes:
+        RaceState.objects.filter(event=event).update(racing=True)
+    assert len(writes) == 1
 
 
 OK_TOAST = b'data-toast="ok"'

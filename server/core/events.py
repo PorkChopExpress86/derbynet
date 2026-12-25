@@ -102,6 +102,7 @@ NOT_COPIED = {
     "kiosks.replaystatus": "live replay state starts empty",
     "kiosks.replaycommand": "the replay queue",
     "kiosks.signalmessage": "the message queue",
+    "kiosks.topic": "counts the old event's changes; a new event starts its own",
     "core.actionlog": "the old event's history",
     "transfer.legacyid": "ids of the old event's import",
 }

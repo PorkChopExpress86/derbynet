@@ -539,6 +539,34 @@ How they differ from PHP, each in the registry's `ROUTE_DIVERGENCES`, `UNDECIDED
 - On a phone (640 px wide or less) the banner's title wraps at 0.36 of the banner's height, and a title of three or more lines grows the banner, whose height becomes a minimum, where wider windows keep the title on one line at 0.48, cut with an ellipsis past its box (D10, ADR-10, #272). So a short title is smaller on a phone than on a TV. PHP wraps the title on every page (`website/css/global.css:25-34`), in a banner 64 px high (`website/css/global.css:10-14`), or 6.8vh on the columnar pages (`website/css/now-racing-columnar.css:1-3`), and only now racing also shrinks it, by 0.9 while it is taller than 60 px (`now-racing-adjust-fonts.js:34-40`). At 390x844 the wrapped lines of scale-MPH and of the columnar pages fall below PHP's banner (the php-scratch run in #272's PR). `ui/tests/browser/test_kiosk_banner.py` checks the phone and the wider windows.
 - The slideshow crossfades from one slide to the next over 1.2 s, where PHP cuts at once (`slideshow.js:51-52`, `slideshow.css:56-59`) (D10, ADR-10). The old slide fades out as the new one fades in, and is removed when its fade ends, so after the change only the new slide shows, as in PHP (#253). `ui/tests/browser/test_kiosk_slideshow.py` checks both ends of the fade.
 
+### The event stream (#818)
+
+`GET /events?topics=race,kiosk` tells a client that something it polls for changed, so it can poll at once instead of at its next turn (ADR-15). It is the server half of the push for the kiosk pages; no page opens it yet (#820). It carries no race data, and every poll stays as it is (ADR-02). Anyone may open it, as anyone may poll as a kiosk (D5). Its URL name is `event-stream`, since `events` is the events page.
+
+There are two topics, in `kiosks/topics.py`, and a request names one or both. Each has a row per event in `kiosks.models.Topic`, whose version counts the changes:
+
+- `kiosk` covers what `poll.kiosk` answers. `apply_scene`, `assign` and `request_reload` in `kiosks/services.py` bump it, and so does a reschedule, which reloads every kiosk. A kiosk's own poll does not.
+- `race` covers what the content polls answer. `lock_race_state` bumps it whenever it locks a writable event, so every writer of the roster, the schedule, results, lanes or awards does, and `heats.transition` bumps it too. Those callers can bump it for a write no kiosk shows, or twice, which costs each kiosk one poll. A timer message locks without that, and bumps it only when it changes the timer's state, whether the timer is in trouble, or its message, or when an `IDENTIFIED` changes the race's lane count.
+
+`topics.bump(state, name)` takes the locked `RaceState` row and writes in the change's own transaction, so a change that rolls back sends nothing. A change that writes nothing sends nothing either: a timer that went silent, or a malfunction that expired, shows at the next poll. Code that changes what a kiosk shows under `lock_race_state(writable=False)`, or with no lock, has to bump its topic itself.
+
+The stream sends three events, each with a `data` line:
+
+- `kiosk` and `race`, with the topic's token. Each topic the client asked for comes once when it connects and again within about 0.2 s of a committed change. Changes closer together than that come as one notice.
+- `alive`, every 4 s (`ALIVE_SECONDS`), with the data `alive`, beside a comment line. The comment keeps a proxy from cutting the stream, and the event is for the page, which never hears of a comment (#829). It names no topic.
+
+A token names the event and the version, such as `12:57`. Compare it with the last one for inequality, never for order: a switch to an older event makes it smaller. A reset keeps the rows and bumps both topics, so its tokens are new too. An event from before the table has no rows and stands at version 0 until its first bump.
+
+What it answers instead of a stream:
+
+- 400 for a missing topic or a name that is no topic.
+- 404 with no event open.
+- 204 when `wsgi.multithread` is false, as under gunicorn's sync workers, where a stream would hold the worker. The Docker image serves with those, so it answers 204 until #819. An `EventSource` does not reconnect after a 204, by the HTML standard.
+- 503 past `MAX_STREAMS` open streams in the process.
+- 200 with no body for a `HEAD`, which takes no slot.
+
+One thread per process, `events-reader`, reads the active event's topics while a stream is open, and `kiosks/stream.py` wakes the streams from it, so a process holds one database connection for all of them. A read that fails is logged once and tried again on a new connection, and the thread ends with the last stream. The server finds a client that left at a write that fails, so its slot frees up to two `alive` intervals later. `kiosks/stream_limits.py` holds the numbers, and imports nothing: `MAX_STREAMS` (48), `ALIVE_SECONDS` (4) and `READ_SECONDS` (0.2). A server that streams needs more threads than `MAX_STREAMS`, or a stream past the last thread hangs and so does every other request.
+
 ## The replay page and the remote camera (#53)
 
 `/replay/` is `replay.php` and `/replay/camera/` is `camera.php`; the PHP paths answer with a 301 (D20). Both need `CONTROL_RACE` (D5, D9, D16). The views are in `ui/replay/`, the templates in `ui/templates/ui/replay/`, and the scripts are `website/js`'s, ported without jQuery to `ui/static/ui/`: `message-poller.js`, `viewer-signaling.js`, `camera-signaling.js`, `circular-frame-buffer.js`, `video-capture.js` and `video-device-picker.js`, with the page logic in `replay.js` and `camera.js`, the camera test's in `camera-test.js`, and the bitrate the camera sends in `send-bitrate.js`, which both pages load (#664). `racing.services.replay.page_settings()` gives both pages their settings. `ui/tests/browser/test_replay.py` drives them with Chromium's two fake cameras.

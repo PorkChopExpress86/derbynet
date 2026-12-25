@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from core.models import RaceSettings, RaceState
 from core.services import lock_race_state, require_writable
+from kiosks import topics
 from kiosks.models import Kiosk
 from racing.engine.heat_state import RacingOff
 from racing.engine.phpcompat import from_php_time, php_time
@@ -343,6 +344,7 @@ def _write(
             # Q5: only a committed change stops racing, never a dry run.
             heats.transition(state, RacingOff())
     Kiosk.objects.filter(event_id=round.event_id).update(reload_requested=True)
+    topics.bump(state, topics.KIOSK)
     return True
 
 

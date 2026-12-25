@@ -109,6 +109,8 @@ SAME_AS_A_NEW_REQUEST = {
 RESTAMPED = {
     ("roster.Racer", "checked_in_at"): "racer.pass stamps the time at every"
     " pass, as PHP's does, and the Undo of an un-pass is a pass",
+    ("kiosks.Topic", "version"): "lock_race_state counts every writable lock,"
+    " one that then changes nothing too (#818)",
 }
 
 
