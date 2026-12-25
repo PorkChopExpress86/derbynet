@@ -1,0 +1,73 @@
+PHP config dir /tmp/rehearsal, data dir /tmp/rehearsal: 1 event folders
+no /tmp/rehearsal/config-database.inc: importing every event folder, and marking none active beyond the first event on an empty server
+event 'event': /tmp/rehearsal/event/derbynet.sqlite3: import
+  photo-directory '/var/lib/derbynet/2019/Pack Nimbus/racers': not found: nothing to copy
+  car-photo-directory '/var/lib/derbynet/2019/Pack Nimbus/cars': not found: nothing to copy
+  video-directory '/var/lib/derbynet/2019/Pack Nimbus/videos': not found: nothing to copy
+  logs-directory '/var/lib/derbynet/2019/Pack Nimbus/logs': not found: nothing to copy
+  racers/: /tmp/rehearsal/event/racers, 0 files
+  cars/: /tmp/rehearsal/event/cars, 0 files
+no /tmp/rehearsal/config-roles.inc: keeping the roles this server has
+/tmp/rehearsal/event/derbynet.sqlite3 (sqlite, schema 1): committed
+legacy local times read in America/New_York
+event 'event' (slug event)
+rows imported of rows read:
+  actionhistory: 1 of 1
+  awards: 3 of 3
+  ballotawards: 0 of 0
+  classes: 6 of 6
+  classes.rankids: 0 of 0
+  constituentclasses: 0 of 0
+  kiosks: 3 of 3
+  partitions: 6 of 6
+  playlist: 0 of 0
+  racechart: 328 of 329
+  raceinfo: 23 of 23
+  ranks: 6 of 6
+  registrationinfo: 82 of 82
+  roster: 82 of 82
+  rounds: 6 of 6
+  scenekiosk: 13 of 13
+  scenes: 6 of 6
+  voters: 0 of 0
+  votes: 0 of 0
+photos: 8 paths, 0 files copied
+items dropped or changed:
+  changed-value: 18
+    classes 1: sortorder None is empty or unreadable; set to 1
+    classes 2: sortorder None is empty or unreadable; set to 2
+    classes 3: sortorder None is empty or unreadable; set to 3
+    classes 4: sortorder None is empty or unreadable; set to 4
+    classes 5: sortorder None is empty or unreadable; set to 5
+    ... 13 more in the JSON report
+  dropped-key: 4
+    raceinfo photo-directory: '/var/lib/derbynet/2019/Pack Nimbus/racers' is replaced by the event's own folder
+    raceinfo car-photo-directory: '/var/lib/derbynet/2019/Pack Nimbus/cars' is replaced by the event's own folder
+    raceinfo video-directory: '/var/lib/derbynet/2019/Pack Nimbus/videos' is replaced by the event's own folder
+    raceinfo logs-directory: '/var/lib/derbynet/2019/Pack Nimbus/logs' is replaced by the event's own folder
+  dropped-row: 1
+    racechart 329: racerid is empty, which a schema-1 database allows
+  missing-photo: 8
+    registrationinfo 1: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine1Quillfeather1Gumdrop1.jpg' not found as 'Zephyrine1Quillfeather1Gumdrop1.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+    registrationinfo 2: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine2Quillfeather2Gumdrop2.jpg' not found as 'Zephyrine2Quillfeather2Gumdrop2.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+    registrationinfo 3: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine3Quillfeather3Gumdrop3.jpg' not found as 'Zephyrine3Quillfeather3Gumdrop3.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+    registrationinfo 4: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine4Quillfeather4Gumdrop4.jpg' not found as 'Zephyrine4Quillfeather4Gumdrop4.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+    registrationinfo 5: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine5Quillfeather5Gumdrop5.jpg' not found as 'Zephyrine5Quillfeather5Gumdrop5.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+    ... 3 more in the JSON report
+  unknown-kiosk-page: 1
+    kiosks fixture-kiosk-2: page 'local/kiosks/feedback.kiosk' is not a built-in kiosk page, so the kiosk shows the identify page
+check_invariants: no violations
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine1Quillfeather1Gumdrop1.jpg' not found as 'Zephyrine1Quillfeather1Gumdrop1.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine2Quillfeather2Gumdrop2.jpg' not found as 'Zephyrine2Quillfeather2Gumdrop2.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine3Quillfeather3Gumdrop3.jpg' not found as 'Zephyrine3Quillfeather3Gumdrop3.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine4Quillfeather4Gumdrop4.jpg' not found as 'Zephyrine4Quillfeather4Gumdrop4.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine5Quillfeather5Gumdrop5.jpg' not found as 'Zephyrine5Quillfeather5Gumdrop5.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine6Quillfeather6Gumdrop6.jpg' not found as 'Zephyrine6Quillfeather6Gumdrop6.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine7Quillfeather7Gumdrop7.jpg' not found as 'Zephyrine7Quillfeather7Gumdrop7.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+missing photo: imagefile: '/var/lib/derbynet/2019/Pack Nimbus/racers/Zephyrine11Quillfeather11Gumdrop11.jpg' not found as 'Zephyrine11Quillfeather11Gumdrop11.jpg' under /tmp/rehearsal/event/racers, /tmp/rehearsal/event/Racers
+'event': 0 more photo files from /tmp/rehearsal/event/racers to /var/lib/derbynet/events/event.import-4ayowjrj/racers
+'event': 0 more photo files from /tmp/rehearsal/event/cars to /var/lib/derbynet/events/event.import-4ayowjrj/cars
+'event': no video-directory folder found for '/var/lib/derbynet/2019/Pack Nimbus/videos'
+'event': no logs-directory folder found for '/var/lib/derbynet/2019/Pack Nimbus/logs'
+'event': 0 files to /var/lib/derbynet/events/event/imagery
+'event': 0 files to /var/lib/derbynet/events/event/slides
