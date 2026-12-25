@@ -146,6 +146,20 @@ class Heavy(unittest.TestCase):
                     self.assertFalse(child.exists())
                     self.assertFalse((self.tmp / 'second').exists())
 
+    def test_a_stopped_turn_ends_after_what_its_command_started(self):
+        """A stopped `git push` ends at once, and its hook some seconds later."""
+        ended, script = self.tmp / 'ended', self.tmp / 'hook'
+        script.write_text(f"trap 'sleep 0.5; touch {ended}; exit' TERM\necho on\n"
+                          'sleep 20 & wait\n')
+        turn = subprocess.Popen([HEAVY, 'short', 'sh', '-c', f'sh {script} & wait'],
+                                env=self.env, stdin=subprocess.DEVNULL, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(turn.stdout.close)
+        self.assertEqual(turn.stdout.readline(), 'on\n')
+        turn.terminate()
+        self.assertEqual(turn.wait(timeout=BOUND), 143)
+        self.assertTrue(ended.exists())
+
     def test_a_stop_before_setsid_has_run_starts_no_command(self):
         """The command has no group of its own yet, so its pid is stopped."""
         tools = self.tmp / 'tools'
