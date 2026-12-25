@@ -484,6 +484,7 @@ def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event, sa
     title = page.locator("[data-qr-title]")
     open_kiosk(page, event, "kiosks/qrcode.kiosk", '{"title":"One","content":"a"}')
     exactly(page, kiosk, 1)
+    page.evaluate("window.old = true")
     held = Held(page, KIOSK_POLL)
     say("Two")
     held.wait()
@@ -494,6 +495,8 @@ def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event, sa
 
     page.wait_for_timeout(WATCH_MS)
     expect(title).to_have_text("Three")
+    # one read: the older reply has been in for WATCH_MS.
+    assert page.evaluate("window.old"), "the older reply reloaded the page"
     say("Four")
     expect(title).to_have_text("Four")
 
