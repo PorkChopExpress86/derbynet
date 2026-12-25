@@ -32,17 +32,28 @@ folder on the child's PYTHONPATH):
   recorded and listed, so a run shows what the guard would refuse before
   anything signals a real process (memory note `killpg-checks-target.md`).
 
-A group is the run's when its leader is. When the leader is gone, or is dead
-and not known for the run's, the group may live on, so each of its live
-processes must be the run's instead; a group with no process left reads as
-ProcessLookupError, with nothing signalled.
+A group is the run's when its leader is. When the leader is gone the group
+may live on, so each of its live processes must be the run's instead; a
+group with no process left reads as ProcessLookupError, with nothing
+signalled.
 
-A process that has ended and is not reaped yet reads as gone too, unless its
-parents lead to the run (#842): its token went with its environment, and no
-signal reaches it. It counts as ended only when one read of its
-`/proc/<pid>/stat` gives state Z and no other thread. A live process shows no
-environment for a moment too, while it starts a program or ends: it is read
-again until it shows one, and refused if it never does (`carries_mark()`).
+A live process shows no environment for a moment while it starts a program or
+ends, so one that shows none is read again until it shows some, for
+ENVIRON_SECONDS at most (#842). Only a process that then shows the run's token
+passes by that; any other is refused.
+
+The check of a group whose leader is gone or dead has known faults (#842):
+
+- it refuses a group of the run's own that has a dead process nobody has
+  reaped, unless this process is among that one's parents: /proc shows no
+  environment of a dead process;
+- it lists /proc once and passes over a process that is gone, or that has a
+  parent gone, when it is read. So a process not the run's gets the group's
+  signal when one that then ends started it during the listing, when a parent
+  of it ends during its check, or when it joins the group after its read.
+
+`mutate.py` runs only in the dev image (#850), so a signal that goes astray
+stays in its container.
 
 The signal goes through a handle opened before the check, the target's
 `/proc/<pid>` directory, which `pidfd_send_signal` takes for a pidfd: only
@@ -52,16 +63,6 @@ through its leader's handle with `PIDFD_SIGNAL_PROCESS_GROUP`. Two paths
 still check and then signal by number, so a group reused in between is a
 residual race on them: a kernel older than 6.9, which refuses that flag
 (EINVAL), and a group whose leader was gone before its handle was opened.
-
-The check of a group with no leader to go by reads /proc, which is no one
-moment, so these gaps stay. A process not the run's gets the group's signal
-when it joins the group by setpgid after its read, when its parent left the
-group so before the parent's read, or when the pids wrap round during the
-check, so that its pid was read before as another's or is lower than its
-parent's. Beside processes that forked as fast as 16 CPUs let them, 13700
-times a second, the longest check took 0.7 s, and a whole round of 32768 pids
-takes 2.4 s. `mutate.py` runs only in the dev image (#850), so a signal that
-goes astray stays in its container.
 
 What it does not cover: a `kill` command a test or a script under test runs
 (`subprocess.run(["kill", ...])`), `signal.pthread_kill` and
@@ -96,10 +97,6 @@ ENVIRON_SECONDS = 2
 # Over the 6 MB that a program's arguments and environment have at most, so
 # that one read gives it all: a second one can find the next program started.
 ENVIRON_BYTES = 8 << 20
-# How often /proc is listed for a group with no leader to go by, before it is
-# refused. Five did at most beside the tests of tools/ under `-n auto`, and 176
-# beside processes that forked as fast as 16 CPUs let them.
-LISTINGS = 1000
 
 
 class KillRefused(BaseException):
@@ -153,13 +150,12 @@ def comm_of(pid: int) -> str:
 def carries_mark(pid: int) -> bool:
     """Whether the process was started with this run's token in its
     environment, as every process the run started is unless the test gave it
-    an environment of its own. Raises OSError when it is gone, or has ended
-    and is not reaped: its environment is gone, and nothing tells whose it
-    was.
+    an environment of its own.
 
-    A live process shows no environment either while it starts a program or
-    ends, so that is no answer: it is read again until there is one, for
-    ENVIRON_SECONDS at most. It is not the run's then."""
+    A live process shows no environment for a moment, while it starts a
+    program or ends, so that is no answer: it is read again until there is
+    one, for ENVIRON_SECONDS at most (#842). One that never shows any, or
+    that has ended, reaped or not, is not the run's."""
     deadline = time.monotonic() + ENVIRON_SECONDS
     while True:
         try:
@@ -169,9 +165,11 @@ def carries_mark(pid: int) -> bool:
             environ = b""
         if environ:
             return f"{MARK}={State.token}".encode() in environ.split(b"\0")
-        if stat(pid).dead:
-            raise ProcessLookupError(errno.ESRCH, "it has ended, and is not reaped yet")
-        if time.monotonic() >= deadline:
+        try:
+            over = stat(pid).dead or time.monotonic() >= deadline
+        except OSError:
+            over = True
+        if over:
             return False
         # Of the order of what it waits for, and no busy loop.
         time.sleep(0.001)
@@ -180,9 +178,8 @@ def carries_mark(pid: int) -> bool:
 def is_ours(pid: int, me: int) -> bool:
     """Whether `pid` is `me`, has `me` among its parents, or carries the
     run's mark (a process `setsid -f` parted from its parents). Raises
-    OSError when a process on the way is gone, or when `pid` has ended with
-    no parent in the run: that reads as not provable, and the caller says
-    so."""
+    OSError when a process on the way is gone: that reads as not provable,
+    and the caller says so."""
     leader = pid
     while pid > 0:
         if pid == me:
@@ -222,8 +219,8 @@ def refuse(call: str, pid: int, why: str) -> NoReturn:
 
 def check(call: str, pid: int) -> None:
     """Returns when `pid` is this run's; raises KillRefused for a process
-    not this run's, and ProcessLookupError for one that is gone, or has ended
-    and carries nothing to tell whose it was. Sends nothing."""
+    not this run's, and ProcessLookupError for one that is gone. Sends
+    nothing."""
     try:
         ours = is_ours(pid, os.getpid())
     except OSError as error:
@@ -240,40 +237,34 @@ def check(call: str, pid: int) -> None:
         )
 
 
-def check_members(call: str, pgid: int) -> None:
-    """`check()` of each process of group `pgid`, whose leader is gone or
-    dead: returns when each is this run's, raises KillRefused at the first
-    that is not, and ProcessLookupError when none is left. Sends nothing.
-
-    /proc is listed again when a process of the last listing had ended by its
-    read or its check, which tells nothing of what it started; LISTINGS times
-    at most, and then the group is refused. No stranger of the group is missed
-    so. A live process that no listing has became visible after the last
-    listing passed its number, so its parent was alive then, and had a lower
-    number. Either the parent was listed and read alive: then it was checked,
-    and what it starts is the run's too. Or it was listed and had ended by its
-    read, which asks for another listing. Or no listing has it either, and the
-    same holds for its own parent."""
-    read, left = set(), False
-    for _ in range(LISTINGS):
-        listed = {int(at.name) for at in os.scandir("/proc") if at.name.isdigit()}
-        ended = False
-        for pid in sorted(listed - read):
+def members(pgid: int) -> list[int]:
+    """The live processes of group `pgid`, from /proc."""
+    found = []
+    for entry in os.scandir("/proc"):
+        if entry.name.isdigit():
             try:
-                if stat(pid).group == pgid:
-                    check(call, pid)
-                    left = True
+                if stat(int(entry.name)).group == pgid:
+                    found.append(int(entry.name))
             except OSError:
-                ended = True
-        if not ended and left:
-            return
-        if not ended:
-            raise ProcessLookupError(
-                errno.ESRCH,
-                f"kill_guard: group {pgid} has no process left; nothing was signalled",
-            )
-        read |= listed
-    refuse(call, pgid, f"a process ended while each of {LISTINGS} listings was read")
+                pass
+    return found
+
+
+def check_members(call: str, pgid: int) -> None:
+    """`check()` of each live process of group `pgid`, whose leader is gone:
+    returns when each is this run's, raises KillRefused at the first that is
+    not, and ProcessLookupError when none is left. Sends nothing."""
+    left = members(pgid)
+    if not left:
+        raise ProcessLookupError(
+            errno.ESRCH,
+            f"kill_guard: group {pgid} has no process left; nothing was signalled",
+        )
+    for pid in left:
+        try:
+            check(call, pid)
+        except ProcessLookupError:
+            pass
 
 
 def hold(call: str, pid: int) -> int | None:
@@ -314,8 +305,6 @@ def signal_group(call: str, pgid: int, sig, by_number) -> None:
         try:
             check(call, pgid)
         except ProcessLookupError:
-            # Dead with nothing to tell whose it was. A dead child of the run
-            # passes the check by its parents, and answers for its group.
             check_members(call, pgid)
         try:
             signal.pidfd_send_signal(handle, sig, None, PIDFD_SIGNAL_PROCESS_GROUP)

@@ -13,9 +13,8 @@ import pytest
 from tools import kill_guard
 
 # `setsid -f` forks and returns at once, so the sleeper's parent is gone and
-# the subreaper (init, or `systemd --user`) takes it. The pid is moved into
-# place whole.
-SCRIPT = "echo $$ > outside.part && mv outside.part outside.pid; exec sleep 120"
+# the subreaper (init, or `systemd --user`) takes it.
+SCRIPT = "echo $$ > outside.pid; exec sleep 120"
 
 
 def until(predicate, seconds=10):
@@ -26,11 +25,16 @@ def until(predicate, seconds=10):
     return value
 
 
-def pid_in(path):
-    """The pid a script wrote to `path`, or None until its line is whole: a
-    shell makes the file before it writes to it."""
+def line_in(path):
+    """The line a script wrote to `path`, or None until it is whole: a shell
+    makes the file before it writes to it."""
     line = path.read_text() if path.exists() else ""
-    return int(line) if line.endswith("\n") else None
+    return line if line.endswith("\n") else None
+
+
+def pid_in(path):
+    line = line_in(path)
+    return line and int(line)
 
 
 def alive(pid):
