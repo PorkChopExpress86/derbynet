@@ -556,6 +556,58 @@ class CitedPathsInABranch(unittest.TestCase):
                          TICKET + '\n\nSee `.github/workflows/electron.yml`.')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    ELECTRON = 'See `.github/workflows/electron.yml`.'
+
+    def list_deleted(self, *paths):
+        """Commit plan/deleted-php-files.tsv with a row per path."""
+        (self.repo / 'plan' / 'deleted-php-files.tsv').write_text(
+            ''.join(f'5\t{path}\n' for path in paths))
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'list')
+
+    def missing(self, done):
+        return re.findall(r'missing path `(.*)`', done.stdout)
+
+    def test_a_deleted_path_on_the_list_passes_and_one_never_there_fails(self):
+        """#62's deletion keeps the issues that name its files (D171): a file,
+        a folder of one at any depth, a name under website/ and a cited line."""
+        self.list_deleted('.github/workflows/electron.yml', 'website/js/timer/a.js')
+        self.git('rm', '-q', '.github/workflows/electron.yml')
+        body = TICKET + '\n\n' + ' '.join(f'`{path}`' for path in (
+            '.github/workflows/electron.yml', '.github/workflows/electron.yml:3',
+            'website/', 'website/js/', 'website/js/timer', 'js/timer/a.js', 'js/timer/',
+            'website/js/timer/b.js', 'website/js/tim/', 'js/timer/a', 'website/js/timer/a.js/b'))
+        for name, done in (('live', self.lint(body)), ('draft', self.lint(TICKET, body))):
+            with self.subTest(name):
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(sorted(self.missing(done)), [
+                    'js/timer/a', 'website/js/tim/', 'website/js/timer/a.js/b',
+                    'website/js/timer/b.js'])
+
+    def test_a_draft_may_cite_a_listed_path_origin_master_deleted(self):
+        """From a checkout after the deletion, and from an older checkout that
+        still holds the file."""
+        self.list_deleted('.github/workflows/electron.yml')
+        self.git('rm', '-q', '.github/workflows/electron.yml')
+        self.git('commit', '-q', '-m', 'deletion')
+        self.base = self.git('rev-parse', 'HEAD')
+        after = self.lint(TICKET, TICKET + '\n\n' + self.ELECTRON)
+        self.git('checkout', '-q', 'HEAD~', '--', '.github')
+        before = self.lint(TICKET, TICKET + '\n\n' + self.ELECTRON)
+        for name, done in (('after', after), ('before', before)):
+            with self.subTest(name):
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_draft_citing_a_path_only_the_branch_adds_and_lists_is_a_finding(self):
+        """The lint on master reads master's list, which lacks it."""
+        (self.repo / 'website').mkdir()
+        (self.repo / 'website' / 'new.php').write_text('')
+        self.list_deleted('website/new.php')
+        done = self.lint(TICKET, TICKET + '\n\nSee `website/new.php`.')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'#0: path `website/new.php` is in this checkout but not on {self.base}',
+                      done.stdout)
+
 
 class UnverifiedCause(Lint):
     """A Goal that asserts a cause while Current PHP behavior or Scope marks

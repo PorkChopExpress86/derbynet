@@ -742,7 +742,6 @@ def cover_website(plan, tree, path):
             'instead. Tests that name the file:')
     targets = tree.mentions([name])
     if path.startswith('website/inc/generators/'):
-        plan.command(f'{DEV} uv run python tools/convert_generators.py --check')
         targets.append('racing/engine/tests/test_generator_tables.py')
     if not targets:
         note = ('the PHP server is frozen (CLAUDE.md): fix the defect in the port '
@@ -3050,6 +3049,15 @@ def report(plan, tree):
                 say(f'    {where}')
     say('')
 
+    # The hook runs the whole script, plan/tests and all: #373's made-up path
+    # in a test string read as a cite, and the hook said so about 15 min into
+    # its run, a push round later (#373 retro).  It prints above the mutant
+    # rounds: #833 ran two of them, 24 min, before this line, printed last,
+    # failed twice, and its fixes took a third (#833 retro).
+    say('First, and again before each push, from server/ (about a minute: the '
+        'pre-push hook runs the whole script, 2 to 4 min under load, #609):')
+    say(f'  {DEV} tools/source-checks.sh --quick')
+    say('')
     # #312 restarted its hand-off run for a docstring's numbers no assert
     # read, and never listed its operand mutants.
     claimed = plan.changed_tests + plan.changed_helpers
@@ -3058,7 +3066,9 @@ def report(plan, tree):
     uncited = uncited_php_functions(plan) if plan.from_git else []
     if claimed or plan.changed_source or cites or uncited:
         say('Before the first hand-off run, from server/: settle what these list, '
-            'since an edit restarts the runs below (#312 retro):')
+            'since an edit restarts the runs below (#312 retro). A mutant round runs '
+            'before the commit and not again at its head: quote its tally with '
+            '[before run] (#825 retro):')
         if uncited:
             say('  PHP functions the diff names with no PHP cite beside them: cite '
                 'each where it is named (`website/inc/x.inc:N`, plan/AGENT-BRIEF.md), '
@@ -3093,6 +3103,9 @@ def report(plan, tree):
             # survived on branches no test reached (#336 retro).
             say(f'  {DEV} --git-write uv run python tools/mutate.py --listed --jobs 4{base} -- '
                 '<the node ids of the tests that cover them>')
+            # #825's 131 hand mutants, one call each, took 27 min.
+            say(f'  {DEV} --git-write uv run python tools/mutate.py --hand <FILE.toml> --jobs 4, '
+                'for the mutants you write yourself, should-pass ones too')
         # --listed skips a test file unless --file names it, and then
         # mutates its helpers, such as #345's scanner (#345 retro, PR #364).
         # mutate.py refuses a browser test's node id run without `-m
@@ -3129,13 +3142,6 @@ def report(plan, tree):
         say(f'  {line}')
     say(f'  {DEV} tools/source-checks.sh')
     say(f'  {DEV} uv run ruff check && {DEV} uv run ruff format --check')
-    # The hook runs the whole script, plan/tests and all: #373's made-up path
-    # in a test string read as a cite, and the hook said so about 15 min into
-    # its run, a push round later (#373 retro).
-    say('')
-    say('Before each push, from server/ (about a minute: the pre-push hook '
-        'runs the whole script, 2 to 4 min under load, #609):')
-    say(f'  {DEV} tools/source-checks.sh --quick')
     moved = master_moved(plan, all_targets)
     if plan.fetch_note:
         say('')

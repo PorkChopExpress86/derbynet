@@ -96,7 +96,8 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
     test_silent_curl.py, through shell_files(). #640 added
     test_plan_tests_count.py, which runs plan/tests/conftest.py. The #600
     retro put test_operand_mutants.py's awk test, which reads every script
-    `git ls-files` lists, in source-checks, so here too."""
+    `git ls-files` lists, in source-checks, so here too. #831 made
+    test_php_cite_lines.py read plan/deleted-php-files.tsv."""
     assert plan_checks() == {
         "legacy_api/tests/test_registry.py",
         "tests/test_deviations.py",
@@ -110,6 +111,7 @@ def test_the_list_is_the_checks_found_on_2026_11_16_and_by_431():
         "tests/test_docstring_position.py",
         "tests/test_plan_tests_count.py",
         "tests/test_operand_mutants.py",
+        "tests/test_php_cite_lines.py",
     }
 
 

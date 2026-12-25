@@ -296,11 +296,12 @@ class Website(unittest.TestCase):
         self.assertIn('ui/tests/test_settings_bounds.py', commands(out))
 
 
-    def test_a_generator_table_runs_its_conversion_check(self):
-        out = run('website/inc/generators/four-lanes.inc')
-        self.assertIn('racing/engine/tests/test_generator_tables.py',
-                      section(out, 'website/inc/generators/four-lanes.inc'))
-        self.assertIn('tools/convert_generators.py --check', commands(out))
+    def test_a_generator_table_runs_the_test_of_its_conversion(self):
+        """The test runs `convert_generators.py --check` itself (#824). It
+        names no 5-lanes.inc, so it is here by the folder's rule."""
+        out = run('website/inc/generators/5-lanes.inc', root=REPO)
+        self.assertIn('racing/engine/tests/test_generator_tables.py', commands(out))
+        self.assertNotIn('convert_generators.py', commands(out))
 
     def test_php_no_test_names_says_so(self):
         out = run('website/index.php')
@@ -326,15 +327,23 @@ class PlanTools(unittest.TestCase):
         self.assertNotIn('unittest discover', commands(out))
         self.assertIn('  tools/dev.sh tools/source-checks.sh\n', commands(out))
 
-    def test_every_diff_lists_the_quick_source_checks_before_a_push(self):
+    def test_every_diff_lists_the_quick_source_checks_before_the_mutant_rounds(self):
         """#373's hook found a made-up path read as a cite late in its run,
-        a push round later (#373 retro)."""
-        for path in ('plan/bin/pr-merge', 'server/awards/views.py', 'server/docs/x.md'):
+        a push round later (#373 retro). #833 read the line below the mutant
+        rounds, so they ran on a tree it then refused (#833 retro)."""
+        quick = ('\nFirst, and again before each push, from server/ (about a minute: the '
+                 'pre-push hook runs the whole script, 2 to 4 min under load, #609):\n'
+                 '  tools/dev.sh tools/source-checks.sh --quick\n\n')
+        for path, rounds in (('server/awards/editing.py', True), ('plan/bin/pr-merge', False),
+                             ('server/docs/x.md', False)):
             with self.subTest(path=path):
                 out = run(path)
-                self.assertIn('Before each push, from server/', commands(out))
-                self.assertTrue(out.endswith(
-                    '2 to 4 min under load, #609):\n  tools/dev.sh tools/source-checks.sh --quick\n'), out)
+                self.assertEqual(out.count(quick), 1, out)
+                self.assertEqual(out.count('--quick'), 1, out)
+                rest = out.split(quick)[1]
+                self.assertTrue(rest.startswith(
+                    'Before the first hand-off run' if rounds else 'Run from server/'), rest)
+                self.assertEqual('tools/mutate.py --listed' in rest, rounds, rest)
 
     def test_the_pre_push_hook_runs_plan_tests(self):
         self.assertIn('[plan-tools]', run('.githooks/pre-push'))
@@ -1470,6 +1479,21 @@ class Fallback(unittest.TestCase):
         self.assertIn('CI runs the full suites on both databases (D85)', out)
         self.assertIn("(no pytest target: CI's full run covers the diff, D85)",
                       commands(out))
+
+
+class HandMutants(unittest.TestCase):
+    """#825 gave each hand mutant a call of its own, and ran every round again at its
+    commit for the header's SHA (#825 retro)."""
+
+    def test_a_source_file_gets_a_hand_round_and_no_rerun_at_the_commit(self):
+        out = before_hand_off(run('server/awards/editing.py'))
+        self.assertIn('\n  tools/dev.sh --git-write uv run python tools/mutate.py --hand '
+                      '<FILE.toml> --jobs 4, for the mutants you write yourself, should-pass ones too\n', out)
+        self.assertIn('A mutant round runs before the commit and not again at its head: '
+                      'quote its tally with [before run] (#825 retro):\n', out)
+
+    def test_a_test_file_alone_gets_no_hand_round(self):
+        self.assertNotIn('--hand', run('server/ui/tests/test_dashboard.py'))
 
 
 class BeforeTheHandOff(unittest.TestCase):
@@ -4848,6 +4872,12 @@ class RealTree(unittest.TestCase):
             with self.subTest(path=path, reader=reader):
                 self.assertIn(f'      {reader}\n', section(out, path) + '\n')
 
+    def test_the_config_roles_text_maps_to_the_import_that_reads_it(self):
+        """php_layouts.py, which is no test file, copies the text for
+        test_migrate_from_php.py, and that test names the file (#824)."""
+        out = run('server/accounts/tests/data/config-roles-default.inc', root=REPO)
+        self.assertIn('transfer/tests/test_migrate_from_php.py', commands(out))
+
     def test_each_testing_file_maps_to_every_test_that_cites_its_path(self):
         """#431 narrowed testing/ names to their cites: a test that writes a
         tracked file's `testing/<rel>` keeps it, and #399's stand-ins map
@@ -4897,7 +4927,8 @@ class RealTree(unittest.TestCase):
         for stand_in in ('testing/timer-stand-in/curl', 'testing/timer-stand-in/sleep'):
             for test in ('tests/test_pipefail_pipes.py', 'tests/test_subshell_state.py'):
                 self.assertIn(test, targets(stand_in), stand_in)
-        self.assertIn('tests/test_php_cite_lines.py', targets('testing/test-face-detection.php'))
+        self.assertIn('tests/test_php_cite_lines.py',
+                      targets('testing/data/carphotos/make-pattern-o6.py'))
         self.assertIn('tests/test_golden_inputs.py', targets('testing/common.sh'))
         self.assertIn('legacy_api/tests/test_testing_scripts.py', targets('testing/actionj'))
         self.assertIn('media/tests/test_faces.py', targets('testing/data/headshots/Cub-0033.jpg'))

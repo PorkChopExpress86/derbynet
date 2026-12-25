@@ -119,9 +119,33 @@ that no longer parses where its file did, with the line Python stops at:
 its tests would fail at collection, an ERROR that names no line (#449),
 and one that changes the arguments a %-formatted string takes, such as
 one that drops its `%d` (#692 retro).
-A stop restores each
-file and names the mutants not run. The cases the listing reads past are
-still mutated by hand, one per call.
+A stop restores each file and names the mutants not run.
+
+The cases the listing reads past are mutated by hand, all in one call of
+`--hand FILE`, with `--jobs` as above:
+
+    tools/dev.sh --git-write uv run python tools/mutate.py --hand FILE.toml --jobs 4
+
+FILE is TOML, and its paths are relative to the folder mutate.py runs in. A
+`file` and `tests` at its top are each mutant's unless it gives its own:
+
+    file = "../.github/ubuntu-mirror.sh"
+    tests = ["tests/test_ubuntu_mirror.py::test_a", "-m", "browser"]
+
+    [[mutant]]
+    name = "the host in any case"
+    old = 'tolower(url) == drop_host'
+    new = 'url == drop_host'
+
+`'...'` takes a backslash as it is, and `'''...'''` a quote and more lines too.
+`expect = 'pass'` in a table makes it a should-pass mutant. Every mutant is
+checked before the first run: each one that cannot run is named at once, or
+`all N mutants can run` is printed. Then come --listed's rows, each with the
+mutant's name, its tally and its exit status; a round with a should-pass
+mutant counts PASSED and BROKE too, and a BROKE one exits 1. #825 ran 131
+hand mutants, each in a call and a container of its own, for 27 of its 118
+min, from a shell loop that #817, #821 and #833 had each written too (#825
+retro).
 
 Each run stops at its first failure (`-x`; a `--maxfail` given after it
 wins), since one failure kills the mutant (#344 retro). It prints one
@@ -144,10 +168,16 @@ AttributeError, NameError or TypeError, `failed on NAME, not an assert`),
 mutant, `PASSED` or `BROKE`. It exits 0 when the result is the one
 expected, 1 when it is not, and 2 when it refuses, when pytest errors (an
 error during collection, a usage error) or when the run passes `--timeout`
-(seconds, 900 by default, 120 per mutant with `--listed`), naming why. The
-file is restored, and checked against its saved bytes, on every exit, a
-SIGTERM, SIGINT or SIGHUP included; a SIGKILL leaves it mutated, and the
-next run refuses it.
+(seconds, 900 by default, 120 per mutant with `--listed`), naming why. When
+`--listed` has no `--timeout`, its first mutant past 120 s has the tests
+timed on the restored file. Where three times that is more, it is the bound
+from there on, and the mutant runs again; where it is not, the `ERROR` row
+gives the tests' own time, so a mutant that hangs reads apart from slow
+tests. Each copy of `--jobs` times them, and has a bound, of its own. 19
+mutants of #802's and #833's rounds read `ERROR`, and each round ran again
+with a `--timeout` picked by hand (#833 retro). The file is restored, and
+checked against its saved bytes, on every exit, a SIGTERM, SIGINT or SIGHUP
+included; a SIGKILL leaves it mutated, and the next run refuses it.
 
 A second SIGTERM, SIGINT or SIGHUP waits while the file is written or put
 back and the lock is taken or removed, so it can't leave either half done
@@ -173,6 +203,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -280,6 +311,13 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args], cwd=path.parent, capture_output=True, text=True
     )
+
+
+def _text(path: Path, data: bytes) -> str:
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        raise Refused(f"{path} is not UTF-8") from None
 
 
 def _check_tracked(path: Path) -> None:
@@ -521,22 +559,25 @@ def pytest_collection_modifyitems(config, items):
     config.hook.pytest_deselected(items=[i for i in items if i not in kept])
     items[:] = kept
 """
-# Whether each test a mutant's run failed fails on the restored file too.
-_fails_unmutated: dict[str, bool] = {}
+# Whether each test a mutant's run failed fails on the restored file too, by
+# the run's pytest arguments and the test: two of --hand's mutants may run one
+# test, one of them with `-W error`.
+_fails_unmutated: dict[tuple[str, ...], bool] = {}
 
 
 def _failed_unmutated(output: str, args) -> str | None:
     """Why a run's kill shows nothing about its mutant, or None: its first
-    failed test fails alone on the restored file too. One run per test, and
-    none for a run with no failed test."""
+    failed test fails alone on the restored file too. One run per test and
+    set of pytest arguments, and none for a run with no failed test."""
     failed = summary_lines(output, "FAILED ")
     if not failed:
         return None
     node = summary_node(failed[0].removeprefix("FAILED "))
-    if node not in _fails_unmutated:
+    key = (*args.pytest_args, node)
+    if key not in _fails_unmutated:
         clean, _ = _pytest_once(args.pytest_args, args.timeout, only=node)
-        _fails_unmutated[node] = clean is not None and clean.returncode == 1
-    if not _fails_unmutated[node]:
+        _fails_unmutated[key] = clean is not None and clean.returncode == 1
+    if not _fails_unmutated[key]:
         return None
     return (
         f"{node} fails without the mutant too when run alone, so its kill shows"
@@ -895,32 +936,77 @@ def _test_lines(path: Path) -> set[int]:
     return lines
 
 
-def _one(path: Path, data: bytes, m, args) -> tuple[str, str, str]:
-    """One listed mutant's result word, why, and pytest's output; the file
+# A listed mutant's seconds when the call gives no --timeout, and the times
+# the tests' own seconds that bound grows to.
+LISTED_TIMEOUT = 120
+OWN_TIMES = 3
+# What the tests took with no mutant in, once a mutant has passed its bound;
+# None when they failed or passed 900 s. By their pytest arguments.
+_own_seconds: dict[tuple[str, ...], float | None] = {}
+
+
+def _raised_bound(args) -> bool:
+    """Whether a listed mutant past its bound gets another run: the call
+    gave no --timeout, and OWN_TIMES what the tests take on the restored
+    file is more than the bound, which becomes that. Once a process, so once
+    in each copy of --jobs."""
+    key = tuple(args.pytest_args)
+    if args.given_timeout or key in _own_seconds:
+        return False
+    started = time.monotonic()
+    run, _ = _pytest_once(["-x", *args.pytest_args], 900)
+    took = time.monotonic() - started
+    passed = run is not None and run.returncode == 0
+    _own_seconds[key] = took if passed else None
+    if not passed or OWN_TIMES * took <= args.timeout:
+        return False
+    args.timeout = OWN_TIMES * took
+    return True
+
+
+def _past_bound(args) -> str:
+    took = _own_seconds.get(tuple(args.pytest_args))
+    own = "" if took is None else f"; with no mutant the tests take {took:.0f} s"
+    return f"timed out after {args.timeout:.4g} s{own}"
+
+
+def _mutated_run(path: Path, data: bytes, mutated: bytes, args):
+    try:
+        _swap(path, data, mutated)
+        return _pytest(args.pytest_args, args.timeout)
+    finally:
+        _swap(path, mutated, data)
+
+
+def _unrunnable(path: Path, data: bytes, mutated: bytes) -> str | None:
+    """Why a kill of the mutant would show nothing, read from its text. One
+    that does not parse fails at collection, which reads as ERROR with no
+    line named (#449)."""
+    return (
+        _unparsed(path, data, mutated)
+        or _unbound(path, data, mutated)
+        or _dropped_placeholder(path, data, mutated)
+    )
+
+
+def _one(path: Path, data: bytes, m, args, expect="fail") -> tuple[str, str, str]:
+    """One mutant of a round's result word, why, and pytest's output; the file
     holds `data` again when it returns or raises, unless it raises Changed."""
     text = data.decode()
     if m.span is None or text[m.span[0] : m.span[1]] != m.old:
         return "REFUSED", "not once on its line: run it by hand", ""
     start, end = m.span
     mutated = (text[:start] + m.new + text[end:]).encode()
-    # A mutant that does not parse fails at collection, which reads as ERROR
-    # with no line named (#449).
-    if why := (
-        _unparsed(path, data, mutated)
-        or _unbound(path, data, mutated)
-        or _dropped_placeholder(path, data, mutated)
-    ):
+    if why := _unrunnable(path, data, mutated):
         return "REFUSED", why, ""
-    try:
-        _swap(path, data, mutated)
-        run, output = _pytest(args.pytest_args, args.timeout)
-    finally:
-        _swap(path, mutated, data)
+    run, output = _mutated_run(path, data, mutated, args)
+    if run is None and _raised_bound(args):
+        run, output = _mutated_run(path, data, mutated, args)
     if run is None:
-        return "ERROR", f"timed out after {args.timeout:g} s", output
+        return "ERROR", _past_bound(args), output
     if why := _refused_unmutated(run, output, args) or _failed_unmutated(output, args):
         return "REFUSED", why, output
-    return (*_result(run, output, "fail"), output)
+    return (*_result(run, output, expect), output)
 
 
 def _diff(base, files):
@@ -941,7 +1027,7 @@ def _source(listing, root, path) -> bool:
 
 
 # A row a --shard run prints for a mutant, which _in_copies() reads.
-ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR) ")
+ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR|PASSED|BROKE) ")
 
 
 def _copy(root: Path, copy: Path) -> None:
@@ -981,11 +1067,11 @@ def _moved(arg: str, root: Path, copy: Path) -> str:
 
 
 def _in_copies(args, root: Path, found: list, left: int) -> int:
-    """Runs the listed mutants in `--jobs` copies of the tree at once, each
+    """Runs the round's mutants in `--jobs` copies of the tree at once, each
     copy every n-th mutant from its own (a run with `--shard J/N`), and
     prints their rows in the listing's order and the tally, as one run in
     the tree prints them. The tree itself is never written, so it may be
-    edited, and committed, while the round runs."""
+    edited, and committed, while the round runs, and so may --hand's file."""
     jobs = min(args.jobs, len(found))
     here = Path.cwd().resolve().relative_to(root)
     common = subprocess.run(
@@ -1007,16 +1093,24 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
         return REFUSED
     copies, runs, stop = [], [], None
     try:
+        if args.hand:
+            (folder / "hand.toml").write_text(args.hand_text)
         for j in range(jobs):
             copies.append(folder / f"copy{j}")
             _copy(root, copies[-1])
         for j, copy in enumerate(copies):
-            command = [sys.executable, str(Path(__file__).resolve()), "--listed"]
-            command += ["--base", args.base, "--timeout", f"{args.timeout:g}"]
+            command = [sys.executable, str(Path(__file__).resolve())]
             command += ["--shard", f"{j}/{jobs}"]
-            for path in args.file or []:
-                command += ["--file", _moved(str(path), root, copy)]
-            command += ["--", *(_moved(arg, root, copy) for arg in args.pytest_args)]
+            if args.given_timeout:
+                command += ["--timeout", f"{args.timeout:g}"]
+            if args.hand:
+                command += ["--hand", folder / "hand.toml"]
+            else:
+                command += ["--listed", "--base", args.base]
+                for path in args.file or []:
+                    command += ["--file", _moved(str(path), root, copy)]
+                command += ["--"]
+                command += [_moved(arg, root, copy) for arg in args.pytest_args]
             # Its refusals go to stderr as they come; its rows to the file.
             with (folder / f"copy{j}.out").open("w") as out:
                 runs.append(subprocess.Popen(command, cwd=copy / here, stdout=out))
@@ -1074,15 +1168,139 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
     return _tally(rows, left)
 
 
-def listed(args) -> int:
-    """Runs every mutant tools/operand_mutants.py lists for the diff."""
+def _root() -> Path | None:
+    """The work tree's top folder; None, said on stderr, outside one."""
     top = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True
     )
     if top.returncode:
         print("mutate.py: refused: not in a git work tree", file=sys.stderr)
+        return None
+    return Path(top.stdout.strip())
+
+
+HAND_KEYS = ("name", "file", "old", "new", "tests", "expect")
+
+
+def _hand_mutant(row: dict, root: Path):
+    """The mutant a [[mutant]] table of --hand's file gives; raises Refused
+    for one that cannot run."""
+    odd = sorted(row.keys() - set(HAND_KEYS))
+    if odd:
+        raise Refused(
+            f"no such key: {', '.join(odd)} (it takes {', '.join(HAND_KEYS)})"
+        )
+    for key in ("name", "file", "old", "new"):
+        if not isinstance(row.get(key), str):
+            raise Refused(f"it needs {key}, a string")
+    tests = row.get("tests")
+    if (
+        not isinstance(tests, list)
+        or not tests
+        or not all(isinstance(arg, str) for arg in tests)
+    ):
+        raise Refused("it needs tests, a list of pytest's arguments")
+    if row.get("expect", "fail") not in ("fail", "pass"):
+        raise Refused("expect is 'fail', as without it, or 'pass'")
+    for arg in (row["file"], *tests):
+        # In a copy of the tree, --jobs' or the reader's, it would name the
+        # tree itself, which holds no mutant.
+        if arg.startswith("/"):
+            raise Refused(f"{arg} is absolute: name it from the folder this runs in")
+    if why := _refused_args(tests):
+        raise Refused(why)
+    path = Path(os.path.normpath(Path.cwd() / row["file"]))
+    if not path.is_file() or not path.is_relative_to(root):
+        raise Refused(f"{row['file']} is no file of this work tree")
+    _check_tracked(path)
+    data = path.read_bytes()
+    text = _text(path, data)
+    old, new = row["old"], row["new"]
+    if old == new:
+        raise Refused("new is old: the mutant would change nothing")
+    if (times := text.count(old)) != 1:
+        raise Refused(
+            f"old occurs {times} times in {row['file']}; it must occur once, so"
+            " give more of the lines around it"
+        )
+    start = text.index(old)
+    mutated = text[:start] + new + text[start + len(old) :]
+    if why := _unrunnable(path, data, mutated.encode()):
+        raise Refused(why)
+    where, line = str(path.relative_to(root)), text.count("\n", 0, start) + 1
+    # On one line, as _in_copies() reads a row.
+    name, span = " ".join(row["name"].split()), (start, start + len(old))
+    return _listing().Mutant(where, line, name, old, new, span)
+
+
+def hand(args) -> int:
+    """Runs every mutant of --hand's file, once each of them can run."""
+    root = _root()
+    if root is None:
         return REFUSED
-    root = Path(top.stdout.strip())
+    try:
+        args.hand_text = args.hand.read_text()
+        table = tomllib.loads(args.hand_text)
+    except (OSError, ValueError) as why:
+        print(f"mutate.py: refused: {args.hand}: {why}", file=sys.stderr)
+        return REFUSED
+    mutants = table.pop("mutant", None)
+    if (
+        table.keys() - {"file", "tests"}
+        or not isinstance(mutants, list)
+        or not mutants
+        or not all(isinstance(row, dict) for row in mutants)
+    ):
+        print(
+            f"mutate.py: refused: {args.hand}: it takes a file and tests at its"
+            " top, and a [[mutant]] table for each mutant",
+            file=sys.stderr,
+        )
+        return REFUSED
+    # Mutants of the same tests share their arguments, and so the bound those
+    # tests grow (_raised_bound()).
+    found, shared, refused = [], {}, 0
+    for n, row in enumerate(mutants, 1):
+        row = table | row
+        try:
+            m = _hand_mutant(row, root)
+            if args.jobs == 1:
+                # It is mutated where it is; a copy's files are clean.
+                _check_clean(root / m.path)
+        except Refused as why:
+            refused += 1
+            print(
+                f"mutate.py: refused: {args.hand}: mutant {n}"
+                f" ({row.get('name', 'no name')}): {why}",
+                file=sys.stderr,
+            )
+            continue
+        key = tuple(row["tests"])
+        if key not in shared:
+            shared[key] = argparse.Namespace(
+                **vars(args) | {"pytest_args": row["tests"]}
+            )
+        found.append((m, shared[key], row.get("expect", "fail")))
+    if refused:
+        print(
+            f"mutate.py: {refused} of {len(mutants)} mutants cannot run, so none ran",
+            file=sys.stderr,
+        )
+        return REFUSED
+    if args.shard:
+        j, jobs = args.shard
+        found = found[j::jobs]
+    else:
+        # Before the first run: with --jobs no row comes before the last one ends.
+        print(f"all {len(found)} mutants can run", flush=True)
+    return _round(args, root, found, 0)
+
+
+def listed(args) -> int:
+    """Runs every mutant tools/operand_mutants.py lists for the diff."""
+    root = _root()
+    if root is None:
+        return REFUSED
     diff = _diff(args.base, args.file or [])
     if diff.returncode:
         print(f"mutate.py: refused: git diff: {diff.stderr.strip()}", file=sys.stderr)
@@ -1147,7 +1365,7 @@ def listed(args) -> int:
         # refusal says a kill counts only here (#545 retro).
         print(
             "mutate.py: refused: no mutant listed for the diff. Mutate each step"
-            " the changed tests take by hand, one per call (--file, --old, --new),"
+            " the changed tests take by hand (--hand, or --file, --old and --new),"
             " at the diff's own call site rather than in a helper other callers"
             " share, and see each fail on the test's own assert, not on a bound."
             " A mutant is KILLED only by such a run of the committed tests: one"
@@ -1156,8 +1374,16 @@ def listed(args) -> int:
         )
         print("0 listed: none for the diff, so the round is hand mutants")
         return REFUSED
+    runs = [(m, args, "fail") for m in found]
+    return _round(args, root, runs, sum(skipped.values()))
+
+
+def _round(args, root: Path, runs: list, skipped: int) -> int:
+    """Runs each mutant of `runs`, beside the arguments of its pytest runs and
+    what they should do, and prints its row, then the tally."""
+    found = [m for m, _, _ in runs]
     if args.jobs > 1:
-        return _in_copies(args, root, found, sum(skipped.values()))
+        return _in_copies(args, root, found, skipped)
     paths = list(dict.fromkeys(root / m.path for m in found))
     locks, saved = [], {}
     rows: list[tuple[str, object]] = []
@@ -1175,8 +1401,9 @@ def listed(args) -> int:
             print(f"mutate.py: refused: {why}", file=sys.stderr)
             return REFUSED
         try:
-            for m in found:
-                word, why, output = _one(root / m.path, saved[root / m.path], m, args)
+            for m, its, expect in runs:
+                path = root / m.path
+                word, why, output = _one(path, saved[path], m, its, expect)
                 rows.append((word, m))
                 print(f"{word:<8}  {m}" + (f"  ({why})" if why else ""), flush=True)
                 if word in ("REFUSED", "ERROR") and output:
@@ -1200,15 +1427,17 @@ def listed(args) -> int:
         with _held():
             for lock in locks:
                 lock.unlink()
-    return _tally(rows, sum(skipped.values()))
+    return _tally(rows, skipped)
 
 
 def _tally(rows: list[tuple[str, object]], left: int) -> int:
-    """Prints the round's tally line and each mutant not KILLED; the exit."""
-    tally = {
-        w: sum(1 for word, _ in rows if word == w)
-        for w in ("KILLED", "SURVIVED", "REFUSED", "ERROR")
-    }
+    """Prints the round's tally line, with PASSED and BROKE where a should-pass
+    mutant ran, and each mutant whose result is not the expected; the exit."""
+    seen = [word for word, _ in rows]
+    words = ["KILLED", "SURVIVED", "REFUSED", "ERROR"]
+    if "PASSED" in seen or "BROKE" in seen:
+        words += ["PASSED", "BROKE"]
+    tally = {w: seen.count(w) for w in words}
     # #494's report took the 73 mutants operand_mutants.py listed as the
     # round's total and read "61 of 73 killed", where the round ran 37 and
     # skipped the rest in test functions; the tally names both.
@@ -1218,11 +1447,11 @@ def _tally(rows: list[tuple[str, object]], left: int) -> int:
         + (f"; {left} skipped, not run" if left else "")
     )
     for word, m in rows:
-        if word != "KILLED":
+        if word not in EXPECTED.values():
             print(f"  {word:<8}  {m}")
     if tally["REFUSED"] or tally["ERROR"]:
         return REFUSED
-    return 1 if tally["SURVIVED"] else 0
+    return 1 if "SURVIVED" in seen or "BROKE" in seen else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1266,6 +1495,37 @@ def paired(arg: str) -> bool:
     return depth == 0
 
 
+def _refused_args(pytest_args: list[str]) -> str | None:
+    """Why pytest's arguments would give a mutant no result, or None."""
+    if any(XDIST.match(arg) for arg in pytest_args):
+        return (
+            "xdist leaves the deselected count out of its summary; drop -n, and"
+            " the run is in one process"
+        )
+    # #578's `$(cat nodeids.txt)` split `test[--keep DIR]` at its space, and
+    # each of 11 listed mutants read ERROR on pytest's `file or directory not
+    # found: DIR]` (#578 retro).
+    split = [arg for arg in pytest_args if not paired(arg)]
+    if split:
+        return (
+            "a node id split at a space: "
+            + ", ".join(repr(arg) for arg in split)
+            + '; read the ids with `mapfile -t IDS <FILE` and pass "${IDS[@]}"'
+        )
+    # #695's hand mutants named `test[desktop-webkit-ring]` with `--count 3`,
+    # which pytest-repeat renames `[desktop-webkit-ring-1-3]`, and each read
+    # ERROR on pytest's `not found` (#695 retro).
+    cased = [arg for arg in pytest_args if "[" in arg]
+    if cased and any(REPEAT_COUNT.match(arg) for arg in pytest_args):
+        return (
+            "pytest-repeat's --count names each case `[case-I-N]`, so these name"
+            " no test: "
+            + ", ".join(repr(arg) for arg in cased)
+            + "; drop --count, or name the test without its case"
+        )
+    return None
+
+
 def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1281,66 +1541,56 @@ def _main(argv: list[str] | None) -> int:
         action="store_true",
         help="every mutant tools/operand_mutants.py lists",
     )
+    parser.add_argument(
+        "--hand",
+        type=Path,
+        metavar="FILE",
+        help="every mutant FILE, a TOML file, gives",
+    )
     parser.add_argument("--base", default="origin/master", help="with --listed")
     parser.add_argument(
         "--jobs",
         type=int,
         default=1,
-        help="with --listed, the copies of the tree whose mutants run at once",
+        help="with --listed or --hand, the copies of the tree that run mutants at once",
     )
     parser.add_argument("--shard", type=_shard, help=argparse.SUPPRESS)
     parser.add_argument("--expect", choices=("fail", "pass"), default="fail")
     parser.add_argument(
-        "--timeout", type=float, help="seconds: 900, or 120 per mutant with --listed"
+        "--timeout",
+        type=float,
+        help="seconds: 900, or with --listed or --hand 120 per mutant, or 3 times the"
+        " tests' own when a mutant passes that",
     )
-    parser.add_argument("pytest_args", nargs="+", help="after --: node ids, -m ...")
+    parser.add_argument("pytest_args", nargs="*", help="after --: node ids, -m ...")
     args = parser.parse_args(argv)
+    args.given_timeout = args.timeout is not None
     if args.timeout is None:
         # #580's reviewer ran its round with no --timeout, and its first
         # mutant hung a loop: 900 s passed before the round was stopped, all
         # 44 not run. A listed mutant's tests take seconds (#580 retro).
-        args.timeout = 120 if args.listed else 900
-    if args.listed:
+        args.timeout = LISTED_TIMEOUT if args.listed or args.hand else 900
+    if args.listed or args.hand:
         if args.old is not None or args.new is not None or args.expect != "fail":
-            parser.error("--listed takes no --old, --new or --expect")
+            mode = "--hand" if args.hand else "--listed"
+            parser.error(f"{mode} takes no --old, --new or --expect")
         if args.jobs < 1:
             parser.error("--jobs takes a count of 1 or more")
+        if args.hand and (args.listed or args.file or args.pytest_args):
+            parser.error(
+                "--hand takes no --listed, --file or tests: its file names both"
+            )
     elif args.jobs != 1:
-        parser.error("--jobs is for --listed")
+        parser.error("--jobs is for --listed and --hand")
     elif args.old is None or args.new is None or not args.file or len(args.file) > 1:
-        parser.error("give one --file, --old and --new, or --listed")
-    if any(XDIST.match(arg) for arg in args.pytest_args):
-        print(
-            "mutate.py: refused: xdist leaves the deselected count out of its"
-            " summary; drop -n, and the run is in one process",
-            file=sys.stderr,
-        )
+        parser.error("give one --file, --old and --new, or --listed, or --hand")
+    if not args.hand and not args.pytest_args:
+        parser.error("name the tests after --")
+    if why := _refused_args(args.pytest_args):
+        print(f"mutate.py: refused: {why}", file=sys.stderr)
         return REFUSED
-    # #578's `$(cat nodeids.txt)` split `test[--keep DIR]` at its space, and
-    # each of 11 listed mutants read ERROR on pytest's `file or directory not
-    # found: DIR]` (#578 retro).
-    split = [arg for arg in args.pytest_args if not paired(arg)]
-    if split:
-        print(
-            "mutate.py: refused: a node id split at a space: "
-            + ", ".join(repr(arg) for arg in split)
-            + '; read the ids with `mapfile -t IDS <FILE` and pass "${IDS[@]}"',
-            file=sys.stderr,
-        )
-        return REFUSED
-    # #695's hand mutants named `test[desktop-webkit-ring]` with `--count 3`,
-    # which pytest-repeat renames `[desktop-webkit-ring-1-3]`, and each read
-    # ERROR on pytest's `not found` (#695 retro).
-    cased = [arg for arg in args.pytest_args if "[" in arg]
-    if cased and any(REPEAT_COUNT.match(arg) for arg in args.pytest_args):
-        print(
-            "mutate.py: refused: pytest-repeat's --count names each case"
-            " `[case-I-N]`, so these name no test: "
-            + ", ".join(repr(arg) for arg in cased)
-            + "; drop --count, or name the test without its case",
-            file=sys.stderr,
-        )
-        return REFUSED
+    if args.hand:
+        return hand(args)
     if args.listed:
         return listed(args)
     path = args.file[0]
@@ -1356,7 +1606,7 @@ def _main(argv: list[str] | None) -> int:
             lock = lock_path
         _check_clean(path)
         saved = path.read_bytes()
-        text = saved.decode()
+        text = _text(path, saved)
         if (times := text.count(args.old)) != 1:
             raise Refused(
                 f"--old occurs {times} times in {path};"
