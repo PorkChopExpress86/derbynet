@@ -300,19 +300,27 @@ Make a new, empty folder, and go into it. The block below backs up the two folde
 
 ```sh
 ( umask 077; set -C; sudo tar -czf - /var/www/html/derbynet/local /var/lib/derbynet > derbynet-php.tgz ) &&
+tar -tzf derbynet-php.tgz > /dev/null &&
 mkdir -m 700 php &&
 sudo cp -a /var/www/html/derbynet/local php/local &&
 sudo cp -a /var/lib/derbynet php/data &&
-sudo chown -R "$(id -u):$(id -g)" php
+sudo chown -R "$(id -u):$(id -g)" php &&
+echo "The backup and php are complete." || echo "The block stopped. Read below it on the page what to do."
 ```
 
 Both hold the roles' passwords, which every user of the computer can read on the old server. The `umask 077` closes the backup file to the other users, and `mkdir -m 700` the folder. The `set -C` stops the block when `derbynet-php.tgz` is there already. The parentheses keep both settings away from your later commands.
 
-When the block stops because `derbynet-php.tgz` or `php` exists, from an earlier try, that one is as it was. Run the block again in another new, empty folder, and keep the first backup, which may be the better one.
+The block ends with "The backup and php are complete." When it ends with "The block stopped", or with neither, as after Ctrl-C, test the backup file there, by listing it:
 
-When it stops for another reason, such as a full disk, the backup or the `php` folder may be incomplete. Fix the cause, and run the block again in another new, empty folder. The good backup is the one in that new folder. Then go back to the folder where the block stopped, and delete its `php` there with `sudo rm -r php`, since some of its files may not be yours yet.
+```sh
+tar -tzf derbynet-php.tgz
+```
 
-`ls -l derbynet-php.tgz` starts with `-rw-------`. When it starts with anything else, as in a folder with access rules of its own, run `chmod 600 derbynet-php.tgz`. The backup keeps each file's owner. List what it holds with `tar -tzf derbynet-php.tgz`.
+The backup is good when the list holds the files of both folders and ends with no error. Keep a good one, above all one from an earlier try, which may be better than a new one. With an error, an empty list or only one of the folders, the file is from a stopped try: delete it with `rm derbynet-php.tgz`.
+
+When the earlier try ended as complete, go on with its backup and its `php`. Otherwise fix the cause, such as a full disk, and run the block again in another new, empty folder. Then delete the `php` of the stopped try, in the folder where it stopped, with `sudo rm -r php`, since some of its files may not be yours yet.
+
+`ls -l derbynet-php.tgz` starts with `-rw-------`. When it starts with anything else, as in a folder with access rules of its own, run `chmod 600 derbynet-php.tgz`. The backup keeps each file's owner.
 
 A Raspberry Pi cannot run the new server (D21). Copy the `php` folder to the computer that will, such as on a USB drive. On that computer, unless it runs Windows, run `chmod 700 php` beside the copy, since a drive may not keep the folder's mode, and every user could then read the passwords. Once the import is checked, delete the copy on the drive, since whoever holds the drive can read them too. The backup is `derbynet-php.tgz`, which stays on the Pi. Then [start the new server and import](#start-the-new-server-and-import).
 
@@ -407,14 +415,16 @@ sudo apachectl stop
 
 The installer also leaves a start-up job, `/Library/LaunchDaemons/org.jeffpiazza.derbynet.after-macos-upgrade.plist`, meant to re-apply DerbyNet's Apache settings after a macOS upgrade, ending with `apachectl restart` (`installer/mac/extras/maintenance/after-macos-upgrade.sh`). As the sources read, it names its script in /Applications/maintenance/DerbyNet, while the installer puts the script in /Applications/DerbyNet/maintenance, so it likely never runs. This was read, not run on a Mac: if port 80 is taken after a macOS upgrade all the same, run the two commands again.
 
-Make a new, empty folder, and go into it. Put your own folders into the block below: the data folder of the DERBYNET_DATA_DIR line in place of ~/Public/DerbyNet, and the settings folder of the DERBYNET_CONFIG_DIR line in place of /Library/WebServer/Documents/derbynet/local, if it names another. Then copy the block whole. It backs up the two folders into `derbynet-php.tgz`, and copies them into a new `php` folder, and closes both to the Mac's other users, as the Debian section explains. When it stops, do as that section says:
+Make a new, empty folder, and go into it. Put your own folders into the block below: the data folder of the DERBYNET_DATA_DIR line in place of ~/Public/DerbyNet, and the settings folder of the DERBYNET_CONFIG_DIR line in place of /Library/WebServer/Documents/derbynet/local, if it names another. Then copy the block whole. It backs up the two folders into `derbynet-php.tgz`, and copies them into a new `php` folder, and closes both to the Mac's other users, as the Debian section explains. When it does not end with "The backup and php are complete.", do as that section says:
 
 ```sh
 ( umask 077; set -C; sudo tar -czf - /Library/WebServer/Documents/derbynet/local ~/Public/DerbyNet > derbynet-php.tgz ) &&
+tar -tzf derbynet-php.tgz > /dev/null &&
 mkdir -m 700 php &&
 sudo cp -a /Library/WebServer/Documents/derbynet/local php/local &&
 sudo cp -a ~/Public/DerbyNet php/data &&
-sudo chown -R "$(id -u):$(id -g)" php
+sudo chown -R "$(id -u):$(id -g)" php &&
+echo "The backup and php are complete." || echo "The block stopped. Read below it on the page what to do."
 ```
 
 Then [start the new server and import](#start-the-new-server-and-import).
@@ -462,7 +472,7 @@ docker compose exec -u derbynet server python manage.py migrate_from_php /tmp/ph
 docker compose exec server rm -r /tmp/php
 ```
 
-Before the real import, read the dry run's roles line, as [Check the roles before the import](#check-the-roles-before-the-import) says. The `chown` gives the copy to the server's own user, which `-u derbynet` runs the import as (D103): `docker compose cp` keeps the computer's owner, which on a Mac or Windows is not the server's. The dry run lists each event folder, the event that will be active, the roles, and each photo, video and log folder with the count of its files, and writes nothing. A photo folder it lists as not found was outside the old data folder, such as on a USB drive: copy it into the event's folder in the data folder of `php`, as `racers` for racer photos or `cars` for car photos. Then, before the real import, copy the `php` folder in again. The first command removes the copy in the server's container, `/tmp/php`, and leaves your own `php` folder as it is: without it, the new copy would land inside the first one, and the import would read the old files. The dry run then still lists the old photo folder as not found, and counts the photos in the line that starts with "racers/:" or "cars/:". Run:
+Before the real import, read the dry run's roles line, as [Check the roles before the import](#check-the-roles-before-the-import) says. The `chown` gives the copy to the server's own user, which `-u derbynet` runs the import as (D103): `docker compose cp` keeps the computer's owner, which on a Mac or Windows is not the server's. The dry run lists each event folder, the event that will be active, the roles, and each photo, video and log folder with the count of its files, and writes nothing. A photo folder it lists as not found was outside the old data folder, such as on a USB drive: copy it into the event's folder in the data folder of `php`, as `racers` for racer photos or `cars` for car photos. Then, before the real import, copy the `php` folder in again. The first command removes the copy in the server's container, `/tmp/php`, and leaves your own `php` folder as it is. Without that command, the new copy would land inside the first one, and the import would read the old files. The dry run then still lists the old photo folder as not found, and counts the photos in the line that starts with "racers/:" or "cars/:". Run:
 
 ```sh
 docker compose exec server rm -r /tmp/php
