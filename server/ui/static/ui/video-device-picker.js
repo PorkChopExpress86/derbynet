@@ -82,6 +82,17 @@ function resolution_choices(capabilities, current) {
   return found;
 }
 
+// The frame rate a track says in its `settings`, or 0, which each caller
+// takes as none, when it says none or one no camera has: not above 0, not
+// finite, or over FRAME_RATE_LIMIT. The ring's track processor refused an
+// infinite rate and one of 90000, and the page had no ring (#853,
+// test_replay.py::test_a_camera_whose_rate_no_camera_has_records_and_replays).
+var FRAME_RATE_LIMIT = 1000;
+function track_frame_rate(settings) {
+  var rate = settings.frameRate;
+  return rate > 0 && rate <= FRAME_RATE_LIMIT ? rate : 0;
+}
+
 // The frame rates a track with these capabilities offers, with its highest
 // rate and its own rate among them.
 function frame_rate_choices(capabilities, current) {

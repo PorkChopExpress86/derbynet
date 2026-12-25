@@ -323,7 +323,7 @@ function fill_constraint_pickers(capabilities, settings) {
                 return [r[0] + 'x' + r[1], r[0] + ' × ' + r[1]];
               }),
               size[0] + 'x' + size[1]);
-  var rate = Math.round(settings.frameRate || 0);
+  var rate = Math.round(track_frame_rate(settings));
   fill_select(replay_el('frame-rate-picker'),
               frame_rate_choices(capabilities, rate).map(function (f) { return [f, f + ' fps']; }),
               rate);
@@ -468,7 +468,7 @@ function open_local_camera(device_id, exact, remember) {
     var capabilities = track.getCapabilities ? track.getCapabilities() : {};
     fill_constraint_pickers(capabilities, settings);
     g_choice = {deviceId: device_id, label: track.label, width: settings.width, height: settings.height,
-                frameRate: Math.round(settings.frameRate || 0)};
+                frameRate: Math.round(track_frame_rate(settings))};
     if (remember) save_camera_choice(CAMERA_CHOICE_KEY, g_choice);
     on_stream_ready(stream, g_choice.frameRate);
     show_stream_info(settings.width + 'x' + settings.height + ', ' + g_choice.frameRate + ' fps');
