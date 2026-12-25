@@ -207,18 +207,22 @@ TIMES_BASE = 2.8
 
 
 # Racer photos are drawn here, not taken from testing/data/headshots, so the
-# guides show no real child's face (the owner, #61).
+# guides and the browser tests' screenshots show no real child's face (the
+# owner, #61, #816).
 COLOURS = ("#2563eb", "#16a34a", "#d97706", "#db2777", "#7c3aed", "#0891b2")
+PORTRAIT, LANDSCAPE = (600, 800), (800, 533)
 
 
-def placeholders(folder: Path, names) -> list[Path]:
-    """One 600x800 JPEG per racer: a head and shoulders in a light shade on
-    a coloured ground, with the racer's initials."""
-    from PIL import Image, ImageDraw, ImageFont
+def placeholders(folder: Path, names, shapes=(PORTRAIT,)) -> list[Path]:
+    """One JPEG per racer: a head and shoulders in a light shade on a
+    coloured ground, with the racer's initials. The racers take the
+    `shapes`, each a (width, height), in turn; the figure stays whole."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
 
     paths = []
     for i, (first, last) in enumerate(names):
-        image = Image.new("RGB", (600, 800), COLOURS[i % len(COLOURS)])
+        ground = COLOURS[i % len(COLOURS)]
+        image = Image.new("RGB", PORTRAIT, ground)
         draw = ImageDraw.Draw(image)
         draw.ellipse((180, 170, 420, 410), fill="#e5e7eb")
         draw.ellipse((70, 450, 530, 1000), fill="#e5e7eb")
@@ -227,6 +231,7 @@ def placeholders(folder: Path, names) -> list[Path]:
             (300, 650), first[0] + last[0], fill="#374151", font=font, anchor="mm"
         )
         path = folder / f"racer-{i + 1:02}.jpg"
+        image = ImageOps.pad(image, shapes[i % len(shapes)], color=ground)
         image.save(path, quality=85)
         paths.append(path)
     return paths

@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from core.models import RaceSettings
 from media.models import PhotoRotation
 from roster.models import Racer
+from tools.race_day_screens import LANDSCAPE, PORTRAIT, placeholders
 from ui.tests.browser.conftest import (
     assert_accessible,
     dismiss_toasts,
@@ -28,7 +29,6 @@ from ui.tests.browser.test_checkin import CAR_PHOTO, open_checkin, take_photo
 from ui.tests.browser.test_checkin import card as checkin_card
 from ui.tests.race import add_racers
 
-HEADSHOTS = Path(__file__).resolve().parents[4] / "testing" / "data" / "headshots"
 FAILED_UPLOAD = r"Failed to load resource: the server responded with a status of 503"
 # How long the bulk upload test holds the retried file's request, and how
 # long it waits for the uploads, the retry's included, to finish (#565).
@@ -109,6 +109,16 @@ def pool(page):
     return page.locator("#photos-list [data-pool-photo]")
 
 
+def photos_loaded(page):
+    """Wait until each photo the page shows has loaded, so a screenshot has
+    no blank one (#816)."""
+    page.wait_for_function(
+        "[...document.images].filter(i => i.checkVisibility())"
+        ".every(i => i.complete && i.naturalWidth > 0)",
+        timeout=10_000,
+    )
+
+
 def toast(page, text):
     return page.locator("#toasts [data-toast]").filter(has_text=text)
 
@@ -135,14 +145,12 @@ def test_a_phone_assigns_and_unassigns_with_no_drag(login, event, folders):
     open_photos(page)
     expect(card(page, first)).to_have_attribute("data-photo-state", "none")
     expect(pool(page)).to_have_count(2)
-    shoot(page, "photos-racer-list")
 
     card(page, first).get_by_role(
         "button", name="Pick a photo for Scouts1 Racer"
     ).click()
     choices = sheet(page).locator("[data-photo-choices]")
     expect(choices).to_be_visible()
-    shoot(page, "photos-assign-sheet", full_page=False)
     choices.get_by_role("button", name="Assign blue.jpg").click()
     expect(sheet(page)).to_be_hidden()
     expect(card(page, first)).to_have_attribute("data-photo-state", "assigned")
@@ -318,7 +326,6 @@ def test_a_check_in_car_photo_shows_assigned_and_crops_and_turns(login, event, f
     racer_card.get_by_role("button", name="Crop the photo of Scouts1 Racer").click()
     crop_sheet = sheet(page).locator('[data-crop-sheet="car"]')
     expect(crop_sheet).to_be_visible()
-    shoot(page, "photos-crop-sheet", full_page=False)
     with htmx_post(page, "/photos/car/rotate/left/"):
         crop_sheet.get_by_role("button", name="Turn left").click()
     expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
@@ -663,6 +670,7 @@ def test_a_missing_folder_hides_upload(login, event, folders):
 @pytest.mark.sizes("phone", reason="this acceptance check is at 390x844")
 def test_take_photo_from_a_racer_card(login, event, folders):
     racer = add_racers(event, "Scouts", 1, 101)[0]
+    [photo] = placeholders(folders, [("Scouts1", "Racer")])
     page = login("RaceCrew")
     open_photos(page)
     card(page, racer).get_by_role(
@@ -670,7 +678,7 @@ def test_take_photo_from_a_racer_card(login, event, folders):
     ).click()
     capture = sheet(page).locator('[data-photo-sheet="head"]')
     expect(capture).to_be_visible()
-    capture.locator("[data-pick]").set_input_files(str(min(HEADSHOTS.glob("*.jpg"))))
+    capture.locator("[data-pick]").set_input_files(str(photo))
     expect(capture.locator("[data-preview]")).to_be_visible()
     capture.get_by_label("Autocrop to the face").uncheck()
     capture.get_by_role("button", name="Save photo").click()
@@ -690,12 +698,16 @@ def test_take_photo_from_a_racer_card(login, event, folders):
 def test_screenshots_and_accessibility(login, event, folders):
     racers = add_racers(event, "Scouts", 4, 101)
     add_racers(event, "Siblings", 2, 201)
-    for n, path in enumerate(sorted(HEADSHOTS.glob("*.jpg"))[:4]):
-        (folders / "racers" / path.name).write_bytes(path.read_bytes())
-        if n < 2:
-            Racer.objects.filter(pk=racers[n].pk).update(headshot=path.name)
+    photos = placeholders(
+        folders / "racers",
+        [(racer.first_name, racer.last_name) for racer in racers],
+        (PORTRAIT, LANDSCAPE, PORTRAIT, PORTRAIT),
+    )
+    for racer, photo in zip(racers[:2], photos, strict=False):
+        Racer.objects.filter(pk=racer.pk).update(headshot=photo.name)
     Racer.objects.filter(pk=racers[2].pk).update(headshot="gone.jpg")
     page = open_photos(login("RaceCrew"))
+    photos_loaded(page)
     shoot(page, "photos-racer-list")
     assert_accessible(page)
 
@@ -703,6 +715,7 @@ def test_screenshots_and_accessibility(login, event, folders):
         "button", name="Pick a photo for Scouts4 Racer"
     ).click()
     expect(sheet(page).locator("[data-photo-choices]")).to_be_visible()
+    photos_loaded(page)
     shoot(page, "photos-assign-sheet", full_page=False)
     assert_accessible(page)
     sheet(page).get_by_role("button", name="Close").click()
@@ -712,5 +725,10 @@ def test_screenshots_and_accessibility(login, event, folders):
     ).click()
     crop_sheet = sheet(page).locator("[data-crop-sheet]")
     expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
+    # The plain photo hides, and the crop box lies over its copy, once
+    # cropper.css is in too; the sheet does not wait for it.
+    expect(crop_sheet.locator("[data-crop-image]")).to_be_hidden()
+    expect(crop_sheet.locator(".cropper-crop-box")).to_be_visible()
+    photos_loaded(page)
     shoot(page, "photos-crop-sheet", full_page=False)
     assert_accessible(page)
