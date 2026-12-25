@@ -2,6 +2,8 @@
 
 For the owner, on the race-day desktop (D63) with a real track timer and a kiosk laptop. It covers #37's two hardware checks: a real timer on `derby-timer.jar` races three heats against Django, and a kiosk laptop's browser registers in `poll.kiosk.all`. The laptop also shows the 15 kiosk pages for #52's last box (D170), so one sitting does both. Paste the two blocks under Record into comments on #37 and #52, attach the timer's log to #37's, and open a ticket for each failure with its steps.
 
+For the Docker image that a race runs, and for the browser timer (#58, #50), use [58-image-checklist.md](58-image-checklist.md) instead.
+
 ## Set up (on the desktop)
 
 Run every block below in one terminal, in order: later blocks use the variables the first one sets, and `$tree` and `$dev`. In a new terminal, run the first block again. The values are examples. Choose a port nothing else listens on (`ss -ltn` lists those in use), because `launch` refuses one in use.
