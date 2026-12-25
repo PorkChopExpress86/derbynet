@@ -6,6 +6,8 @@ and, when it occurred twice, ran pytest on the unmutated tree, so two
 mutants read as survivors until the traceback was read. Its `-k` misspelt a
 test name, and pytest deselected the test without a word. This refuses:
 
+- any run where DERBYNET_DEV_TOOLS, which the dev image sets, is unset or
+  empty (#850); the paragraph on what the kill guard does not cover says why;
 - an old text that does not occur exactly once in the file; give more
   context. A new text equal to it, which would change nothing (#324 retro).
   A mutant of a Python file (a `.py` file, or a script whose shebang names
@@ -1539,11 +1541,10 @@ def _outside_the_image() -> str | None:
     if os.environ.get("DERBYNET_DEV_TOOLS"):
         return None
     return (
-        "DERBYNET_DEV_TOOLS is unset or empty, so this is not the dev image, and a"
-        " signal a mutant sends could end this computer's own processes, its"
-        " desktop session among them; from server/, run tools/dev.sh --git-write uv"
-        " run python tools/mutate.py with these arguments, and leave the variable"
-        " unset there: dev.sh passes an empty one on"
+        "DERBYNET_DEV_TOOLS, which the dev image sets, is unset or empty, and"
+        " outside the image a mutant's signal can end your desktop session. From"
+        " server/, run `tools/dev.sh --git-write uv run python tools/mutate.py ...`;"
+        " if your shell exports the variable empty, first `unset DERBYNET_DEV_TOOLS`"
     )
 
 

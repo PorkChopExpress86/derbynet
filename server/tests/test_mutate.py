@@ -64,6 +64,7 @@ def test_waits():
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
 # The project has no ini file, so no Django settings.
 TOOL_UNSET = ("DJANGO_SETTINGS_MODULE",)
+DEV_TOOLS = "DERBYNET_DEV_TOOLS"
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +72,7 @@ def in_the_dev_image(monkeypatch):
     """The tool runs only where the dev image's variable is set, and
     server.yml's `pytest` jobs run this file on the runner, without it
     (#850)."""
-    monkeypatch.setenv("DERBYNET_DEV_TOOLS", "1")
+    monkeypatch.setenv(DEV_TOOLS, "1")
 
 
 @pytest.fixture
@@ -509,37 +510,33 @@ def test_a_second_run_on_the_file_is_refused(project):
     assert again.returncode == 0, "the lock goes with its run"
 
 
-DEV_TOOLS = "DERBYNET_DEV_TOOLS"
-OUTSIDE = pytest.mark.parametrize(
-    "leave",
-    [lambda env: env.delenv(DEV_TOOLS), lambda env: env.setenv(DEV_TOOLS, "")],
-    ids=["unset", "empty"],
-)
-
-
 def asked_for_the_image(run):
     """The run printed only the refusal that says why and what to run."""
     assert run.returncode == 2
     assert run.stdout == ""
-    assert run.stderr.startswith("mutate.py: refused: DERBYNET_DEV_TOOLS is unset")
-    assert "a signal a mutant sends could end" in run.stderr
-    assert "tools/dev.sh --git-write uv run python tools/mutate.py" in run.stderr
+    assert run.stderr.startswith("mutate.py: refused: DERBYNET_DEV_TOOLS, which")
+    assert "a mutant's signal can end your desktop session" in run.stderr
+    assert "`tools/dev.sh --git-write uv run python tools/mutate.py ...`" in run.stderr
+    assert "exports the variable empty, first `unset DERBYNET_DEV_TOOLS`" in run.stderr
     assert run.stderr.count("\n") == 1
 
 
 # A run in each mode of a mutant or more against test_leaves_a_mark, which
-# leaves the file `ran`.
+# leaves the file `ran`, with options of the tool's own.
 MARKS = ["-p", "no:cacheprovider", "test_mod.py::test_leaves_a_mark"]
 IN_MODE = {
-    "--file": lambda project, drafts, *args: mutate(
-        project, "1 + 1", "1 + 2", *args, *MARKS
+    "--file": lambda project, drafts, *args, tool=(): mutate(
+        project, "1 + 1", "1 + 2", *args, *MARKS, tool=tool
     ),
-    "--listed": lambda project, drafts, *args: listed(project, *args, *MARKS),
-    "--hand": lambda project, drafts, *args: by_hand(
+    "--listed": lambda project, drafts, *args, tool=(): listed(
+        project, *args, *MARKS, tool=tool
+    ),
+    "--hand": lambda project, drafts, *args, tool=(): by_hand(
         project,
         drafts,
         f"file = 'mod.py'\ntests = {[*args, *MARKS]}\n"
         "[[mutant]]\nname = 'one more'\nold = '1 + 1'\nnew = '1 + 2'\n",
+        tool=tool,
     ),
 }
 
@@ -547,14 +544,14 @@ IN_MODE = {
 @pytest.fixture
 def marked(project):
     """`project` with a test that kills each mode's mutants and leaves the
-    file `ran`."""
+    file `ran` here, from a copy of the tree too."""
     commit(
         project,
         MODULE + PICK,
-        """
+        f"""
 
 def test_leaves_a_mark():
-    open("ran", "w").close()
+    open({str(project / "ran")!r}, "w").close()
     from mod import pick, twice
     assert twice() == 2
     assert [pick(a, b) for a, b in ((1, 1), (0, 1), (1, 0))] == [1, 0, 0]
@@ -563,18 +560,27 @@ def test_leaves_a_mark():
     return project
 
 
-@OUTSIDE
 @pytest.mark.parametrize(
-    ("mode", "said"),
+    "leave",
+    [lambda env: env.delenv(DEV_TOOLS), lambda env: env.setenv(DEV_TOOLS, "")],
+    ids=["unset", "empty"],
+)
+@pytest.mark.parametrize(
+    ("mode", "tool", "said"),
     [
-        ("--file", "\nKILLED  mod.py: '1 + 1' -> '1 + 2'"),
-        ("--listed", "\n6 listed: 6 KILLED"),
-        ("--hand", "all 1 mutants can run\n"),
+        ("--file", (), "\nKILLED  mod.py: '1 + 1' -> '1 + 2'"),
+        ("--listed", (), "\n6 listed: 6 KILLED"),
+        ("--listed", ("--jobs", "2"), "\n6 listed: 6 KILLED"),
+        ("--listed", ("--shard", "1/2"), "\n3 listed: 3 KILLED"),
+        ("--hand", (), "all 1 mutants can run\n"),
+        ("--hand", ("--jobs", "2"), "all 1 mutants can run\n"),
+        ("--hand", ("--shard", "0/2"), "\n1 listed: 1 KILLED"),
     ],
-    ids=["file", "listed", "hand"],
+    ids=["file", "listed", "listed-jobs", "listed-shard"]
+    + ["hand", "hand-jobs", "hand-shard"],
 )
 def test_a_run_outside_the_dev_image_is_refused(
-    marked, tmp_path_factory, monkeypatch, mode, said, leave
+    marked, tmp_path_factory, monkeypatch, mode, tool, said, leave
 ):
     """A mutant's signal ended the owner's desktop session (#448), and the
     kill guard covers no `kill` a script under test runs. The same call runs
@@ -582,12 +588,12 @@ def test_a_run_outside_the_dev_image_is_refused(
     before = (marked / "mod.py").read_bytes()
     with monkeypatch.context() as outside:
         leave(outside)
-        run = IN_MODE[mode](marked, tmp_path_factory)
+        run = IN_MODE[mode](marked, tmp_path_factory, tool=tool)
     asked_for_the_image(run)
     assert (marked / "mod.py").read_bytes() == before
     assert list((marked / ".git").glob("mutate-*")) == []
     assert not (marked / "ran").exists()
-    run = IN_MODE[mode](marked, tmp_path_factory)
+    run = IN_MODE[mode](marked, tmp_path_factory, tool=tool)
     assert run.returncode == 0, run.stdout + run.stderr
     assert said in run.stdout
     assert (marked / "ran").exists()
@@ -607,7 +613,7 @@ def test_a_run_outside_the_dev_image_is_refused(
     ],
     ids=["held", "edited", "xdist"],
 )
-def test_the_dev_image_is_asked_for_before_any_other_refusal(
+def test_the_dev_image_is_asked_for_before_the_lock_the_index_and_xdist(
     marked, tmp_path_factory, monkeypatch, mode, spoil, args, inside
 ):
     """A run that took the lock, or read the file, before it asked would name
@@ -629,9 +635,8 @@ def test_the_dev_image_is_asked_for_before_any_other_refusal(
     assert not (marked / "ran").exists()
 
 
-@OUTSIDE
-def test_help_works_outside_the_dev_image(tmp_path, monkeypatch, leave):
-    leave(monkeypatch)
+def test_help_works_outside_the_dev_image(tmp_path, monkeypatch):
+    monkeypatch.delenv(DEV_TOOLS)
     command = [sys.executable, str(TOOL), "--help"]
     run = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
     assert run.returncode == 0, run.stderr
