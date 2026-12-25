@@ -102,13 +102,11 @@ Plug the timer into a computer, and connect it with the browser timer. [Timer op
 
 A kiosk is any screen that shows the race: a TV, a projector, a second monitor. On that screen's browser, open `/kiosk.php`, or "Be a Kiosk" on the login page. No login is needed. Each kiosk appears on the Kiosk Dashboard.
 
-Use one browser for each kiosk screen. One browser runs at most five kiosk pages, its tabs and windows counted together, on the server's `http://` address, which kiosks use ([Secure contexts](secure-contexts.md)). Chrome's address bar shows "Not secure" there in place of `http://`. The server's own `https://` address did not show this limit.
+Use one browser for each kiosk screen. On the server's `http://` address, which kiosks use ([Secure contexts](secure-contexts.md)), one browser runs at most five kiosk pages, its tabs and windows counted together. A browser opens only six connections at a time to one `http://` address, and each kiosk page keeps one. The server's own `https://` address did not show this limit.
 
-- If the kiosks say "Lost contact with the server: 0 (likely timeout). Trying again." and no page of the server loads in that browser, close one kiosk page. The other kiosks and the race dashboard come back within a few seconds. In Chrome, reloading a page does not help.
-- For more than five on one computer, open the others in a private window: Chrome calls it Incognito. All of Chrome's private windows together run five more. So does a second Chrome profile, or another browser.
-- A kiosk page counts wherever it opens: from "New kiosk window" or "Preview" on the Kiosk Dashboard, as Slideshow or Racers On Deck, and in the replay kiosk. The dashboards do not count.
-
-The message comes about 20 seconds after the sixth page opens. A race dashboard in that browser stops updating too, and does not say so. The reason is that each open kiosk page keeps a connection to the server, and a browser opens only six at a time to one `http://` address.
+- If the kiosks say "Lost contact with the server: 0 (likely timeout). Trying again." and no page of the server loads in that browser, close one kiosk page. The other kiosks and the race dashboard come back within a few seconds. In Chrome, reloading a page does not help. The message comes about 20 seconds after a sixth page opens. A race dashboard in that browser stops too, and does not say so.
+- For more than five on one computer, open a private window (Incognito in Chrome) for each other screen, and leave it open. In the first, open `/kiosk.php?address=screen6`, in the next `/kiosk.php?address=screen7`, and so on, with no login. With plain `/kiosk.php`, all of them would be one kiosk. All of Chrome's private windows together run five more.
+- "New kiosk window" and "Preview" on the Kiosk Dashboard each open a kiosk page, and the replay kiosk holds one. The dashboards do not count.
 
 ![The Kiosk Dashboard on a phone](img/running-a-race/kiosks.png)
 
