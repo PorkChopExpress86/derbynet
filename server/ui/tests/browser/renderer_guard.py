@@ -135,9 +135,9 @@ class RendererGuard:
                 if rss > self.cap_kb:
                     self._kill(
                         pid,
-                        f"passed {self.cap_kb // 1000} MB ({rss // 1000} MB): a hung "
-                        "renderer piling up camera frames, as #702's deadlock of "
-                        "Playwright's WebKit in GStreamer does",
+                        f"passed {self.cap_kb // 1000} MB of resident memory "
+                        f"({rss // 1000} MB); #702's deadlock of Playwright's "
+                        "WebKit in GStreamer is one known cause",
                     )
             deadline = self._deadline
             if deadline and time.monotonic() > deadline.at:

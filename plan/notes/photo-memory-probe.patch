@@ -1,0 +1,149 @@
+diff --git a/server/ui/tests/browser/test_probe_photo_memory.py b/server/ui/tests/browser/test_probe_photo_memory.py
+new file mode 100644
+index 00000000..0116d17c
+--- /dev/null
++++ b/server/ui/tests/browser/test_probe_photo_memory.py
+@@ -0,0 +1,143 @@
++"""How much memory a browser's renderer takes while the page scales picked
++photos down (#865). Apply plan/notes/photo-memory-probe.patch, then from server/:
++
++    tools/dev.sh uv run pytest -s -n 0 -m browser --browser webkit \\
++        ui/tests/browser/test_probe_photo_memory.py
++
++It lifts the renderer guard's cap in its own run, and prints a line a case:
++the resident memory of the largest renderer before the pick and at its
++highest. `page` is the page as it stands, `whole-bitmap` how it read a photo
++before #865, `drawn-img` an <img> drawn on the canvas."""
++
++import os
++import threading
++import time
++
++import pytest
++from PIL import Image
++from playwright.sync_api import expect
++
++from ui.tests.browser import renderer_guard
++from ui.tests.browser.conftest import dismiss_toasts
++from ui.tests.browser.test_checkin import card, crop, open_checkin, take_photo
++from ui.tests.browser.test_photos import folders, open_photos  # noqa: F401
++from ui.tests.race import add_racers
++
++WAYS = {
++    "page": "",
++    "whole-bitmap": """async (file) => {
++        const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
++        return finish(bitmap, bitmap.width, bitmap.height, file.name);
++    }""",
++    "drawn-img": """async (file) => {
++        (await createImageBitmap(file, {resizeWidth: 1, resizeHeight: 1})).close();
++        const url = URL.createObjectURL(file), img = new Image();
++        await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; });
++        URL.revokeObjectURL(url);
++        return finish(img, img.naturalWidth, img.naturalHeight, file.name);
++    }""",
++}
++SWAP = """(() => {
++    const finish = async (picture, width, height, name) => {
++        const scale = Math.min(1, 1600 / Math.max(width, height));
++        const canvas = document.createElement('canvas');
++        canvas.width = Math.round(width * scale);
++        canvas.height = Math.round(height * scale);
++        canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
++        if (picture.close) picture.close();
++        const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
++        return new File([blob], name, {type: 'image/jpeg'});
++    };
++    photoSheets.downscale = %s;
++})()"""
++
++
++def largest_renderer(engine) -> int:
++    """In MB."""
++    if engine == "webkit":
++        return max(renderer_guard.renderers(os.getpid()).values(), default=0) // 1000
++    found = [0]
++    for pid, rss in renderer_guard.renderers(os.getpid(), "chrome-headless").items():
++        try:
++            with open(f"/proc/{pid}/cmdline") as f:
++                if "--type=renderer" in f.read():
++                    found.append(rss)
++        except OSError:  # gone meanwhile
++            continue
++    return max(found) // 1000
++
++
++class Watch:
++    def __init__(self, page, way):
++        self.engine = page.context.browser.browser_type.name
++        if self.engine == "webkit":
++            page.renderer_guard.cap_kb = 6_000_000
++        if WAYS[way]:
++            page.evaluate(SWAP % WAYS[way])
++        page.wait_for_timeout(1000)
++
++    def __enter__(self):
++        self.before, self.rows, self.on = largest_renderer(self.engine), [], True
++        self.thread = threading.Thread(target=self.read)
++        self.thread.start()
++        return self
++
++    def read(self):
++        while self.on:
++            self.rows.append(largest_renderer(self.engine))
++            time.sleep(0.01)
++
++    def __exit__(self, *_):
++        self.on = False
++        self.thread.join()
++
++    def say(self, what, way):
++        print(
++            f"\nMEMORY {self.engine} {what} {way}: before {self.before} MB,"
++            f" highest {max(self.rows)} MB ({len(self.rows)} readings)"
++        )
++
++
++def photo(path, size):
++    shade = Image.linear_gradient("L").resize(size)
++    Image.merge("RGB", (shade, shade.transpose(0), shade)).save(path, "JPEG")
++    return path
++
++
++@pytest.mark.sizes("phone", reason="probe")
++@pytest.mark.parametrize("way", WAYS)
++@pytest.mark.parametrize(
++    ("pixels", "count"),
++    [((4000, 3000), 1), ((5712, 4284), 1), ((8000, 6000), 1), ((4000, 3000), 24)],
++    ids=["12MP", "24MP", "48MP", "24-photos"],
++)
++def test_upload(login, event, folders, tmp_path, pixels, count, way):  # noqa: F811
++    first = photo(tmp_path / "photo-0.jpg", pixels)
++    files = [first, *(tmp_path / f"photo-{n}.jpg" for n in range(1, count))]
++    for path in files[1:]:
++        path.write_bytes(first.read_bytes())
++    page = login("RaceCrew")
++    open_photos(page)
++    with Watch(page, way) as watch:
++        page.locator("[data-upload-input]").set_input_files([str(p) for p in files])
++        expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(
++            count, timeout=120_000
++        )
++        page.wait_for_timeout(500)
++    watch.say(f"{count} of {pixels[0]}x{pixels[1]}", way)
++
++
++@pytest.mark.sizes("phone", reason="probe")
++@pytest.mark.parametrize("way", WAYS)
++def test_check_ins(login, event, folders, tmp_path, way):  # noqa: F811
++    """Eight car photos one after another on one check-in page."""
++    racers = add_racers(event, "Scouts", 8, 101)
++    path = photo(tmp_path / "photo.jpg", (4000, 3000))
++    page = open_checkin(login("RaceCrew"))
++    with Watch(page, way) as watch:
++        for racer in racers:
++            card(page, racer).locator('[aria-label^="Car photo of"]').click()
++            take_photo(page, path)
++            crop(page)
++            dismiss_toasts(page)
++    watch.say("8 check-ins of 4000x3000", way)

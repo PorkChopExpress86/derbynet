@@ -32,15 +32,41 @@ window.photoSheets = {
     if (Alpine.store('ui').sheet !== sheet) Alpine.store('ui').open(sheet);
   },
 
+  // The size of a picked photo, upright, from an <img> that is never drawn.
+  async uprightSize(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('The photo could not be read.'));
+        img.src = url;
+      });
+      return [img.naturalWidth, img.naturalHeight];
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  },
+
   // Decode a photo upright (the browser applies its EXIF orientation),
   // scale it to PHOTO_MAX_SIDE, and encode it as a JPEG with no metadata.
+  // The browser scales a picked photo as it makes the bitmap: WebKit needs
+  // about twice the memory to draw a bitmap of the whole photo, and Chromium
+  // keeps each <img> it has drawn for a while (#865).
   async downscale(source, name) {
     let bitmap;
     if (source instanceof Blob) {
-      bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' });
+      const [wide, high] = await this.uprightSize(source);
+      bitmap = await createImageBitmap(source, {
+        imageOrientation: 'from-image',
+        // The longer side alone, so that the photo keeps its shape.
+        [wide > high ? 'resizeWidth' : 'resizeHeight']: Math.min(PHOTO_MAX_SIDE, Math.max(wide, high)),
+        resizeQuality: 'high',
+      });
     } else {
       bitmap = source;
     }
+    // Scaled again if need be: a browser may not know the resize options.
     const width = bitmap.videoWidth || bitmap.width;
     const height = bitmap.videoHeight || bitmap.height;
     const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(width, height));
@@ -74,6 +100,7 @@ document.addEventListener('alpine:init', () => {
     },
     destroy() {
       this.stop();
+      URL.revokeObjectURL(this.preview);
     },
 
     async use(file, original) {

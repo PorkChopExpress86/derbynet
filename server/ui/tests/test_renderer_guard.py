@@ -126,14 +126,19 @@ def test_a_guard_stops_in_time(guard):
 
 def test_a_renderer_past_the_cap_is_killed_and_named(guard, stand_in):
     """A stand-in past CAP_MB is killed by the guard's own thread within
-    KILL_WAIT_S, and the report names the pid, the cap and #702's
-    deadlock."""
+    KILL_WAIT_S, and the report names the pid, the cap, the memory it read
+    and #702's deadlock as a known cause, and no hang (#865)."""
     watching = guard()
     renderer = stand_in(OVER_MB)
     assert renderer.wait(timeout=KILL_WAIT_S) == -signal.SIGKILL
     report = watching.report()
-    assert f"WPEWebProcess {renderer.pid} passed {CAP_MB} MB" in report
-    assert "#702's deadlock of Playwright's WebKit in GStreamer does" in report
+    named = f"WPEWebProcess {renderer.pid} passed {CAP_MB} MB of resident memory ("
+    assert named in report
+    read, _, cause = report.partition(named)[2].partition(" MB); ")
+    assert int(read) > CAP_MB
+    assert cause == (
+        "#702's deadlock of Playwright's WebKit in GStreamer is one known cause"
+    )
 
 
 def test_the_cap_kills_a_hung_renderer_before_1_gb():
