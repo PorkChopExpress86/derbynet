@@ -5,6 +5,7 @@ column names in lower case, as PHP reads them through `PDO::CASE_LOWER`.
 """
 
 import json
+import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -126,9 +127,10 @@ def _read_tables(path, real, copy):
         if error.sqlite_errorname == "SQLITE_READONLY_ROLLBACK":
             raise SourceError(
                 f"{path} has an unfinished write in {real}-journal: the PHP server"
-                f" crashed or is still running. Stop it, copy the folder {real.parent},"
-                f" open the {real.name} in the copy once with sqlite3 to roll the"
-                " write back, and import that file."
+                f" crashed or is still running. Stop it, back up the folder"
+                f" {real.parent}, roll the write back with: python -m sqlite3"
+                f" {shlex.quote(str(real))} 'SELECT count(*) FROM sqlite_master'"
+                " and import again."
             ) from None
         raise SourceError(f"cannot read {path}: {error}") from None
     finally:

@@ -2,8 +2,10 @@
 an unfinished write in its -journal (#872)."""
 
 import io
+import re
 import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,7 +15,9 @@ from core.models import Event
 from roster.models import Racer
 from tests.file_modes import locked, not_as_root
 from transfer.tests.legacy import (
+    FIXTURES,
     crashed_source,
+    event_folder,
     legacy_folder,
     source_rows,
     wal_source,
@@ -23,19 +27,47 @@ from transfer.tests.php_layouts import php_install
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def config_dir(settings, tmp_path):
+    settings.CONFIG_DIR = tmp_path / "django-config"
+
+
 def folder_states(root):
     """Each file in each folder of `root`, with its bytes."""
     return {str(p.relative_to(root)): p.read_bytes() for p in root.glob("*/*")}
 
 
-def run(source):
+def import_derbynet(database):
     call_command(
-        "import_derbynet", str(source), "--event", "Pack", stdout=io.StringIO()
+        "import_derbynet", str(database), "--event", "Pack 1", stdout=io.StringIO()
     )
 
 
-def car_name(event_name):
-    return Racer.objects.get(event__name=event_name, car_number=101).car_name
+def migrate_from_php(database):
+    """On the install that holds `database`, its open event's."""
+    root = database.parents[3]
+    call_command(
+        "migrate_from_php",
+        str(root / "local"),
+        "--data-dir",
+        str(root / "data"),
+        stdout=io.StringIO(),
+    )
+
+
+COMMANDS = [import_derbynet, migrate_from_php]
+
+
+def install_database(tmp_path):
+    """The path of the open event's database in a PHP install, now free."""
+    install = php_install(tmp_path, "debian")
+    database = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
+    database.unlink()
+    return database
+
+
+def car_name():
+    return Racer.objects.get(event__name="Pack 1", car_number=101).car_name
 
 
 def _link(tmp_path, target):
@@ -95,69 +127,110 @@ def test_a_linked_wal_source_imports_its_wal_and_adds_no_side_files(
         shutil.copyfile(real, f"{link}{suffix}")
     before = folder_states(php)
 
-    run(link)
+    import_derbynet(link)
 
-    assert car_name("Pack") == "From WAL"
+    assert car_name() == "From WAL"
     assert folder_states(php) == before
 
 
-@not_as_root
-@pytest.mark.parametrize("mode", [0o100, 0o300])
-def test_a_link_into_a_folder_it_can_search_but_not_list_imports_its_wal(
-    tmp_path, mode
-):
+def linked_install(tmp_path):
+    """The linked database of a PHP install, and the folder, the database and
+    the -wal it leads to."""
+    link = install_database(tmp_path)
     real = wal_source(tmp_path)
-    link = _link(tmp_path, real)
+    link.symlink_to(real)
+    return link, {"folder": real.parent, "database": real, "-wal": Path(f"{real}-wal")}
 
-    with locked(real.parent, mode):
-        run(link)
 
-    assert car_name("Pack") == "From WAL"
+@not_as_root
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize(
+    "where, mode",
+    [
+        *[("folder", mode) for mode in (0o100, 0o300, 0o555)],
+        ("database", 0o444),
+        ("-wal", 0o444),
+    ],
+)
+def test_a_linked_database_it_can_reach_imports_its_wal(tmp_path, command, where, mode):
+    """In a folder it can search and not list, and in one, or as a file, it
+    cannot write (#872)."""
+    link, paths = linked_install(tmp_path)
+
+    with locked(paths[where], mode):
+        command(link)
+
+    assert car_name() == "From WAL"
+
+
+@not_as_root
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize(
+    "where, mode, said",
+    [
+        *[("folder", mode, "cannot read {link}") for mode in (0, 0o444, 0o644)],
+        ("database", 0, "cannot read {link}"),
+        ("-wal", 0, "cannot copy {link}: .*'{wal}'"),
+    ],
+)
+def test_a_linked_database_or_wal_it_cannot_read_is_refused(
+    tmp_path, command, where, mode, said
+):
+    link, paths = linked_install(tmp_path)
+
+    with locked(paths[where], mode):
+        with pytest.raises(
+            CommandError, match=said.format(link=link, wal=paths["-wal"])
+        ):
+            command(link)
+
+    assert not Event.objects.exists()
 
 
 @pytest.mark.parametrize("make_link", LINKS)
 def test_a_linked_hot_journal_is_refused_by_its_real_path(tmp_path, make_link):
-    """The step the message gives, taken on the folder it names, imports the
-    rows from before the write (#872)."""
     php = tmp_path / "php"
     real = crashed_source(php, "other.sqlite3")
     link = make_link(php, real)
     before = folder_states(php)
 
     with pytest.raises(CommandError) as raised:
-        run(link)
+        import_derbynet(link)
 
     assert str(raised.value) == (
         f"{link} has an unfinished write in {real}-journal: the PHP server crashed"
-        f" or is still running. Stop it, copy the folder {real.parent}, open the"
-        " other.sqlite3 in the copy once with sqlite3 to roll the write back, and"
-        " import that file."
+        f" or is still running. Stop it, back up the folder {real.parent}, roll the"
+        f" write back with: python -m sqlite3 {real} 'SELECT count(*) FROM"
+        " sqlite_master' and import again."
     )
     assert folder_states(php) == before
     assert not Event.objects.exists()
 
-    copy = shutil.copytree(real.parent, tmp_path / "copy") / "other.sqlite3"
-    car = "SELECT carname FROM RegistrationInfo WHERE carnumber = 101"
-    [rolled_back] = source_rows(copy, car)
-    [never_written] = source_rows(legacy_folder(tmp_path, "v10"), car)
-    assert rolled_back == never_written
-    run(copy)
-    assert car_name("Pack") == never_written["carname"]
 
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_command_the_refusal_gives_lets_the_import_go_on(tmp_path, command, linked):
+    """Run by a shell as the message has it, on a path with a space. The import
+    then has the name from before the write, and the photos (#872)."""
+    database = install_database(tmp_path)
+    folder = tmp_path / "old events" if linked else database.parent
+    crashed = crashed_source(tmp_path / "live")
+    shutil.copytree(crashed.parent, folder, dirs_exist_ok=True)
+    shutil.copytree(FIXTURES / "v10-photos", folder, dirs_exist_ok=True)
+    if linked:
+        database.symlink_to(folder / "derbynet.sqlite3")
+    with pytest.raises(CommandError) as raised:
+        command(database)
+    assert not Event.objects.exists()
+    [step] = re.findall("back with: (.*) and import again", str(raised.value))
 
-def test_migrate_from_php_imports_the_wal_of_a_linked_database(tmp_path, settings):
-    settings.CONFIG_DIR = tmp_path / "django-config"
-    install = php_install(tmp_path, "debian")
-    link = install.data_dir / "2023" / "Pack 1" / "derbynet.sqlite3"
-    link.unlink()
-    link.symlink_to(wal_source(tmp_path))
+    subprocess.run(step, shell=True, check=True, timeout=60)
+    command(database)
 
-    call_command(
-        "migrate_from_php",
-        str(install.config_dir),
-        "--data-dir",
-        str(install.data_dir),
-        stdout=io.StringIO(),
+    [never_written] = source_rows(
+        legacy_folder(tmp_path, "v10"),
+        "SELECT carname FROM RegistrationInfo WHERE carnumber = 101",
     )
-
-    assert car_name("Pack 1") == "From WAL"
+    assert car_name() == never_written["carname"]
+    photos = event_folder(Event.objects.get(name="Pack 1"))
+    assert (photos / "racers" / "head-111.jpg").is_file()
