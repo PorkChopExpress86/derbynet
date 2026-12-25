@@ -210,6 +210,11 @@ def test_the_slideshow_crossfades_to_one_slide(page, slideshow):
 
     change_slide(page)
     expect(slideshow.locator(".k-caption")).to_have_text("102: Lions2 Racer")
+    page.wait_for_function(
+        "sel => document.querySelector(sel + ' img').naturalWidth > 0",
+        arg=SLIDES,
+        timeout=FADE_MS,
+    )
     shoot(page, "kiosk-slideshow-racer")
 
 

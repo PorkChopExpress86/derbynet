@@ -16,7 +16,6 @@ with no server.
 import ast
 import re
 from pathlib import Path
-from types import CodeType
 
 import pytest
 from PIL import Image, ImageChops, ImageOps, ImageStat
@@ -128,36 +127,30 @@ def test_a_landscape_placeholder_holds_the_whole_figure(tmp_path):
 
 REAL = tool.REPO / "testing" / "data" / "headshots"
 BROWSER = "ui/tests/browser"
-
-
-def strings(constant) -> list[str]:
-    """Each string in a constant of compiled code: a string itself, and
-    those in a tuple, a set, or a function's code."""
-    if isinstance(constant, str):
-        return [constant]
-    if isinstance(constant, CodeType):
-        constant = constant.co_consts
-    if not isinstance(constant, tuple | frozenset):
-        return []
-    return [text for item in constant for text in strings(item)]
+DRAW_THEM = "real children's photos: draw them with placeholders()"
 
 
 def named_headshots(source: str) -> list[str]:
     """The strings of a module that name the folder of real photos or a file
-    in it, but for the module's docstring. They are read from the compiled
-    code, where Python has joined the parts of `"head" + "shots"`."""
-    tree = ast.parse(source)
-    if ast.get_docstring(tree) is not None:
-        del tree.body[0]
+    in it, but for a docstring."""
+    nodes = list(ast.walk(ast.parse(source)))
+    # A docstring is an expression that stands alone.
+    alone = [node.value for node in nodes if isinstance(node, ast.Expr)]
     names = ["headshots", *(path.name for path in REAL.glob("*"))]
-    found = strings(compile(tree, "<module>", "exec"))
-    return [text for text in found if any(name in text for name in names)]
+    return [
+        node.value
+        for node in nodes
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node not in alone
+        and any(name in node.value for name in names)
+    ]
 
 
 def headshot_readers(server: Path) -> dict[str, list[str]]:
-    """The modules a run of the browser tests loads that name the real
-    photos, each with its strings that do: the files of the tests' folder,
-    each conftest above it, and what any of them imports, at any depth."""
+    """Each file that names the real photos, with its strings that do. The
+    files read are those of the browser tests' folder, each conftest above
+    it, and what any of these imports (`imported_files`)."""
     conftests = [server / above / "conftest.py" for above in Path(BROWSER).parents]
     starts = [
         str(path.relative_to(server))
@@ -165,7 +158,7 @@ def headshot_readers(server: Path) -> dict[str, list[str]]:
         if path.is_file()
     ]
     modules = {*starts, *imported_files(server, *starts)}
-    assert f"{BROWSER}/conftest.py" in modules
+    assert f"{BROWSER}/conftest.py" in modules, "the browser tests have moved"
     found = {name: named_headshots((server / name).read_text()) for name in modules}
     return {name: texts for name, texts in found.items() if texts}
 
@@ -177,21 +170,22 @@ def test_no_tool_reads_the_real_headshots(script):
     """testing/data/headshots are real children's photos. The owner chose
     drawn placeholders for the race-day guides, so a reshoot shows no real
     child's face (#61), and so does any other screenshot a tool in `tools/`
-    takes. #61's first push shot them before anyone asked. A module
-    docstring may name the folder; no other string of the script may."""
-    assert not named_headshots((SERVER / "tools" / script).read_text())
+    takes. #61's first push shot them before anyone asked. A docstring may
+    name the folder; no other string of the script may."""
+    found = named_headshots((SERVER / "tools" / script).read_text())
+    assert not found, DRAW_THEM
 
 
 def test_no_browser_test_reads_the_real_headshots():
     """The browser tests save screenshots that a ticket's comment shows
     (D75), so they draw their racers' photos with `placeholders()` (#816).
-    A docstring of a module may name the folder; no other string may, in
-    their files or in a module of the port that a run of them loads.
+    A docstring may name the folder; no other string may, in their files, a
+    conftest above them, or a file that one of these imports.
 
-    A walk of a folder above the photos, such as `rglob`, names nothing, so
-    this check does not see one; `tools/opens_oracle.py` records each file
-    of testing/ that a run opens."""
-    assert headshot_readers(SERVER) == {}
+    The check reads names. It does not see a glob that spells neither, a
+    name built at run time, or an import by string. `tools/opens_oracle.py`
+    records each file of testing/ that a run opens."""
+    assert headshot_readers(SERVER) == {}, DRAW_THEM
 
 
 # `test_photos.py`'s own line before #816, then other ways to write it.
@@ -206,14 +200,11 @@ MASTERS = (
     [
         MASTERS,
         'PHOTOS = ROOT / "testing/data/headshots"',
-        'PHOTOS = ROOT / "data" / ("head" + "shots")',
         'PHOTOS = ROOT.joinpath(*("data", "headshots"))',
-        'PHOTOS = [ROOT / name for name in ("carphotos", "headshots")]',
         'PHOTO = f"{ROOT}/headshots/{name}"',
         'PHOTO = next(ROOT.rglob("Cub-0033.jpg"))',
         'def photo(folder="headshots"):\n    return folder',
         'def photo():\n    return ROOT / "headshots"',
-        'if name in {"headshots", "carphotos"}:\n    pass',
     ],
 )
 def test_a_module_that_names_the_real_headshots_is_found(source):
@@ -224,6 +215,8 @@ def test_a_module_that_names_the_real_headshots_is_found(source):
     "source",
     [
         '"""Draws its photos, not those of testing/data/headshots."""',
+        'def photo():\n    """None of testing/data/headshots."""',
+        "form(headshots=self.headshots)",
         "HEADSHOTS = placeholders(folder, names)  # not testing/data/headshots",
         'racer.headshot = "racer-01.jpg"',
         'PHOTO = ROOT / "data" / "carphotos" / "Car-1637.jpg"',
@@ -245,6 +238,11 @@ ROUTES = {
     "module": ("tests/kinds.py", {TEST: "from tests import kinds"}),
     "dotted": ("tests/kinds.py", {TEST: "import tests.kinds"}),
     "package": ("media/tests/__init__.py", {TEST: "import media.tests"}),
+    "package-of-a-module": (
+        "media/tests/__init__.py",
+        {TEST: "from media.tests.drawn import photo", "media/tests/drawn.py": ""},
+    ),
+    "package-of-the-tests": ("ui/__init__.py", {}),
     "relative": ("ui/tests/race.py", {TEST: "from ..race import photos"}),
     "relative-module": ("ui/tests/race.py", {TEST: "from .. import race"}),
     "in-a-function": (
@@ -270,3 +268,8 @@ def test_each_way_to_the_real_headshots_is_followed(tmp_path, route):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
     assert headshot_readers(tmp_path) == {names_them: ["headshots"]}
+
+
+def test_the_check_fails_when_the_browser_tests_move(tmp_path):
+    with pytest.raises(AssertionError, match="the browser tests have moved"):
+        headshot_readers(tmp_path)

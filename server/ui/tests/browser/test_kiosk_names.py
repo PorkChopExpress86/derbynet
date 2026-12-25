@@ -262,8 +262,7 @@ def test_on_a_wide_window_each_photo_keeps_its_full_size(
     """The 40% cap applies at 640 px or less, so at TV and projector sizes,
     1920x1080, 1280x800, 1024x768 and 800x600, each photo is the row height
     x 0.8 tall (kiosk.css `.k-lane .k-who img`), as on master, and as wide
-    as its shape makes it, the landscape photo too. At 1024x768 that one
-    alone is wide enough for the cap to narrow it (#250)."""
+    as its shape makes it, the landscape photo too (#250)."""
     page.set_viewport_size(window)
     open_kiosk(page, event, "kiosks/now-racing.kiosk")
     expect(page.locator("[data-lane] img")).to_have_count(4)

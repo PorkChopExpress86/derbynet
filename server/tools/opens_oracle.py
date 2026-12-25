@@ -152,12 +152,16 @@ def load_tool(repo):
 
 
 def imported_files(server, *rels):
-    """The server/ .py files that `rels` import, at any depth and inside
-    functions too: the oracle's own graph, not affected-tests'."""
+    """The server/ .py files that a run of `rels` loads by an import
+    statement, at any depth and inside functions too, each with the
+    `__init__.py` of the packages it is in. `pairs()` reads it, and
+    ui/tests/test_race_day_screens.py, for the real photos (#816). It is a
+    graph of its own, not affected-tests'."""
     seen, todo = set(), list(rels)
     while todo:
         rel = todo.pop()
         package = ".".join(Path(rel).parts[:-1])
+        files = [str(above / "__init__.py") for above in Path(rel).parents]
         for node in ast.walk(ast.parse((server / rel).read_text())):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
@@ -168,13 +172,11 @@ def imported_files(server, *rels):
             else:
                 continue
             for name in names:
-                for found in (
-                    f"{name.replace('.', '/')}.py",
-                    f"{name.replace('.', '/')}/__init__.py",
-                ):
-                    if found not in seen and (server / found).is_file():
-                        seen.add(found)
-                        todo.append(found)
+                stem = name.replace(".", "/")
+                files += [f"{stem}.py", f"{stem}/__init__.py"]
+        new = {path for path in files if (server / path).is_file()} - seen
+        seen |= new
+        todo += new
     return seen
 
 

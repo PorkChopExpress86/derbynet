@@ -109,6 +109,16 @@ def pool(page):
     return page.locator("#photos-list [data-pool-photo]")
 
 
+def photos_loaded(page):
+    """Wait until each photo the page shows has loaded, so a screenshot has
+    no blank one (#816)."""
+    page.wait_for_function(
+        "[...document.images].filter(i => i.checkVisibility())"
+        ".every(i => i.complete && i.naturalWidth > 0)",
+        timeout=10_000,
+    )
+
+
 def toast(page, text):
     return page.locator("#toasts [data-toast]").filter(has_text=text)
 
@@ -135,14 +145,12 @@ def test_a_phone_assigns_and_unassigns_with_no_drag(login, event, folders):
     open_photos(page)
     expect(card(page, first)).to_have_attribute("data-photo-state", "none")
     expect(pool(page)).to_have_count(2)
-    shoot(page, "photos-racer-list")
 
     card(page, first).get_by_role(
         "button", name="Pick a photo for Scouts1 Racer"
     ).click()
     choices = sheet(page).locator("[data-photo-choices]")
     expect(choices).to_be_visible()
-    shoot(page, "photos-assign-sheet", full_page=False)
     choices.get_by_role("button", name="Assign blue.jpg").click()
     expect(sheet(page)).to_be_hidden()
     expect(card(page, first)).to_have_attribute("data-photo-state", "assigned")
@@ -318,7 +326,6 @@ def test_a_check_in_car_photo_shows_assigned_and_crops_and_turns(login, event, f
     racer_card.get_by_role("button", name="Crop the photo of Scouts1 Racer").click()
     crop_sheet = sheet(page).locator('[data-crop-sheet="car"]')
     expect(crop_sheet).to_be_visible()
-    shoot(page, "photos-crop-sheet", full_page=False)
     with htmx_post(page, "/photos/car/rotate/left/"):
         crop_sheet.get_by_role("button", name="Turn left").click()
     expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
@@ -700,6 +707,7 @@ def test_screenshots_and_accessibility(login, event, folders):
         Racer.objects.filter(pk=racer.pk).update(headshot=photo.name)
     Racer.objects.filter(pk=racers[2].pk).update(headshot="gone.jpg")
     page = open_photos(login("RaceCrew"))
+    photos_loaded(page)
     shoot(page, "photos-racer-list")
     assert_accessible(page)
 
@@ -707,6 +715,7 @@ def test_screenshots_and_accessibility(login, event, folders):
         "button", name="Pick a photo for Scouts4 Racer"
     ).click()
     expect(sheet(page).locator("[data-photo-choices]")).to_be_visible()
+    photos_loaded(page)
     shoot(page, "photos-assign-sheet", full_page=False)
     assert_accessible(page)
     sheet(page).get_by_role("button", name="Close").click()
@@ -716,5 +725,10 @@ def test_screenshots_and_accessibility(login, event, folders):
     ).click()
     crop_sheet = sheet(page).locator("[data-crop-sheet]")
     expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
+    # The plain photo hides, and the crop box lies over its copy, once
+    # cropper.css is in too; the sheet does not wait for it.
+    expect(crop_sheet.locator("[data-crop-image]")).to_be_hidden()
+    expect(crop_sheet.locator(".cropper-crop-box")).to_be_visible()
+    photos_loaded(page)
     shoot(page, "photos-crop-sheet", full_page=False)
     assert_accessible(page)
