@@ -1,11 +1,12 @@
 diff --git a/server/ui/tests/browser/test_probe_photo_memory.py b/server/ui/tests/browser/test_probe_photo_memory.py
 new file mode 100644
-index 00000000..0116d17c
+index 00000000..7244d5f4
 --- /dev/null
 +++ b/server/ui/tests/browser/test_probe_photo_memory.py
-@@ -0,0 +1,143 @@
-+"""How much memory a browser's renderer takes while the page scales picked
-+photos down (#865). Apply plan/notes/photo-memory-probe.patch, then from server/:
+@@ -0,0 +1,310 @@
++"""What the page makes of picked photos, and how much memory the browser's
++renderer takes for it (#865). Apply plan/notes/photo-memory-probe.patch, then
++from server/:
 +
 +    tools/dev.sh uv run pytest -s -n 0 -m browser --browser webkit \\
 +        ui/tests/browser/test_probe_photo_memory.py
@@ -13,33 +14,53 @@ index 00000000..0116d17c
 +It lifts the renderer guard's cap in its own run, and prints a line a case:
 +the resident memory of the largest renderer before the pick and at its
 +highest. `page` is the page as it stands, `whole-bitmap` how it read a photo
-+before #865, `drawn-img` an <img> drawn on the canvas."""
++before #865, `drawn-img` an <img> drawn on the canvas once it loaded, and
++`decoded-img` one drawn after its decode().
 +
++`test_files` prints for each of a set of drawn files what `whole-bitmap` and
++`page` make of it: the size, the corners' colours, a refusal."""
++
++import base64
++import io
 +import os
 +import threading
 +import time
 +
 +import pytest
-+from PIL import Image
++from PIL import ExifTags, Image
 +from playwright.sync_api import expect
 +
 +from ui.tests.browser import renderer_guard
 +from ui.tests.browser.conftest import dismiss_toasts
 +from ui.tests.browser.test_checkin import card, crop, open_checkin, take_photo
++from ui.tests.browser.test_photo_downscale import drawn_photo
 +from ui.tests.browser.test_photos import folders, open_photos  # noqa: F401
 +from ui.tests.race import add_racers
 +
 +WAYS = {
 +    "page": "",
 +    "whole-bitmap": """async (file) => {
-+        const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
++        const options = {imageOrientation: 'from-image'};
++        const bitmap = await createImageBitmap(file, options);
 +        return finish(bitmap, bitmap.width, bitmap.height, file.name);
 +    }""",
 +    "drawn-img": """async (file) => {
 +        (await createImageBitmap(file, {resizeWidth: 1, resizeHeight: 1})).close();
 +        const url = URL.createObjectURL(file), img = new Image();
-+        await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; });
++        await new Promise((ok, no) => {
++            img.onload = ok;
++            img.onerror = no;
++            img.src = url;
++        });
 +        URL.revokeObjectURL(url);
++        return finish(img, img.naturalWidth, img.naturalHeight, file.name);
++    }""",
++    "decoded-img": """async (file) => {
++        (await createImageBitmap(file, {resizeWidth: 1, resizeHeight: 1})).close();
++        const img = new Image();
++        img.src = URL.createObjectURL(file);
++        await img.decode();
++        URL.revokeObjectURL(img.src);
 +        return finish(img, img.naturalWidth, img.naturalHeight, file.name);
 +    }""",
 +}
@@ -147,3 +168,149 @@ index 00000000..0116d17c
 +            crop(page)
 +            dismiss_toasts(page)
 +    watch.say("8 check-ins of 4000x3000", way)
++
++
++COLORS = {
++    "red": (220, 20, 20),
++    "green": (20, 180, 20),
++    "blue": (20, 20, 220),
++    "white": (240, 240, 240),
++    "gray": (120, 120, 120),
++    "black": (0, 0, 0),
++}
++
++
++def saved(drawn, kind="JPEG", **options) -> bytes:
++    out = io.BytesIO()
++    drawn.save(out, kind, **options)
++    return out.getvalue()
++
++
++def tagged(size, x=None, y=None, named=None, orientation=1) -> bytes:
++    """A photo with an EXIF orientation, a resolution of `x` by `y` dpi and
++    an EXIF pixel size of `named`."""
++    exif = Image.Exif()
++    exif[ExifTags.Base.Orientation] = orientation
++    if x:
++        exif[ExifTags.Base.XResolution] = float(x)
++        exif[ExifTags.Base.YResolution] = float(y)
++        exif[ExifTags.Base.ResolutionUnit] = 2
++        pixels = exif.get_ifd(ExifTags.IFD.Exif)
++        pixels[ExifTags.Base.ExifImageWidth] = named[0]
++        pixels[ExifTags.Base.ExifImageHeight] = named[1]
++    return saved(drawn_photo(*size), exif=exif)
++
++
++def drawn_files():
++    small, large = (480, 320), (2400, 1800)
++    for orientation in range(1, 9):
++        for size in (small, large):
++            yield f"exif {orientation}, {size}", tagged(size, orientation=orientation)
++    for dpi in (72, 180, 240, 300, 350):
++        for orientation in (1, 6):
++            yield (
++                f"{dpi} dpi, names its full size, exif {orientation}",
++                tagged(large, dpi, dpi, large, orientation),
++            )
++    yield "144 dpi, names half its size", tagged(large, 144, 144, (1200, 900))
++    yield "36 dpi, names twice its size", tagged((800, 600), 36, 36, (1600, 1200))
++    yield "144 by 72 dpi, names half its width", tagged(large, 144, 72, (1200, 1800))
++    clear = drawn_photo(*large).convert("RGBA")
++    clear.putalpha(Image.linear_gradient("L").resize(clear.size))
++    yield "transparent png", saved(clear, "PNG")
++    yield "transparent webp", saved(clear, "WEBP")
++    for kind in ("PNG", "WEBP", "GIF"):
++        yield kind.lower(), saved(drawn_photo(*small), kind)
++    yield "gray jpeg", saved(drawn_photo(*small).convert("L"))
++    yield "cmyk jpeg", saved(drawn_photo(*small).convert("CMYK"))
++    for size in (
++        (4032, 3024),
++        (3024, 4032),
++        (4000, 2252),
++        (2252, 4000),
++        (4000, 2256),
++        (2256, 4000),
++        (4624, 2608),
++        (6016, 4016),
++        (12000, 300),
++    ):
++        yield f"{size}", saved(drawn_photo(*size))
++    for size in ((1601, 1600), (1601, 1601), (3001, 2003), (1600, 900), (1, 1)):
++        yield f"{size}", saved(drawn_photo(*size), "PNG")
++    for size in ((8000, 40), (40, 8000), (5000, 1)):
++        yield f"{size}", saved(drawn_photo(*size), "PNG")
++    for progressive in (False, True):
++        whole = saved(drawn_photo(*large), progressive=progressive)
++        for part in (50, 98):
++            yield (
++                f"cut off at {part} %, progressive {progressive}",
++                whole[: len(whole) * part // 100],
++            )
++    yield "words", b"This is no photo."
++    yield "empty", b""
++
++
++READ = """async ([way, photo, type]) => {
++    const bytes = Uint8Array.from(atob(photo), (c) => c.charCodeAt(0));
++    try {
++        const file = await ways[way](new File([bytes], 'a.jpg', {type}));
++        const out = new Uint8Array(await file.arrayBuffer());
++        let text = '';
++        for (const byte of out) text += String.fromCharCode(byte);
++        return btoa(text);
++    } catch (error) { return null; }
++}"""
++
++
++def described(upload) -> str:
++    if upload is None:
++        return "refused"
++    try:
++        with Image.open(io.BytesIO(base64.b64decode(upload))) as opened:
++            tags = len(opened.getexif())
++            made = opened.convert("RGB")
++    except OSError:
++        return "a file that is no image"
++    wide, high = made.size
++    x, y = wide // 10, high // 10
++    corners = [
++        min(
++            COLORS,
++            key=lambda c: sum(abs(a - b) for a, b in zip(COLORS[c], at, strict=True)),
++        )
++        for at in (
++            made.getpixel((left, top))
++            for top in (y, high - 1 - y)
++            for left in (x, wide - 1 - x)
++        )
++    ]
++    return f"{wide}x{high} {' '.join(corners)}, {tags} EXIF tags"
++
++
++@pytest.mark.sizes("phone", reason="probe")
++def test_files(login, event, folders):  # noqa: F811
++    page = login("RaceCrew")
++    open_photos(page)
++    page.evaluate("window.ways = {page: photoSheets.downscale.bind(photoSheets)}")
++    swap = SWAP % WAYS["whole-bitmap"]
++    page.evaluate(swap.replace("photoSheets.downscale", "window.ways.before"))
++    engine = page.context.browser.browser_type.name
++    if engine == "webkit":
++        page.renderer_guard.cap_kb = 6_000_000
++    same = total = 0
++    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="90" height="80"/>'
++    files = [(n, b, "image/jpeg") for n, b in drawn_files()]
++    for name, content, kind in [*files, ("svg", svg, "image/svg+xml")]:
++        encoded = base64.b64encode(content).decode()
++        before, now = (
++            described(page.evaluate(READ, [way, encoded, kind]))
++            for way in ("before", "page")
++        )
++        total += 1
++        same += before == now
++        print(
++            f"\nFILE {engine} {name}: "
++            + (f"as before, {now}" if before == now else f"before {before}; now {now}"),
++            end="",
++        )
++    print(f"\nFILES {engine}: {same} of {total} as before")

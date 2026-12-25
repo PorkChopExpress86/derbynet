@@ -19,7 +19,11 @@ from ui.tests.browser.test_checkin import (
     sheet,
     take_photo,
 )
-from ui.tests.browser.test_photos import folders, open_photos  # noqa: F401
+from ui.tests.browser.test_photos import (  # noqa: F401
+    UPLOAD_WAIT_MS,
+    folders,
+    open_photos,
+)
 from ui.tests.race import add_racers
 
 # Before the page's scripts run: `photoTest.urls`, the object URLs not yet
@@ -76,11 +80,13 @@ BITMAP_SIDES = """(() => {
 
 
 def upload(page, *paths):
-    """Uploads the photos through the photo page's bulk upload."""
+    """Uploads the photos through the photo page's bulk upload. The wait's
+    slack is UPLOAD_WAIT_MS less the time the page takes to scale and send
+    them all."""
     open_photos(page)
     page.locator("[data-upload-input]").set_input_files([str(p) for p in paths])
     expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(
-        len(paths), timeout=20_000
+        len(paths), timeout=UPLOAD_WAIT_MS
     )
 
 
