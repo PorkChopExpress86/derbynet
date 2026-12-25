@@ -27,7 +27,8 @@ from tests.test_event_parity import recorded
 from tools import event_parity
 from transfer.legacy import tables
 from transfer.legacy.install import find_events
-from transfer.legacy.report import Kind
+from transfer.legacy.photos import HEADSHOTS, Photos
+from transfer.legacy.report import Kind, Report
 from transfer.legacy.source import SourceError, read_source
 
 SERVER = Path(__file__).resolve().parents[1]
@@ -81,7 +82,8 @@ recording() {
   echo "${head%% *}"
 }
 case "$1" in
-  image) [[ " ${STUB_NO_IMAGE:-} " != *" $3 "* ]]; exit ;;
+  image) echo "${LC_ALL:-}" >>"$STUB_LOG.locale"
+    [[ " ${STUB_NO_IMAGE:-} " != *" $3 "* ]]; exit ;;
   volume)
     case "$2" in
       create) touch "$state/volume-$3" ;;
@@ -225,14 +227,17 @@ class Rehearsal:
         script = str(self.tools / "rehearse-events.sh")
         return [script, "php-image", "django-image", str(folder or self.folder), *args]
 
-    def __call__(self, *args, folder=None, before=(), **extra):
+    def __call__(self, *args, folder=None, before=(), cwd=None, **extra):
         return subprocess.run(
-            [*before, *self.command(*args, folder=folder)],
+            # Far above what the longest takes here. Its TERM reaches a step
+            # that hangs, where this call's own timeout would leave it.
+            ["timeout", "60", *before, *self.command(*args, folder=folder)],
             capture_output=True,
             text=True,
             errors="surrogateescape",
             env=self.env(**extra),
-            timeout=110,
+            cwd=cwd,
+            timeout=90,
         )
 
     def popen(self, *args, **extra):
@@ -255,6 +260,10 @@ class Rehearsal:
     def private(self):
         [folder] = (self.cache / "derbynet-rehearsal").iterdir()
         return folder
+
+    def why(self, number):
+        """What the private folder says of a failed database."""
+        return (self.private() / f"database-{number}" / "why.txt").read_text()
 
     def index(self):
         return (self.private() / "index.txt").read_text().splitlines()
@@ -309,6 +318,7 @@ LINES = re.compile(
             rf"    ({'|'.join(map(re.escape, TABLES))}): \d+ of \d+",
             rf"    ({'|'.join(Kind)}): \d+",
             r"  photos: (\d+|-) copied, (\d+|-) missing",
+            r"  links in the photo folders, which the import skips: \d+",
             "  parity check: (finished|FAILED, no result)",
             "  parity differences:",
             rf"    ({'|'.join(DIFFERENCES)}): (\d+|-)",
@@ -606,6 +616,7 @@ def test_an_import_report_with_a_line_the_script_does_not_know_fails(rehearsal):
         "i_kind": spoiled(
             lines, "items dropped or changed:", "  quillfeather: 1", "    a detail"
         ),
+        "j_name": spoiled(lines, "items dropped or changed:", "Quillfeather"),
     }
     assert all(change != lines for change in changes.values())
     cases = [
@@ -632,23 +643,29 @@ def test_a_line_that_looks_like_a_count_is_not_counted_outside_the_summary(rehea
 
 
 def test_a_comparison_that_ends_early_fails(rehearsal):
-    """Nothing printed, cut before its verdict, and a verdict that its lines
-    deny; a class name can hold the verdict, but not as the last line. An
-    import that fails prints no verdict."""
+    """Nothing printed, cut before its verdict, and a verdict, its lines and
+    event-parity.sh's exit code that do not say the same; an import that
+    fails prints no verdict. In `i_forged` an award's name holds the verdict
+    and the comparison was killed right after it."""
     lines = rehearsal.recorded("names.compare")
     same, differ = "event-parity: no differences", "event-parity: differences found"
     assert lines[-1] == differ
     counts = [line for line in lines[:-1] if not line.startswith("DIFFERS")]
-    cases = [
-        rehearsal.recording("a_nothing", "compare", []),
-        rehearsal.recording("b_cut", "compare", lines[:-1]),
-        rehearsal.recording("c_no_differs", "compare", counts, 0),
-        rehearsal.recording("d_denied", "compare", [*lines[:-1], same], 0),
-        rehearsal.recording("e_no_line", "compare", [*counts, differ]),
-        rehearsal.recording("f_named", "compare", [*counts, same, "x"], 0),
-        rehearsal.recording("g_import", "import", code=1),
-        rehearsal.recording("h_unknown", "compare", ["DIFFERS ladder: x", *lines]),
-    ]
+    cases = {
+        "a_nothing": ("compare", [], 0),
+        "b_cut": ("compare", lines[:-1], 1),
+        "c_no_differs": ("compare", counts, 0),
+        "d_denied": ("compare", [*lines[:-1], same], 0),
+        "e_no_line": ("compare", [*counts, differ], 1),
+        "f_named": ("compare", [*counts, same, "x"], 0),
+        "g_import": ("import", None, 1),
+        "h_unknown": ("compare", ["DIFFERS ladder: x", *lines], 1),
+        "i_forged": ("compare", [*counts, "award Loudest", same], 137),
+        "j_exits_0": ("compare", lines, 0),
+        "k_exits_1": ("compare", [*lines[:-1], same], 1),
+    }
+    for name, case in cases.items():
+        rehearsal.recording(name, *case)
 
     found = failing(rehearsal, cases)
 
@@ -657,9 +674,48 @@ def test_a_comparison_that_ends_early_fails(rehearsal):
     }
 
 
-def test_each_kind_of_difference_is_counted_and_three_fail(rehearsal):
+def test_a_line_a_name_forged_is_named_in_the_private_folder(rehearsal):
+    """The owner sees which line failed a good database: a name with a line
+    break in the comparison, with a known difference, an unknown difference
+    and a known difference beside a real difference, and in the import's
+    report."""
+    lines = rehearsal.recorded("names.compare")
+    good = [line for line in lines if not line.startswith("DIFFERS")]
+    good[-1] = "event-parity: no differences"
+    report = rehearsal.recorded("names.migrate")
+    detail = next(line for line in report if line.startswith("    registrationinfo"))
+    known = ["award Loudest", "DIFFERS award Gumdrop: PHP car 90001"]
+    unknown = ["award Loudest", "DIFFERS Gumdrop: PHP car 90001"]
+    cases = [
+        rehearsal.recording("a", "compare", [*known, *good], 0),
+        rehearsal.recording("b", "compare", [*unknown, *good], 0),
+        rehearsal.recording("c", "migrate", spoiled(report, detail, "Gumdrop")),
+        rehearsal.recording("d", "migrate", report[:9]),
+        rehearsal.recording("e", "compare", [*known, *lines]),
+    ]
+
+    found = failing(rehearsal, cases)
+
+    def line(number, text):
+        folder = rehearsal.private() / f"database-{number}"
+        printed = (folder / "event-parity.out").read_text().splitlines()
+        return printed.index(text) + 1
+
+    assert f" {line(1, known[1])}:{known[1]}\n" in rehearsal.why(1)
+    assert "exited with 0" in rehearsal.why(1)
+    assert f"line {line(2, unknown[1])} is" in rehearsal.why(2)
+    assert rehearsal.why(2).endswith(f": {unknown[1]}\n")
+    n = report.index(detail) + 2
+    assert rehearsal.why(3).endswith(f"line {n}: Gumdrop\n")
+    assert "line 9: " in rehearsal.why(4)
+    assert "FAILED: awards differ (differ in count only: heats 2)" in found["e"]
+    assert rehearsal.why(5).endswith(f": {line(5, known[1])}:{known[1]}\n")
+
+
+def test_each_kind_of_difference_is_counted_and_three_fail(rehearsal, capsys):
     """`event_parity.py` compares an event with one that has another racer,
-    heat, result, standing, award and speed award; then each kind alone."""
+    heat, result, standing, award and speed award; then each kind alone, and
+    then the event with itself. Each verdict and exit code is its own."""
 
     def other(got, racer, roundid):
         got["racer.list"]["racers"][0]["lastname"] = "Other"
@@ -671,7 +727,6 @@ def test_each_kind_of_difference_is_counted_and_three_fail(rehearsal):
 
     report = event_parity.compare(recorded("PHP"), recorded("Django", other))
     differs = [line for line in report.lines if line.startswith("DIFFERS")]
-    verdict = "event-parity: differences found"
     first = {
         kind: next(line for line in differs if line.startswith(f"DIFFERS {start}"))
         for kind, start in {
@@ -683,11 +738,19 @@ def test_each_kind_of_difference_is_counted_and_three_fail(rehearsal):
             "heats": "heats",
         }.items()
     }
-    rehearsal.event(
-        "0", rehearsal.recording("0all", "compare", [*report.lines, verdict])
-    )
+
+    def played(name, report):
+        code = event_parity.outcome(report)
+        lines = capsys.readouterr().out.splitlines()
+        rehearsal.event(name, rehearsal.recording(f"{name}r", "compare", lines, code))
+
+    played("0", report)
     for n, line in enumerate(first.values(), 1):
-        rehearsal.event(str(n), rehearsal.recording(f"{n}", "compare", [line, verdict]))
+        alone = event_parity.Report()
+        alone.differ(line.removeprefix("DIFFERS "))
+        assert alone.lines == [line]
+        played(str(n), alone)
+    played("7", event_parity.compare(recorded("PHP"), recorded("Django")))
 
     lines = public(rehearsal())
 
@@ -706,6 +769,7 @@ def test_each_kind_of_difference_is_counted_and_three_fail(rehearsal):
         "database 5: passed (differ in count only: results 1)",
         "database 6: passed (differ in count only: racers 1)",
         "database 7: passed (differ in count only: heats 1)",
+        "database 8: passed",
     ]
 
 
@@ -738,6 +802,48 @@ def test_the_summary_names_are_the_importer_s():
     assert listed == {"TABLES": sorted(TABLES), "KINDS": sorted(Kind)}
 
 
+def test_the_script_reads_the_whole_of_report_summary(rehearsal):
+    """What `report.summary()` prints today for an import into a new server,
+    with every table and every kind of finding, and with kinds whose details
+    it cuts short. The recordings would not show a line reworded since."""
+    report = Report(
+        source={
+            "path": "/tmp/rehearsal/event/derbynet.sqlite3",
+            "kind": "sqlite",
+            "version": 7,
+            "time_zone": "America/Chicago",
+        },
+        event={"name": "Pack Nimbus", "slug": "pack-nimbus"},
+        photos={"paths": 24, "files_copied": 12},
+        outcome="committed",
+    )
+    for n, table in enumerate(TABLES):
+        report.count(table, n + 1, n)
+    for n, kind in enumerate(Kind, 1):
+        for _ in range(n):
+            report.add(kind, "roster", n, "Gumdrop")
+    lines = report.summary().splitlines()
+    rehearsal.event("a", rehearsal.recording("today", "migrate", lines))
+
+    result = rehearsal()
+
+    assert result.returncode == 0
+    shown = block(public(result), 1)
+    expected = [
+        "  migrate_from_php: succeeded",
+        "  schema version: 7",
+        "  rows imported of rows read:",
+        *(
+            f"    {t}: {TABLES.index(t)} of {TABLES.index(t) + 1}"
+            for t in sorted(TABLES)
+        ),
+        "  findings:",
+        *(f"    {kind}: {list(Kind).index(kind) + 1}" for kind in sorted(Kind)),
+        f"  photos: 12 copied, {list(Kind).index(Kind.MISSING_PHOTO) + 1} missing",
+    ]
+    assert shown[: len(expected)] == expected
+
+
 # ----- the events in the folder -----
 
 
@@ -763,7 +869,6 @@ def test_an_event_folder_gives_one_database_and_the_index_the_rest(rehearsal):
     (upper / "cars").rename(upper / "Cars")
     (rehearsal.folder / "2018.sqlite3").write_text("names\n")
     (rehearsal.folder / "2018.sqlite3.bak").write_text("names\n")
-    (rehearsal.folder / "gone.sqlite3").symlink_to("nothing")
 
     folder = rehearsal.folder
     expected = [
@@ -776,7 +881,6 @@ def test_an_event_folder_gives_one_database_and_the_index_the_rest(rehearsal):
         f"skipped (in an event folder): {own}/nested/derbynet.sqlite3",
         f"skipped (in an event folder): {own}/racers/copy.sqlite3",
         f"database 4 (event folder): {upper}/derbynet.sqlite3",
-        f"skipped (no file): {folder}/gone.sqlite3",
     ]
 
     result = rehearsal()
@@ -784,7 +888,32 @@ def test_an_event_folder_gives_one_database_and_the_index_the_rest(rehearsal):
     assert result.returncode == 0
     assert rehearsal.index() == expected
     lines = public(result)
-    assert "  .sqlite3 files skipped, which the private index lists: 5" in lines
+    assert "  .sqlite3 files skipped, which the private index lists: 4" in lines
+
+
+def test_a_database_has_one_number_whatever_the_caller_s_language(rehearsal):
+    """`en_US` sorts `a` before `B`. The dev image has no locale that does,
+    so this reads the one that the script gives its steps too."""
+    for name in ("a", "B", "é"):
+        rehearsal.event(name)
+
+    assert rehearsal(LC_ALL="C.utf8").returncode == 0
+
+    names = [Path(path).parent.name for path in indexed(rehearsal, r"database \d .*")]
+    assert names == ["B", "a", "é"]
+    seen = Path(f"{rehearsal.log}.locale").read_text().split()
+    assert set(seen) == {"C"}
+
+
+def test_a_relative_folder_is_not_looked_up_in_cdpath(rehearsal):
+    """`cd` prints the folder it finds there."""
+    rehearsal.event("2019")
+    parent = rehearsal.folder.parent
+
+    result = rehearsal(folder=FOLDER, cwd=parent, CDPATH=str(parent))
+
+    assert result.returncode == 0
+    assert rehearsal.index()[0] == f"FOLDER: {rehearsal.folder}"
 
 
 def test_the_folder_itself_can_be_an_event(rehearsal):
@@ -915,10 +1044,9 @@ def test_a_database_it_can_read_is_taken_over_one_it_cannot(rehearsal):
 def test_the_copy_has_both_photo_folders_under_their_lower_case_names(rehearsal):
     """A file in both `racers` and `Racers` is the lower-case folder's, where
     the importer looks first. A folder with no write bit is copied and
-    removed, and a link stays a link."""
+    removed."""
     event = rehearsal.event("2019")
     (event / "racers" / "a.jpg").write_text("lower")
-    (event / "racers" / "link.jpg").symlink_to("a.jpg")
     (event / "Racers" / "0-cropped").mkdir(parents=True)
     (event / "Racers" / "a.jpg").write_text("upper")
     (event / "Racers" / "0-cropped" / "b.jpg").write_text("cropped")
@@ -935,11 +1063,9 @@ def test_the_copy_has_both_photo_folders_under_their_lower_case_names(rehearsal)
 
     def files(folder):
         return {
-            str(path.relative_to(folder)): os.readlink(path)
-            if path.is_symlink()
-            else path.read_text()
+            str(path.relative_to(folder)): path.read_text()
             for path in folder.glob("**/*")
-            if path.is_symlink() or path.is_file()
+            if path.is_file()
         }
 
     handed = [path for path in sorted(rehearsal.handed.iterdir()) if path.is_dir()]
@@ -948,7 +1074,6 @@ def test_the_copy_has_both_photo_folders_under_their_lower_case_names(rehearsal)
         {
             "event/derbynet.sqlite3": "names\n",
             "event/racers/a.jpg": "lower",
-            "event/racers/link.jpg": "a.jpg",
             "event/racers/0-cropped/b.jpg": "cropped",
             "event/racers/0-cropped/c.jpg": "cropped too",
         },
@@ -1104,6 +1229,203 @@ def test_the_folder_is_left_as_it_was(rehearsal):
     assert after == before
 
 
+def files_and_links_out(event, outside):
+    """`Racers/a.jpg` leads to a file outside, and `racers/a.jpg` is a file
+    that is copied to the same place."""
+    (event / "Racers").mkdir()
+    (event / "Racers" / "a.jpg").symlink_to(outside / "a.jpg")
+    (event / "racers" / "a.jpg").write_text("own")
+
+
+def links_out_and_files(event, outside):
+    """The other way round, where the importer skips the link."""
+    (event / "racers" / "a.jpg").symlink_to(outside / "a.jpg")
+    (event / "Racers").mkdir()
+    (event / "Racers" / "a.jpg").write_text("own")
+
+
+def a_link_to_a_file(event, outside):
+    (event / "racers" / "a.jpg").symlink_to(outside / "a.jpg")
+
+
+def a_link_to_a_folder(event, outside):
+    """And a folder that is copied to the same place."""
+    (event / "Racers").mkdir()
+    (event / "Racers" / "0-cropped").symlink_to(outside)
+    (event / "racers" / "0-cropped").mkdir()
+    (event / "racers" / "0-cropped" / "a.jpg").write_text("own")
+
+
+def racers_a_link(event, outside):
+    (event / "racers").rmdir()
+    (event / "racers").symlink_to(outside)
+
+
+def a_link_to_nothing(event, outside):
+    for name in ("a.jpg", "a name of\ntwo lines.jpg"):
+        (event / "racers" / name).symlink_to(outside / "gone" / "a.jpg")
+
+
+def loops(event, outside):
+    (event / "racers" / "a.jpg").symlink_to("b.jpg")
+    (event / "racers" / "b.jpg").symlink_to("a.jpg")
+    (event / "racers" / "0-cropped").symlink_to(".")
+
+
+def a_hard_link(event, outside):
+    """And a file that is copied to the same place."""
+    (event / "Racers").mkdir()
+    os.link(outside / "a.jpg", event / "Racers" / "a.jpg")
+    (event / "racers" / "a.jpg").write_text("own")
+
+
+def files_without_a_write_bit(event, outside):
+    (event / "Racers").mkdir()
+    for name in ("Racers", "racers"):
+        (event / name / "a.jpg").write_text(name)
+        (event / name / "a.jpg").chmod(0o444)
+
+
+def a_fifo(event, outside):
+    os.mkfifo(event / "racers" / "a.jpg")
+
+
+def imported_photos(event):
+    """What the importer takes for a racer's `a.jpg` and its cropped copy,
+    and the number of them that it reports missing."""
+    report = Report(source={})
+    photos = Photos(
+        *(report, "/nowhere"),
+        source_path=event / "derbynet.sqlite3",
+        legacy_dirs={},
+        search_dirs={},
+    )
+    for name in ("a.jpg", "0-cropped/a.jpg"):
+        photos.rebase(name, HEADSHOTS, f"/var/lib/derbynet/{name}")
+    found = {
+        name: [(relative, path.read_text()) for path, _, relative in queued]
+        for name, queued in photos.pending.items()
+    }
+    missing = [f for f in report.findings if f.kind == Kind.MISSING_PHOTO]
+    return {"found": found, "missing": len(missing)}
+
+
+OWN = {"a.jpg": [("a.jpg", "own")], "0-cropped/a.jpg": [("a.jpg", "own")]}
+OUTSIDE = {name: [("a.jpg", "outside")] for name in OWN}
+CROPPED_OWN = {"0-cropped/a.jpg": [("0-cropped/a.jpg", "own")]}
+LOWER = {name: [("a.jpg", "racers")] for name in OWN}
+
+
+@pytest.mark.parametrize(
+    "shape, found, links",
+    [
+        (files_and_links_out, OWN, 1),
+        (links_out_and_files, OWN, 1),
+        (a_link_to_a_file, {}, 1),
+        (a_link_to_a_folder, CROPPED_OWN, 1),
+        (racers_a_link, OUTSIDE, 0),
+        (a_link_to_nothing, {}, 2),
+        (loops, {}, 3),
+        (a_hard_link, OWN, 0),
+        (files_without_a_write_bit, LOWER, 0),
+        (a_fifo, {}, 0),
+    ],
+)
+def test_the_copy_has_the_importer_s_photos_and_no_link(rehearsal, shape, found, links):
+    """The importer finds the same photos in the copy as in the event, the
+    copy holds folders and regular files alone, and neither the event nor
+    what a link leads to is written to."""
+    outside = rehearsal.tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.jpg").write_text("outside")
+    event = rehearsal.event("2019")
+    shape(event, outside)
+    before = {**tree(rehearsal.folder), **tree(outside)}
+
+    result = rehearsal("--control", "1")
+
+    assert {**tree(rehearsal.folder), **tree(outside)} == before
+    shown = [line for line in public(result) if line.startswith("  links in")]
+    skipped = f"  links in the photo folders, which the import skips: {links}"
+    assert shown == ([skipped] if links else [])
+    kept = (rehearsal.private() / "database-1" / "copy.out").read_text()
+    assert len(kept.splitlines()) == links
+    handed = [*rehearsal.handed.glob("**/*")]
+    assert len(handed) > 6
+    others = [p for p in handed if p.is_symlink() or not (p.is_file() or p.is_dir())]
+    assert others == []
+    [data] = rehearsal.handed.glob("*-tp-rehearsal-django")
+    expected = {"found": found, "missing": 2 - len(found)}
+    assert imported_photos(event) == expected
+    assert imported_photos(data / "event") == expected
+
+
+@pytest.mark.parametrize("path", ["2019/derbynet.sqlite3", "2019.sqlite3"])
+def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(rehearsal, path):
+    """With the -wal beside the file it leads to and not the -wal beside the
+    link, as an event's database and as a file. The photos beside that file
+    are looked for after the event folder's own, as the importer does."""
+    elsewhere = rehearsal.tmp_path / "elsewhere"
+    for name in ("racers", "racers/0-cropped", "cars"):
+        (elsewhere / name).mkdir(parents=True)
+    db = wal_database(elsewhere / "real.sqlite3", 7)
+    (elsewhere / "racers" / "a.jpg").write_text("beside the file")
+    (elsewhere / "racers" / "0-cropped" / "a.jpg").write_text("beside the file")
+    link = rehearsal.folder / path
+    if link.parent != rehearsal.folder:
+        own = rehearsal.event("2019") / "racers" / "a.jpg"
+        own.write_text("own")
+        link.unlink()
+    link.symlink_to(elsewhere / "real.sqlite3")
+    Path(f"{link}-wal").write_text("no rows of this database")
+    before = {**tree(rehearsal.folder), **tree(elsewhere)}
+
+    result = rehearsal()
+
+    assert result.returncode == 0, result.stdout
+    assert {**tree(rehearsal.folder), **tree(elsewhere)} == before
+    db.close()
+    imported, parity = handed_databases(rehearsal)
+    for database in (imported, *parity):
+        assert len(read_source(database).tables["raceinfo"]) == 7
+    photo = imported.with_name("racers") / "a.jpg"
+    wins = "beside the file" if link.parent == rehearsal.folder else "own"
+    assert photo.read_text() == wins
+    cropped = imported.with_name("racers") / "0-cropped" / "a.jpg"
+    assert cropped.read_text() == "beside the file"
+
+
+def test_a_file_that_is_no_regular_file_fails_its_database(rehearsal):
+    """Nothing opens a FIFO, which would wait for a writer. The private
+    folder names the file."""
+    os.mkfifo(rehearsal.event("a") / "fifo")
+    (rehearsal.folder / "a" / "derbynet.sqlite3").unlink()
+    (rehearsal.folder / "a" / "fifo").rename(
+        rehearsal.folder / "a" / "derbynet.sqlite3"
+    )
+    os.mkfifo(rehearsal.event("b") / "derbynet.sqlite3-wal")
+    (rehearsal.event("c") / "derbynet.sqlite3-journal").symlink_to("nothing")
+    os.mkfifo(rehearsal.folder / "d.sqlite3")
+    (rehearsal.folder / "e.sqlite3").symlink_to("nothing")
+    (rehearsal.folder / "f.sqlite3").symlink_to("f.sqlite3")
+    rehearsal.event("g")
+
+    failed = "FAILED: the event could not be copied"
+    expected = [f"database {n}: {failed}" for n in range(1, 7)]
+    expected.append("database 7: passed (differ in count only: heats 2)")
+
+    result = rehearsal()
+
+    assert result.returncode == 1
+    assert results(public(result)) == expected
+    names = [
+        *("a/derbynet.sqlite3", "b/derbynet.sqlite3-wal"),
+        *("c/derbynet.sqlite3-journal", "d.sqlite3", "e.sqlite3", "f.sqlite3"),
+    ]
+    said = [rehearsal.why(n) for n in range(1, 7)]
+    assert said == [f"no regular file: {rehearsal.folder}/{name}\n" for name in names]
+
+
 # ----- the private folder and the copies -----
 
 
@@ -1236,18 +1558,25 @@ def test_a_run_waits_for_no_other_under_its_prefix(rehearsal):
 SAID = "A copy, container or volume could not be removed, and can hold names"
 
 
-def test_a_volume_that_stays_at_the_end_is_said_and_fails_the_run(rehearsal):
+def test_a_copy_or_volume_that_stays_ends_the_run(rehearsal):
+    """The next event would be copied over it, and its import would find the
+    photos of this one."""
     rehearsal.event("2019")
+    rehearsal.event("2020")
 
     result = rehearsal(STUB_STAYS_AFTER="event_parity.py compare")
 
     assert result.returncode == 1
-    assert "  1 of 1 databases imported with no error" in result.stdout
-    assert result.stdout.splitlines()[-2].startswith(SAID)
+    lines = result.stdout.splitlines()
+    assert "  result: passed (differ in count only: heats 2)" in lines
+    assert "database 2 of 2" not in lines
+    assert "THE RUN STOPPED BEFORE ITS END: this is no result" in lines
+    assert lines[-2].startswith(SAID)
 
 
 def assert_did_not_start(rehearsal, result):
     assert result.returncode == 1
+    assert result.stderr == ""
     lines = result.stdout.splitlines()
     assert "THE RUN STOPPED BEFORE ITS END: this is no result" in lines
     assert lines[-2].startswith(SAID)
@@ -1273,6 +1602,9 @@ def test_a_run_does_not_start_beside_a_copy_it_cannot_remove(rehearsal):
         result = rehearsal()
 
     assert_did_not_start(rehearsal, result)
+    # The error of `rm`, which names the file.
+    log = (rehearsal.private() / "rehearse.log").read_text()
+    assert str(stuck / "derbynet.sqlite3") in log
 
 
 # ----- a call it cannot run -----

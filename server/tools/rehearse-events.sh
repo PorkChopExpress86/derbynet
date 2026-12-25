@@ -4,7 +4,7 @@
 # server/README.md, "Rehearsal on a folder of past events"): runs
 # migrate_from_php and tools/event-parity.sh on a copy of each and prints
 # only counts, which are safe to paste into #62.  The host needs docker, bash
-# (D146) and the commands every Linux has, flock among them.
+# (D146) and the GNU commands every Linux has, flock among them.
 #
 # Usage: server/tools/rehearse-events.sh PHP_IMAGE DJANGO_IMAGE FOLDER [--control N]
 #
@@ -13,13 +13,16 @@
 # folder.  FOLDER is only read: each event is copied to
 # server/var/PREFIX-rehearsal (mode 0700), PREFIX being
 # DERBYNET_TEST_PREFIX, and the tools get the copy, one event at a time.
+# The copy holds folders and regular files of its own, and never a link, so
+# nothing that writes to it writes anywhere else.
 # --control N passes --control to event-parity.sh for database N.
 #
 # What the caller sees is written by `say` and `die` alone.  Everything
 # else, this script's own errors and `set -x` included, goes to a new folder
 # of mode 0700 under ${XDG_CACHE_HOME:-~/.cache}/derbynet-rehearsal/, which
 # the run's last line names.  `say` gets this script's own words and the
-# numbers read_migrate and read_parity take from the lines they know.
+# numbers read_migrate and read_parity take from the lines they know, and
+# `because` says in that folder why a database failed.
 #
 # A database fails when its copy, its import or its parity run does not
 # finish, when either tool prints a report this script cannot read whole, or
@@ -35,6 +38,8 @@ exec 3>&1 4>&2 >/dev/null 2>&1
 # No -e: a step that fails is one database's result, and the next one runs.
 set -u -o pipefail
 shopt -s dotglob
+# `cd` prints the folder it found through CDPATH.
+unset CDPATH
 # Byte order, so a database has one number whatever the caller's language.
 export LC_ALL=C
 
@@ -70,8 +75,8 @@ esac
 PHP_IMAGE="${ARGS[0]}" DJANGO_IMAGE="${ARGS[1]}"
 PREFIX="${DERBYNET_TEST_PREFIX:-}"
 [ -n "$PREFIX" ] || die "export DERBYNET_TEST_PREFIX, which names the run's containers and volumes"
-# As remove-prefix.sh: dev.sh tags an image PREFIX-dev, and PREFIX is part of
-# a path that is removed.
+# The test of remove-prefix.sh, which goes with this one: change both.  dev.sh
+# tags an image PREFIX-dev, and PREFIX is part of a path that is removed.
 COMPONENT='^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$'
 [[ "$PREFIX-dev" =~ $COMPONENT ]] ||
   die "DERBYNET_TEST_PREFIX is no prefix dev.sh can tag an image with"
@@ -163,7 +168,7 @@ walk() {
     if [ -d "$entry" ]; then
       walk "$entry"
     elif [[ "$entry" == *.sqlite3 ]]; then
-      if [ -f "$entry" ]; then found "file" "$entry"; else skip "no file" "$entry"; fi
+      found "file" "$entry"
     fi
   done
 }
@@ -187,12 +192,10 @@ exec >"$PRIVATE/rehearse.log" 2>&1
 printf '%s\n' "${INDEX[@]}" >"$PRIVATE/index.txt"
 
 # remove: fails when a copy or a volume stays, as a volume does while its
-# container is there.  A copy can hold a folder with no write bit.
-# event-parity.sh's own go too, since a kill leaves them and its --control
-# copy.
+# container is there.  event-parity.sh's own go too, since a kill leaves them
+# and its --control copy.
 remove() {
   local left=0
-  chmod -R u+rwX "$WORK"
   rm -rf "$WORK" "$VAR/$PARITY" || left=1
   docker rm -f -v "$DJANGO" "$PARITY-php" "$PARITY-django"
   docker volume rm -f "$DJANGO" "$PARITY-php" "$PARITY-django" || left=1
@@ -208,9 +211,10 @@ below() {
   done
 }
 
+# finish: at any exit, whose status stays.
 ENDED=
 finish() {
-  local status=$? pid
+  local pid
   # A second signal leaves the removal to finish.
   trap '' TERM INT HUP PIPE
   # The step a signal cut short, and what it runs, which bash would wait for
@@ -221,10 +225,8 @@ finish() {
   say "===== to here ====="
   if ! remove; then
     say "A copy, container or volume could not be removed, and can hold names: see server/var/ and docker volume ls"
-    [ "$status" != 0 ] || status=1
   fi
   say "Not to paste: both tools' full output, WHICH HOLDS NAMES, is in $PRIVATE"
-  exit "$status"
 }
 trap finish EXIT
 trap 'exit 143' TERM
@@ -247,18 +249,47 @@ COPY="$DATA/event/derbynet.sqlite3"
 # Where the container has DATA.
 INSIDE=/tmp/rehearsal
 
-# copy_event DATABASE: the shape migrate_from_php finds.  Links in a photo
-# folder stay links, which the import reports and skips.  Of racers/ and
-# Racers/ the lower-case one wins, as the importer looks there first.
+# because TEXT: why this database failed, for its private folder.
+because() { printf '%s\n' "$*" >>"$HERE/why.txt"; }
+
+# take FROM TO: a copy of the regular file FROM, or of the one it links to,
+# that this user can write.  Opening a FIFO would wait for its writer.
+take() {
+  [ -f "$1" ] || { because "no regular file: $1"; return 1; }
+  cp --no-preserve=mode -- "$1" "$2"
+}
+
+# take_photos FROM TO: the regular files below FROM, which can itself be a
+# link.  A link below it is left out and printed, one a line, since the
+# import skips one (`_is_file()`, server/transfer/legacy/photos.py), so its
+# photo counts as missing here too.
+take_photos() (
+  cd -- "$1" &&
+    find . -type d -print0 | (cd "$2" && xargs -0 mkdir -p --) &&
+    find . -type f -print0 | xargs -0 -r cp --no-preserve=mode --parents -t "$2" -- &&
+    find . -type l -print0 | xargs -0 -r printf '%q\n'
+)
+
+# copy_event DATABASE: the shape migrate_from_php finds.  Of a DATABASE that
+# is a link, SQLite reads the -wal and -journal beside the file it leads to,
+# and the import finds photos in the event folder and then beside that file.
+# Where a photo is in both, or in racers/ and Racers/, the one the import
+# looks at first is copied last.
 copy_event() {
-  local suffix name
-  mkdir -p "$DATA/event/racers" "$DATA/event/cars" && cp -- "$1" "$COPY" || return 1
+  local real= suffix from name
+  mkdir -p "$DATA/event/racers" "$DATA/event/cars" && take "$1" "$COPY" &&
+    real="$(realpath -- "$1" && echo x)" || return 1
+  real="${real%$'\n'x}"
   for suffix in -wal -journal; do
-    [ ! -e "$1$suffix" ] || cp -- "$1$suffix" "$COPY$suffix" || return 1
+    if [ -e "$real$suffix" ] || [ -L "$real$suffix" ]; then
+      take "$real$suffix" "$COPY$suffix" || return 1
+    fi
   done
-  for name in Racers racers Cars cars; do
-    [ ! -d "${1%/*}/$name" ] || cp -RP -- "${1%/*}/$name/." "$DATA/event/${name,,}/" || return 1
-    chmod -R u+rwX "$DATA"
+  for from in "${real%/*}" "${1%/*}"; do
+    for name in Racers racers Cars cars; do
+      [ ! -d "$from/$name" ] || take_photos "$from/$name" "$DATA/event/${name,,}" || return 1
+    done
+    [ ! "$from" -ef "${1%/*}" ] || break
   done
 }
 
@@ -291,9 +322,10 @@ SUMMARY="^$INSIDE/event/derbynet\.sqlite3 "'\((sqlite|snapshot), schema ([0-9]{1
 # Fails when a line in between is none the summary prints there, or the last
 # never comes: a name can hold a newline and a line that looks like a count.
 read_migrate() {
-  local line at=start due=0 got=0
+  local line at=start due=0 got=0 n=0
   SCHEMA=- COPIED=- MISSING=- ROWS=() FINDINGS=()
   while [ "$at" != end ] && IFS= read -r line; do
+    n=$((n + 1))
     case "$at" in
       start) if [[ "$line" =~ $SUMMARY ]]; then SCHEMA="${BASH_REMATCH[2]}" at=head; fi ;;
       head) if [ "$line" = "rows imported of rows read:" ]; then at=rows; fi ;;
@@ -324,17 +356,23 @@ read_migrate() {
         fi ;;
     esac
   done <"$1"
-  [ "$at" = end ]
+  [ "$at" = end ] || {
+    because "migrate_from_php.out: the report ends too early, or a line in it is not the importer's own." \
+      "A line break in a name can do that.  This is as far as it made sense, line $n: $line"
+    return 1
+  }
 }
 
-# read_parity FILE: sets DIFFERS to the kind of each difference that
-# event_parity.py prints.  Fails when its verdict, the last line it prints, is
-# missing or says otherwise than its DIFFERS lines, since the comparison did
-# not finish, and on a DIFFERS line of a kind this does not know.
+# read_parity FILE STATUS: sets DIFFERS to the kind of each difference that
+# event_parity.py prints.  Fails on a DIFFERS line of a kind this does not
+# know, and when these three do not say the same, since the comparison did
+# not finish or a name forged a line: the DIFFERS lines, the verdict, which is
+# the last line it prints, and STATUS, event-parity.sh's exit status.
 read_parity() {
-  local line last= verdict="event-parity: no differences"
+  local line n=0 last= expected="0 event-parity: no differences"
   DIFFERS=()
   while IFS= read -r line; do
+    n=$((n + 1))
     last="$line"
     case "$line" in
       "DIFFERS standings "*) DIFFERS+=(standings) ;;
@@ -343,11 +381,19 @@ read_parity() {
       "DIFFERS result "*) DIFFERS+=(results) ;;
       "DIFFERS racer"*) DIFFERS+=(racers) ;;
       "DIFFERS heats "*) DIFFERS+=(heats) ;;
-      DIFFERS*) return 1 ;;
+      DIFFERS*)
+        because "event-parity.out: line $n is a difference of no kind this script knows." \
+          "A line break in a name can do that: $line"
+        return 1 ;;
     esac
   done <"$1"
-  if [ ${#DIFFERS[@]} != 0 ]; then verdict="event-parity: differences found"; fi
-  [ "$last" = "$verdict" ]
+  if [ ${#DIFFERS[@]} != 0 ]; then expected="1 event-parity: differences found"; fi
+  [ "$2 $last" = "$expected" ] || {
+    because "event-parity.out: the comparison did not finish, or a line in it is not its own." \
+      "A line break in a name can do that.  event-parity.sh exited with $2, line $n is the last: $last"
+    because "Its lines that start with DIFFERS, by number:" "$(grep -n ^DIFFERS "$1")"
+    return 1
+  }
 }
 
 # differ KIND: how many of DIFFERS are of KIND.
@@ -373,7 +419,7 @@ fold() {
 # rehearse NUMBER DATABASE: prints one database's block and adds its line to
 # RESULTS, and to PASSED when it passed.
 rehearse() {
-  local heading="database $1" control=() why=() counts=() kind number line
+  local heading="database $1" control=() why=() counts=() kind number line links
   HERE="$PRIVATE/database-$1"
   mkdir "$HERE"
   say ""
@@ -400,9 +446,13 @@ rehearse() {
     say "  findings:"
     for line in "${FINDINGS[@]:--}"; do say "    $line"; done
     say "  photos: $COPIED copied, $MISSING missing"
+    links="$(wc -l <"$HERE/copy.out")"
+    if [ "$links" != 0 ]; then
+      say "  links in the photo folders, which the import skips: $links"
+    fi
 
     if fold && { run event-parity tools/event-parity.sh "$PHP_IMAGE" "$DJANGO_IMAGE" "$COPY" "${control[@]}"
-      read_parity "$HERE/event-parity.out"; }; then
+      read_parity "$HERE/event-parity.out" "$?"; }; then
       say "  parity check: finished"
       say "  parity differences:"
       for kind in standings awards "speed awards" results racers heats; do
@@ -411,7 +461,10 @@ rehearse() {
         if [ "$number" = 0 ]; then continue; fi
         case "$kind" in
           results | racers | heats) counts+=("$kind $number") ;;
-          *) why+=("$kind differ") ;;
+          *)
+            why+=("$kind differ")
+            because "event-parity.out: $kind differ, or a line break in a name says so.  The lines, by number:" \
+              "$(grep -n "^DIFFERS ${kind%s}" "$HERE/event-parity.out")" ;;
         esac
       done
     else
@@ -421,7 +474,6 @@ rehearse() {
       for kind in standings awards "speed awards" results racers heats; do say "    $kind: -"; done
     fi
   fi
-  remove
 
   if [ ${#why[@]} = 0 ]; then
     PASSED=$((PASSED + 1)) line="passed"
@@ -433,6 +485,8 @@ rehearse() {
   fi
   say "  result: $line"
   RESULTS+=("$heading: $line")
+  # The next event would be copied over this one.
+  remove || exit 1
 }
 
 say "===== paste into #62 from here ====="
