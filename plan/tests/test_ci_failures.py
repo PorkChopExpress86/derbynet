@@ -302,17 +302,25 @@ class CiFailures(unittest.TestCase):
                       check('cancel', 8, 'lint'), check('cancel', 9, 'build')], {}, [])
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, (
-            'cancelled  dev image, lint: no test failed; '
-            'gh run rerun 8 --failed --repo PorkChopExpress86/derbynet\n'
-            'cancelled  build: no test failed; '
-            'gh run rerun 9 --failed --repo PorkChopExpress86/derbynet\n'))
+            'cancelled  dev image, lint: no test failed; once run 8 has ended, '
+            '`gh run rerun 8 --failed --repo PorkChopExpress86/derbynet` runs its '
+            'cancelled and failed jobs again\n'
+            'cancelled  build: no test failed; once run 9 has ended, '
+            '`gh run rerun 9 --failed --repo PorkChopExpress86/derbynet` runs its '
+            'cancelled and failed jobs again\n'))
 
     def test_a_cancelled_job_beside_a_failed_one_is_named_too(self):
         result = run([check('fail', 7), check('cancel', 7, 'dev image')],
                      {'7': line(EVENTS)}, [])
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('cancelled  dev image: no test failed; gh run rerun 7', result.stdout)
+        self.assertIn('cancelled  dev image: no test failed; once run 7', result.stdout)
         self.assertIn(f'new    {EVENTS}', result.stdout)
+
+    def test_a_cancelled_job_beside_a_known_failure_is_no_pass(self):
+        result = run([check('fail', 2), check('cancel', 2, 'dev image')],
+                     {'2': line(VOTE), '1': line(VOTE)}, MASTER)
+        self.assertIn(f'known  {VOTE}', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
 
 
 class RunnerFaults(unittest.TestCase):

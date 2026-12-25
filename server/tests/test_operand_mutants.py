@@ -551,7 +551,10 @@ def test_a_python_file_on_disk_lists_every_condition_and_operand_by_ast(tmp_path
     assert 7 not in {m.line for m in found}, "line 7's condition is on no added line"
 
 
-CALLS = """\
+def calls_of(tmp_path, path: str) -> list[tuple[int, str, str]]:
+    """The `call` mutants of a module of calls written at `path`, all of its
+    lines but the last added."""
+    text = """\
 import sys
 
 
@@ -566,20 +569,16 @@ async def wake(self, hub, parser):
     parser.add_argument("--fill")
     sys.path.append("tools")
     "a string alone"
+    (hub.last())
     hub.kept()
 """
-
-
-def calls_of(tmp_path, path: str) -> list[tuple[int, str, str]]:
-    """The `call` mutants of CALLS written at `path`, all lines but the last
-    added."""
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / path).write_text(CALLS)
-    lines = CALLS.splitlines()[:-1]
+    (tmp_path / path).write_text(text)
+    lines = text.splitlines()[:-1]
     diff = f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
     diff += "".join(f"+{x}\n" for x in lines)
     found = [m for m in om.mutants(diff, tmp_path) if m.kind == "call"]
-    assert [CALLS[m.span[0] : m.span[1]] for m in found] == [m.old for m in found]
+    assert [text[m.span[0] : m.span[1]] for m in found] == [m.old for m in found]
     return [(m.line, m.old, m.new) for m in found]
 
 
@@ -591,6 +590,7 @@ def test_a_call_made_as_a_statement_is_taken_out(tmp_path):
         (5, "self._woken.notify_all()", "pass"),
         (6, "await hub.leave()", "pass"),
         (7, 'hub.send(\n        "race",\n    )', "pass"),
+        (15, "(hub.last())", "pass"),
     ]
 
 

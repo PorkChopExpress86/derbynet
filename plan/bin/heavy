@@ -30,13 +30,19 @@
 # worktree takes one turn at a time: a mutant, an edit or a commit in one turn
 # spoils a test or a build in the other. COMMAND gets no copy of the locks, so
 # nothing it leaves running holds them. The exit is COMMAND's, or 2 for a
-# refusal, which runs nothing.
+# refusal, which runs nothing. COMMAND runs in a process group of its own: a
+# TERM, INT or HUP of this script stops that group with TERM, waits for COMMAND
+# to end, and exits 143. A SIGKILL cannot do that: the turn is free at once and
+# COMMAND runs on, so stop it by its own pid.
 #
 # Thirteen tickets of 2026-12-24 and 25 shared one computer, and logged 124
 # waits over 5 s for an `any` turn: 92,485 s in all, 92 of them over 5 minutes,
 # steps of 16 to 141 s among them (the joint retro of #815 to #850).
 set -euo pipefail
 
+# Bash reads a script as it goes, and this one waits for long: the braces have
+# it read whole first, so that an edit or a merge meanwhile changes no turn.
+{
 refuse() { echo "heavy: refused: $*" >&2; exit 2; }
 usage='usage: plan/bin/heavy short|any|push|load|both COMMAND [ARGUMENT ...] | --lines FILE'
 kind=${1-}
@@ -52,6 +58,9 @@ limit=${DERBYNET_HEAVY_SHORT:-180}
 case $limit in
   '' | *[!0-9]* | 0?*) refuse "DERBYNET_HEAVY_SHORT takes whole seconds, not '$limit'" ;;
 esac
+for tool in flock setsid; do
+  command -v "$tool" >/dev/null || refuse "it needs $tool(1), from util-linux"
+done
 lines=("$*")
 listed=
 if [ "$1" = --lines ]; then
@@ -69,6 +78,8 @@ case $kind in
       fi
     done ;;
 esac
+# Before the wait: a script with no execute bit once waited 238 s to say so.
+[ -n "$listed" ] || command -v "$1" >/dev/null || refuse "no command $1 that can run"
 
 dir=${DERBYNET_HEAVY_DIR:-$HOME/.cache/derbynet-drafts}
 mkdir -p "$dir"
@@ -85,26 +96,53 @@ case $kind in
     until open && { flock -n 8 || flock -n 9; }; do sleep "$poll"; done
     flock -u 5 ;;
   load) until open && flock -n 9; do sleep "$poll"; done ;;
-  both) flock 7; flock 9; flock 8; flock 6; flock 4 ;;
+  both)
+    # Never a waiting `flock`: one outlives a killed heavy, with a copy of the
+    # locks this took before.
+    for fd in 7 9 8 6 4; do
+      until flock -n "$fd"; do sleep "$poll"; done
+    done ;;
 esac
 echo "heavy: $kind after ${SECONDS}s" >&2
 
 export DERBYNET_HEAVY=$kind
+child=
+stop() {
+  trap '' TERM INT HUP
+  if [ -n "$child" ]; then
+    # The pid alone, for a child that setsid has not given its group yet.
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || true
+  fi
+  exit 143
+}
+trap stop TERM INT HUP
+# Runs its arguments in a group of their own, which stop() ends. `<&0` keeps
+# the stdin and env the SIGINT that bash takes from a background command.
+run() {
+  local code=0
+  setsid env --default-signal=INT,QUIT "$@" <&0 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  child=$!
+  wait "$child" || code=$?
+  child=
+  return "$code"
+}
 began=$SECONDS
 status=0
 if [ -n "$listed" ]; then
   for line in "${lines[@]}"; do
     start=$SECONDS
     code=0
-    bash -c "$line" </dev/null 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || code=$?
+    run bash -c "$line" </dev/null || code=$?
     echo "heavy: exit $code after $((SECONDS - start))s: $line" >&2
     [ "$status" != 0 ] || status=$code
   done
 else
-  "$@" 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || status=$?
+  run "$@" || status=$?
 fi
 took=$((SECONDS - began))
 if [ "$kind" = short ] && [ "$took" -gt "$limit" ]; then
   echo "heavy: that took ${took}s, past a short step's ${limit}s: run it under any next time" >&2
 fi
 exit "$status"
+}

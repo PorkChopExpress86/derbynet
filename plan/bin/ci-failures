@@ -70,7 +70,7 @@ runners in other regions.
 A job GitHub cancelled is no failure, and gets a line of its own with the
 command that runs it again, which reran #842's `dev image` alone:
 
-    cancelled  dev image: no test failed; gh run rerun <id> --failed --repo ...
+    cancelled  dev image: no test failed; once run <id> has ended, `gh run ...
 
 PR #284's run 43054997286 failed 10 jobs at apt, and the lead read their
 logs by hand to find the mirror they all timed out on, which #285 fixed
@@ -244,8 +244,9 @@ def main(argv: list[str]) -> int:
         if c["bucket"] == "cancel" and (m := RUN.search(c["link"])):
             cancelled.setdefault(m.group(1), []).append(c["name"])
     for run_id, names in sorted(cancelled.items()):
-        print(f"cancelled  {', '.join(names)}: no test failed; "
-              f"gh run rerun {run_id} --failed --repo {repo}")
+        print(f"cancelled  {', '.join(names)}: no test failed; once run {run_id} has "
+              f"ended, `gh run rerun {run_id} --failed --repo {repo}` runs its "
+              "cancelled and failed jobs again")
     if not failed:
         if not cancelled:
             print(f"PR #{pr}: no failed check")

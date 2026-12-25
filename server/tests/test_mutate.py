@@ -1487,8 +1487,8 @@ def test_listed_jobs_run_the_tree_as_it_is_with_its_changes(project):
 def test_a_commit_while_the_copies_are_made_leaves_them_alike(
     project, monkeypatch, capsys
 ):
-    """#818's commit landed between two copies: the later one was made from the
-    new HEAD, and refused its four mutants (the joint retro of #815 to #850).
+    """#818's commit landed while the copies were made: the later copy came from
+    the new HEAD, and refused its mutants (the joint retro of #815 to #850).
     Here the commit takes `pick()` out of mod.py and untracked case.py away."""
     commit(project, MODULE + PICK, PICK_TESTS)
     (project / "case.py").write_text("CASE = (1, 0)\n")
@@ -1682,29 +1682,42 @@ def test_hand_runs_each_mutant_of_its_file_against_its_own_tests(
     assert worktrees(project) == [project]
 
 
-def test_a_killed_row_gives_the_assert_that_failed_and_a_cut_message_whole(
-    project, tmp_path_factory
+@pytest.mark.parametrize("ci", [False, True])
+def test_a_killed_row_gives_the_assert_that_failed_and_its_message_once_whole(
+    project, tmp_path_factory, monkeypatch, ci
 ):
     """pytest cuts the summary line at the terminal's width, so #845's and
     #846's rounds ran each mutant again alone to read which assert had failed
-    (the joint retro of #815 to #850)."""
-    message = "a message that runs on " * 5
+    (the joint retro of #815 to #850). With CI set it cuts nothing."""
+    monkeypatch.delenv("BUILD_NUMBER", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
+    message = "a message that runs on " * 5 + "end"
     tests = f"""
 
 def test_pick():
     from mod import pick
     first = pick(1, 1)
-    assert first == 1, "{message}end"
+    assert first == 1, "{message}"
 """
     commit(project, MODULE + PICK, tests)
     text = by_pick_and_other().split("[[mutant]]")
     run = by_hand(project, tmp_path_factory, "[[mutant]]".join(text[:2]))
     lines = run.stdout.splitlines()
     assert lines[2].startswith("    FAILED test_mod.py::test_pick - AssertionError: a")
-    assert lines[2].endswith("...")
-    assert lines[3] == f'      > assert first == 1, "{message}end"'
-    assert lines[4] == f"      E AssertionError: {message}end"
-    assert lines[5] == "1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR"
+    assert lines[2].endswith("end" if ci else "...")
+    assert lines[3] == f'      > assert first == 1, "{message}"'
+    assert lines[4:-1] == ([] if ci else [f"      E AssertionError: {message}"])
+    assert lines[-1] == "1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR"
+
+
+def test_a_row_s_line_has_a_length_of_its_own():
+    """A message can hold a whole page, and with CI set pytest cuts none."""
+    from tools.mutate import ROW_WIDTH, short
+
+    assert short("a" * ROW_WIDTH) == "a" * ROW_WIDTH
+    assert short("a" * (ROW_WIDTH + 1)) == "a" * (ROW_WIDTH - 3) + "..."
 
 
 def test_an_output_with_no_failure_section_names_no_statement():
@@ -1716,11 +1729,14 @@ def test_an_output_with_no_failure_section_names_no_statement():
 
 @pytest.mark.parametrize("tool", [("--check",), ("--check", "--jobs", "2")])
 def test_hand_check_reads_the_file_and_runs_nothing(project, tmp_path_factory, tool):
-    """#842's turn of 26 min at the lock ended at a mutant that did not parse
+    """#842 waited for a turn at the lock to learn that a mutant did not parse
     (the joint retro of #815 to #850)."""
     commit(project, MODULE + PICK, PICK_TESTS)
     run = by_hand(project, tmp_path_factory, by_pick_and_other(), tool)
-    assert run.stdout == "all 3 mutants can run; --check ran none\n", run.stderr
+    assert run.stdout == (
+        "all 3 mutants can run, where the tests each names exist: --check"
+        " collected no test and ran no mutant\n"
+    ), run.stderr
     assert run.returncode == 0
     odd = by_pick_and_other().replace("'1 < b:'", "'1 <'")
     run = by_hand(project, tmp_path_factory, odd, tool)

@@ -4946,6 +4946,11 @@ class RealTree(unittest.TestCase):
                       '  tools/dev.sh tools/source-checks.sh --quick\n', out)
         self.assertNotIn(checks, commands(out))
 
+    def test_a_file_no_source_check_reads_prints_no_first_checks(self):
+        out = run('notes/x.md', root=REPO)
+        self.assertIn('  tools/dev.sh tools/source-checks.sh --quick\n', out)
+        self.assertNotIn('uv run pytest -q', out)
+
     def test_the_first_checks_leave_out_the_slow_one_quick_leaves_out(self):
         out = run('server/tools/pytest-under-load.sh', root=REPO)
         first = out.split('First, ', 1)[1].split('source-checks.sh --quick\n')[0]
@@ -4953,9 +4958,8 @@ class RealTree(unittest.TestCase):
         self.assertNotIn('test_pytest_under_load.py', first)
 
     def test_the_guides_command_list_maps_to_the_check_that_reads_it(self):
-        """#826's diff of two docs files ran all of server/tests for it, and
-        waited 825 s and 35 min for the turns (the joint retro of #815 to
-        #850)."""
+        """#826's diff of docs files ran all of server/tests for it, after a
+        wait at the lock each time (the joint retro of #815 to #850)."""
         out = run('server/docs/guide-commands.tsv', root=REPO)
         self.assertNotIn('[fallback]', out)
         self.assertIn('      tests/test_guide_commands.py\n', out)

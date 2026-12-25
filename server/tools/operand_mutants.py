@@ -772,8 +772,9 @@ def bounds(tree: ast.AST, text: str, at, touches) -> list[tuple]:
 CALLS_LEFT_IN = {"print", "add_argument"}
 
 
-def statement_calls(tree: ast.AST) -> list[ast.expr]:
-    """Each call, awaited or not, that is a statement of its own."""
+def statement_calls(tree: ast.AST) -> list[ast.Expr]:
+    """Each statement that is a call alone, awaited or not, its parentheses
+    included."""
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Expr):
@@ -784,7 +785,7 @@ def statement_calls(tree: ast.AST) -> list[ast.expr]:
         name = ast.unparse(call.func)
         if name.rpartition(".")[2] in CALLS_LEFT_IN or name.startswith("sys.path."):
             continue
-        found.append(node.value)
+        found.append(node)
     return found
 
 
@@ -802,14 +803,14 @@ def python_conditions(
     def at(line: int, col: int) -> int:
         return ast_offset(lines, starts, line, col)
 
-    def entry(node: ast.expr, kind: str, new: str):
+    def entry(node: ast.expr | ast.Expr, kind: str, new: str):
         span = (
             at(node.lineno, node.col_offset),
             at(node.end_lineno, node.end_col_offset),
         )
         return (node.lineno, kind, text[span[0] : span[1]], new, span)
 
-    def touches(node: ast.expr) -> bool:
+    def touches(node: ast.expr | ast.Expr) -> bool:
         return any(n in added for n in range(node.lineno, node.end_lineno + 1))
 
     tests, ops, loops = [], [], []

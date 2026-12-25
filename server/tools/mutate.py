@@ -150,11 +150,12 @@ FILE is TOML, and its paths are relative to the folder mutate.py runs in. A
 `'...'` takes a backslash as it is, and `'''...'''` a quote and more lines too.
 `expect = 'pass'` in a table makes it a should-pass mutant. Every mutant is
 checked before the first run: each one that cannot run is named at once, or
-`all N mutants can run` is printed; `--check` stops there, runs no test and
-needs no turn at a lock, where #842 waited 26 min to be told that a mutant did
-not parse. Then come --listed's rows, each with the
-mutant's name, its tally and its exit status; a round with a should-pass
-mutant counts PASSED and BROKE too, and a BROKE one exits 1. #825 ran 131
+`all N mutants can run` is printed; `--check` stops there and needs no turn
+at a lock, where #842 waited 26 min to be told that a mutant did not parse. It
+collects no test, so a node id that names none passes it. Then come
+--listed's rows, each with the mutant's name, its tally and its exit status; a
+round with a should-pass mutant counts PASSED and BROKE too, and a BROKE one
+exits 1. #825 ran 131
 hand mutants, each in a call and a container of its own, for 27 of its 118
 min, from a shell loop that #817, #821 and #833 had each written too (#825
 retro).
@@ -758,19 +759,28 @@ def killed_by(output: str) -> list[str]:
     return summary_lines(output, "FAILED ", "ERROR ")
 
 
+# The most of a line that a row prints: a message can hold a whole page.
+ROW_WIDTH = 300
+
+
+def short(line: str) -> str:
+    return line if len(line) <= ROW_WIDTH else f"{line[: ROW_WIDTH - 3]}..."
+
+
 def failed_statement(output: str) -> list[str]:
-    """The statement of the test that pytest's first failure stopped at, and,
-    where the short summary cut its message at the terminal's width, the first
-    line of that message whole. #845's and #846's mutants were each run again
-    alone to read which assert had failed (the joint retro of #815 to #850)."""
+    """The statement of the test that pytest's first failure stopped at, and
+    the first line of its message where the short summary has not got it
+    whole: pytest cuts that at the terminal's width, but not with CI set.
+    #845's and #846's mutants were each run again alone to read which assert
+    had failed (the joint retro of #815 to #850)."""
     failures = FAILURES.search(output)
     if failures is None:
         return []
     lines = output[failures.end() :].splitlines()
-    shown = [line for line in lines if line.startswith(">")][:1]
-    if any(line.endswith("...") for line in killed_by(output)):
-        shown += [line for line in lines if line.startswith("E  ")][:1]
-    return [f"{line[0]} {line[1:].strip()}" for line in shown]
+    shown = [f"> {line[1:].strip()}" for line in lines if line.startswith(">")][:1]
+    message = [line[1:].strip() for line in lines if line.startswith("E  ")][:1]
+    summary = "\n".join(killed_by(output))
+    return shown + [f"E {text}" for text in message if text not in summary]
 
 
 def summary_lines(output: str, *starts: str) -> list[str]:
@@ -1318,7 +1328,10 @@ def hand(args) -> int:
         )
         return REFUSED
     if args.check:
-        print(f"all {len(found)} mutants can run; --check ran none")
+        print(
+            f"all {len(found)} mutants can run, where the tests each names exist:"
+            " --check collected no test and ran no mutant"
+        )
         return 0
     if args.shard:
         j, jobs = args.shard
@@ -1445,9 +1458,9 @@ def _round(args, root: Path, runs: list, skipped: int) -> int:
                 else:
                     # Only a failed run has a short summary: a KILLED one.
                     for line in killed_by(output):
-                        print(f"    {line}")
+                        print(f"    {short(line)}")
                     for line in failed_statement(output):
-                        print(f"      {line}")
+                        print(f"      {short(line)}")
         except (SystemExit, Changed) as stop:
             left = found[len(rows) :]
             if isinstance(stop, Changed):
