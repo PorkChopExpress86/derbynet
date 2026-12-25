@@ -28,6 +28,7 @@ from ui.tests.race import add_racers
 
 # Before the page's scripts run: `photoTest.urls`, the object URLs not yet
 # revoked, and `photoTest.read`, the picked photos the page is done reading.
+# The page gets the photo `first.jpg` once `photoTest.hold` has settled.
 PHOTO_HOOKS = """(() => {
   const hooks = window.photoTest = {urls: new Set(), read: []};
   const make = URL.createObjectURL, revoke = URL.revokeObjectURL;
@@ -40,7 +41,11 @@ PHOTO_HOOKS = """(() => {
   document.addEventListener('alpine:init', () => {
     const downscale = photoSheets.downscale;
     photoSheets.downscale = async (file, name) => {
-      try { return await downscale.call(photoSheets, file, name); }
+      try {
+        const made = await downscale.call(photoSheets, file, name);
+        if (name === 'first.jpg') await hooks.hold;
+        return made;
+      }
       finally { setTimeout(() => hooks.read.push(name)); }
     };
   });
@@ -79,14 +84,14 @@ BITMAP_SIDES = """(() => {
 })()"""
 
 
-def upload(page, *paths):
-    """Uploads the photos through the photo page's bulk upload. The wait's
+def upload(page, path):
+    """Uploads the photo through the photo page's bulk upload. The wait's
     slack is UPLOAD_WAIT_MS less the time the page takes to scale and send
-    them all."""
+    it."""
     open_photos(page)
-    page.locator("[data-upload-input]").set_input_files([str(p) for p in paths])
+    page.locator("[data-upload-input]").set_input_files(str(path))
     expect(page.locator('[data-upload-item][data-state="done"]')).to_have_count(
-        len(paths), timeout=UPLOAD_WAIT_MS
+        1, timeout=UPLOAD_WAIT_MS
     )
 
 
@@ -105,32 +110,27 @@ def assert_uploaded(path, upright):
 
 
 @pytest.mark.sizes("phone", reason="a phone's camera stores its photos turned")
+@pytest.mark.parametrize("orientation", range(1, 9))
 def test_a_photo_of_each_exif_orientation_uploads_upright(
     login,
     event,
     folders,  # noqa: F811
     tmp_path,
+    orientation,
 ):
-    """A photo stored in each of the 8 EXIF orientations uploads as Pillow
-    turns it, and the browser makes no bitmap of the whole photo, which is
-    what took the memory (#865)."""
-    drawn = drawn_photo(1680, 1260)
-    upright = {}
-    for orientation in range(1, 9):
-        exif = Image.Exif()
-        exif[ExifTags.Base.Orientation] = orientation
-        path = tmp_path / f"turned-{orientation}.jpg"
-        drawn.save(path, "JPEG", exif=exif)
-        with Image.open(path) as stored:
-            upright[path] = ImageOps.exif_transpose(stored)
-    assert len(upright) == 8
+    """The photo uploads as Pillow turns it, and the browser makes no bitmap
+    of the whole photo, which is what took the memory (#865)."""
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = orientation
+    drawn_photo(1680, 1260).save(tmp_path / "turned.jpg", "JPEG", exif=exif)
+    with Image.open(tmp_path / "turned.jpg") as stored:
+        upright = ImageOps.exif_transpose(stored)
     page = login("RaceCrew")
     page.add_init_script(BITMAP_SIDES)
-    upload(page, *upright)
-    # one read: every photo is uploaded, so each bitmap is made
-    assert page.evaluate("madeSides") == [1600] * 8
-    for path, expected in upright.items():
-        assert_uploaded(folders / "racers" / path.name, expected)
+    upload(page, tmp_path / "turned.jpg")
+    # one read: the photo is uploaded, so its bitmap is made
+    assert page.evaluate("madeSides") == [1600]
+    assert_uploaded(folders / "racers" / "turned.jpg", upright)
 
 
 @pytest.mark.sizes("phone", reason="the browser at issue is an older one on a phone")
@@ -260,11 +260,18 @@ def test_a_photo_cut_off_halfway_is_refused(login, event, folders, page_errors):
 
 
 # What happens in the page right after its own handler for the first photo.
+# The second pick's preview is drawn before the first photo is let through:
+# the page revokes that preview's URL then, and WebKit logs a failed request
+# when it has yet to load the preview.
 SECOND_PICK = """(input, small) => {
   const bytes = Uint8Array.from(atob(small), (c) => c.charCodeAt(0));
   const second = new DataTransfer();
   second.items.add(new File([bytes], 'second.jpg', {type: 'image/jpeg'}));
   document.addEventListener('change', () => {
+    const preview = document.querySelector('[data-preview] img');
+    photoTest.hold = new Promise((drawn) => {
+      preview.addEventListener('load', drawn, {once: true});
+    });
     input.files = second.files;
     input.dispatchEvent(new Event('change', {bubbles: true}));
   }, {once: true});
