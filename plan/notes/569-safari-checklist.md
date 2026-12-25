@@ -1,6 +1,6 @@
 # #569: iPhone Safari checklist
 
-For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. This runs in one sitting with #299's check, and both can run now (D177).
+For the owner, on the owner's iPhone. Each path is one Playwright's WebKit run skips (`chromium_only` in `server/ui/tests/browser/`). Post each result as a comment on #569 with a screenshot or short recording, then open a ticket for each failure, with the steps and what PHP does on the same phone. This runs in one sitting with #299's check, and both can run now (D177). #299's steps are [the last section](#299s-five-steps-on-the-docker-image-over-https). Do them first: their server also serves paths 1, 4, 5 and 6 below.
 
 ## Set up (on the computer)
 
@@ -67,3 +67,228 @@ For each path: pass or fail, the iOS and Safari version (Settings, General, Abou
 | 4 Remote camera stream | | | | |
 | 5 Replay clip upload | | | | |
 | 6 Touch across a board swap | | | | |
+
+## #299's five steps, on the Docker image over HTTPS
+
+The steps run on the image a race runs. Caddy stands in front of it with a certificate authority of its own for each install (D107), so the phone shows what a family's phone shows at a race. `bin/phone` cannot show that, since its certificate comes from tailscale. #828's PR ran each command below and drove each page in Playwright at 390x844, with the certificate check off and a drawn picture for the camera.
+
+**Phone only** marks what no run has shown, so it is unproven: the certificate pages, Safari's camera prompt, the photo picker and the code scan. The words there come from `docs/secure-contexts.md` and Apple's guides, and iOS changes its menus. Where the phone differs, the phone is right: note what it says.
+
+Your screenshots go on a public page. Crop out Safari's address bar, which shows the computer's address. Point the camera at a toy car, never at a person.
+
+### Set up (on the computer)
+
+Use one bash terminal for this section, in the root of a checkout, and another for `bin/phone`. The phone joins the same network as the computer.
+
+**1. Write the settings** into a file git ignores.
+
+```bash
+name=iphone-check
+mkdir -p server/var
+cat > server/var/iphone-check.sh <<EOF
+export DERBYNET_TEST_PREFIX=$name COMPOSE_PROJECT_NAME=$name DERBYNET_IMAGE=$name-server
+export COMPOSE_FILE=$PWD/server/docker/compose.yaml
+export DERBYNET_ADDRESS=$(hostname -I | cut -d' ' -f1)
+export DERBYNET_HTTP_PORT=8088 DERBYNET_HTTPS_PORT=8448
+export DERBYNET_RTMP_PORT=19350 DERBYNET_WEBRTC_PORT=18189
+EOF
+```
+
+**2. Read them, and check** the address and the four ports.
+
+```bash
+source server/var/iphone-check.sh
+echo "the computer's address: $DERBYNET_ADDRESS"
+ss -Hlntu | grep -E ":($DERBYNET_HTTP_PORT|$DERBYNET_HTTPS_PORT|$DERBYNET_RTMP_PORT|$DERBYNET_WEBRTC_PORT) " || echo "the four ports are free"
+```
+
+- The address is the one phones reach, such as `192.168.1.20`. The steps call it `<LAN address>`. If it is another, as with a VPN, `hostname -I` lists them all: put the right one in the file.
+- If a line names a port in place of "the four ports are free", that port is taken. Put another number in the file, such as one higher.
+- After an edit, run the three lines again. If you change 8088 or 8448, use your number in every address below.
+- In a new terminal, run the `source` line first. Without it, `docker compose` says "no configuration file provided: not found" and does nothing.
+
+**3. Build the image** from this checkout, under a name of its own, so a race's image stays as it is. This takes some minutes.
+
+```bash
+docker compose build server
+```
+
+**4. Start it.** The command ends once the server is healthy. If Docker names a port as taken, change it as in 2 and run this again. While it runs, anyone on your network can log in with the default passwords, so clean up the same day.
+
+```bash
+docker compose up -d --wait --wait-timeout 300
+```
+
+**5. Fill it** with 82 made-up racers and no photos, 17 of them checked in, one award with balloting open, and a round of 17 heats with heat 1 up next.
+
+```bash
+server/tools/dev.sh --network host bash -e -o pipefail -c '
+  BASE_URL=http://$DERBYNET_ADDRESS:$DERBYNET_HTTP_PORT
+  curl -sS -d "action=setup.nodata&ez-new=iphone-check" $BASE_URL/action.php | grep "\"summary\": \"success\""
+  testing/reset-database.sh $BASE_URL
+  testing/import-roster.sh $BASE_URL
+  source testing/common.sh
+  curl_postj action.php "action=settings.write&n-lanes=4" | check_jsuccess
+  curl_postj action.php "action=racer.bulk&what=checkin&who=c$(classid_of Lions)" | check_jsuccess
+  curl_postj action.php "action=award.import&awardname=Best Design&awardtype=Design Trophy" | check_jsuccess
+  curl_postj action.php "action=award.edit&awardid=$(awardid_of "Best Design")&sort=1&ballot_depth=2" | check_jsuccess
+  curl_postj action.php "action=ballot.open&state=open" | check_jsuccess
+  curl_postj action.php "action=schedule.generate&roundid=$(roundid_of Lions 1)" | check_jsuccess
+  curl_postj action.php "action=heat.select&roundid=$(roundid_of Lions 1)&heat=1&now_racing=0" | check_jsuccess
+  echo "ready: open https://$DERBYNET_ADDRESS:$DERBYNET_HTTPS_PORT/ on the phone"
+' testing/iphone-check
+```
+
+It ends with `ready: open https://<LAN address>:8448/ on the phone`. If it stops before that, run `docker compose down --volumes`, then 4 and 5 again.
+
+### The certificate, both ways (phone only)
+
+Install the root first. Safari may not warn again once you have accepted the warning, and then the root would prove nothing.
+
+**Install the root**
+
+1. In Safari, open `http://<LAN address>:8088/derbynet-ca.crt`. This one is `http`. Safari asks whether to allow a configuration profile. Tap "Allow".
+   - If the page does not load, the phone is on another network, or a firewall on the computer holds the port.
+2. Open Settings. Tap "Profile Downloaded", then "Install", and enter the passcode.
+   - If Settings shows no such line, look in General, VPN & Device Management.
+3. In Settings, open General, About, Certificate Trust Settings. Turn on "Caddy Local Authority". Take a screenshot.
+4. In Safari, open `https://<LAN address>:8448/`. The page "Home" opens with no warning. Take a screenshot.
+   - If Safari warns, take a screenshot of the warning and go on with the next part.
+
+**Accept the warning**
+
+1. In Settings, open General, About, Certificate Trust Settings. Turn "Caddy Local Authority" off.
+2. In Safari, close the tab, and open `https://<LAN address>:8448/` in a new one. Safari says "This Connection Is Not Private". Take a screenshot.
+   - If it does not warn, close Safari in the app switcher and open the address again. If it still does not, note that and go on.
+3. Tap "Show Details", then "visit this website". The page "Home" opens.
+
+Leave the root off for the five steps, since #299 asks for the photo after the warning is accepted. If a camera does not start in step 2 or 5, turn the root on, open the page again, and note both results.
+
+### The five steps
+
+Take them in Safari. If a page looks wrong, take a screenshot, note it, and go on: each step opens its own address.
+
+**Step 1: log in**
+
+1. Open `https://<LAN address>:8448/login/`. It says "Please choose a role:".
+2. Tap "RaceCoordinator". A sheet asks for the password.
+3. Type `doyourbest` and tap "Log in". "Home" opens, with "RaceCoordinator" at the top. The yellow line about default passwords belongs there.
+4. Take screenshot 1.
+
+**Step 2: check a racer in, with a photo**
+
+1. Open `https://<LAN address>:8448/checkin/`.
+2. Type `202` in "Name or car number". One racer stays, Angelo Alas, not passed.
+3. Tap the round "AA" beside his name. The sheet "Racer photo · 202 Angelo Alas" opens.
+4. Tap "Use the live camera". **Phone only:** Safari asks to use the camera. Tap "Allow". The camera's picture shows in the sheet.
+   - If "Use the live camera" is missing, the page is not on `https`.
+5. Point the phone at a toy car. Tap "Capture".
+6. Tap "Capture and check in". The sheet turns into "Crop racer photo", with a green line, "Racer photo saved for Angelo Alas. No face detected for autocrop. Passed." A toy has no face, so that is right.
+7. Take screenshot 2.
+8. Tap "Crop". The list shows the photo beside his name, and "Passed" is on.
+9. Tap the photo, then "Take racer photo". **Phone only:** note whether the phone opens its camera or offers its photo library. Then cancel.
+
+**Step 3: vote with a voting code**
+
+1. On the computer, open `https://<LAN address>:8448/checkin/` in a browser. Do not use `localhost`: the code's link takes its host from the page's address.
+2. Accept the computer's warning. In Chrome that is "Advanced", then "Proceed to". In Firefox it is "Advanced", then "Accept the Risk and Continue".
+3. Log in there as RaceCoordinator, as in step 1. The check-in page opens.
+4. Type `101` in "Name or car number", and press "Voting code". A QR code shows, with its link below.
+5. On the phone, open the Camera app and point it at the code. **Phone only:** a link shows on the screen. Tap it. Safari opens "Vote for the design awards".
+   - If no link shows, type the link below the code into Safari, and note that the scan failed.
+   - If Safari warns about the certificate again, note that, and accept it.
+6. Tap "Best Design". The cars show with their numbers and no photos.
+7. Tap car 106, then "Vote for this car". The button now reads "Voted. Tap to remove".
+8. Take screenshot 3, of the phone and not of the code, which anyone could vote with.
+
+**Step 4: the race dashboard**
+
+1. Open `https://<LAN address>:8448/dashboard/`. It shows "Lions & Tigers, Round 1", "Heat 1 of 17" and four racers. "Timer: NOT CONNECTED" belongs there.
+2. Take screenshot 4.
+
+**Step 5: the replay camera**
+
+This is the replay page. The other camera page, `/replay/camera/`, is path 4 of #569.
+
+1. Open `https://<LAN address>:8448/replay/`. **Phone only:** Safari asks to use the camera. Tap "Allow". The picture shows under "Camera setup", and "Recording at" gives its size.
+2. In "Camera", choose another camera than the one it shows.
+3. In "Resolution", choose another size than the one it shows. The size after "Recording at" changes too.
+4. Take screenshot 5.
+5. Reload the page. Allow the camera if Safari asks again. "Camera" and "Resolution" still show your choices, which Safari's first grant once replaced (PR #566). Take a screenshot.
+   - If a red line shows, or a box that names "MediaRecorder" or "VideoEncoder", take a screenshot of it.
+
+### The window's size
+
+1. Open `https://<LAN address>:8448/kiosk.php?address=iphone`. A dark page, "DerbyNet Kiosk", shows the size under a made-up name, such as "390 x 844".
+2. Note the size, and whether Safari's address bar shows, at the top or the bottom. The height changes with it.
+3. Hide the bar if you can, wait a second, and note the size again.
+4. Take a screenshot.
+
+### Which of #569's paths this server serves
+
+| Path | Server |
+|---|---|
+| 1 Check-in photo, plain HTTP | This one, at `http://<LAN address>:8088/`. |
+| 2 Replay and camera, plain HTTP | `bin/phone` with `VERIFY_PHONE_HTTP=1`. The page's link names no port, so it needs 443. |
+| 3 Timer, plain HTTP | `bin/phone` with `VERIFY_PHONE_HTTP=1`, for the same link. |
+| 4 Remote camera stream | This one, at `https://<LAN address>:8448/`, with the laptop on the same network. |
+| 5 Replay clip upload | This one, at the same address. |
+| 6 Touch across a board swap | This one, at the same address. |
+
+For the paths on this server, put its address where the path has the `phone` one.
+
+### Record for #299
+
+Copy this into a comment on #299, fill it in, and drop the screenshots into it. It has no address in it: keep it so.
+
+```markdown
+iPhone model:            iOS version:
+Server: the Docker image at commit (`git rev-parse --short HEAD`):
+
+| Check | Pass or fail | What the phone showed | Screenshot |
+|---|---|---|---|
+| Certificate: the root installs, and the page opens with no warning (#61) | | | |
+| Certificate: the warning shows, and accepting it opens the page (#61) | | | |
+| Certificate: menus that differ from docs/secure-contexts.md (#61) | | | |
+| Step 1: log in | | | |
+| Step 2: check in with a photo, after accepting the certificate | | | |
+| Step 2: the camera prompt, with the root off or on | | | |
+| Step 2: "Take racer photo" opens the camera, or the library | | | |
+| Step 3: the code scans | | | |
+| Step 3: vote with the code | | | |
+| Step 4: the race dashboard | | | |
+| Step 5: the replay camera starts | | | |
+| Step 5: the camera and the size stay after a reload | | | |
+| Window size with Safari's address bar (top or bottom) | | | |
+| Window size without the bar | | | |
+| The root is off the phone | | | |
+```
+
+### Clean up
+
+**On the phone (phone only):**
+
+1. In Settings, open General, VPN & Device Management. Tap "Caddy Local Authority", then "Remove Profile" or "Delete Profile".
+2. Open General, About, Certificate Trust Settings. "Caddy Local Authority" is gone.
+3. In Safari, close the tabs of this server.
+
+**On the computer:** do this last, once #569's paths are done too. It deletes the event, its photos and the certificate authority.
+
+```bash
+source server/var/iphone-check.sh
+docker compose down --volumes
+docker image rm "$DERBYNET_IMAGE"
+server/tools/remove-prefix.sh
+rm server/var/iphone-check.sh
+```
+
+Then check that nothing of it is left:
+
+```bash
+{ docker ps -a --format 'container {{.Names}}'; docker volume ls --format 'volume {{.Name}}'
+  docker network ls --format 'network {{.Name}}'; docker images --format 'image {{.Repository}}'
+} | grep " $DERBYNET_TEST_PREFIX[-_]" || echo "nothing is left"
+```
+
+- If a line names something, write the settings again as in 1, and run the first block again.
+- The `caddy` and `mediamtx` images stay, since a race's install uses the same ones.
