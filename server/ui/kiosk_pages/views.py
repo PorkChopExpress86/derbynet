@@ -68,13 +68,15 @@ def page_context(request, event, page: pages.KioskPage, params_text: str, **conf
         "kiosk": kiosk,
         # What kiosk.js reads: the poll.kiosk address (none in preview,
         # standalone and a thumbnail, which draws the kiosk's address but
-        # must never poll as it), the page string to compare, the parameters.
+        # must never poll as it), the page string to compare, the parameters,
+        # and the event stream (#818).
         "kiosk_config": {
             "address": None if kiosk["thumbnail"] else kiosk["address"],
             "loaded": kiosk["loaded"],
             "parameters": found["params"],
             "action": reverse("action-php"),
             "home": reverse("home"),
+            "events": reverse("event-stream"),
         },
         **found,
     }

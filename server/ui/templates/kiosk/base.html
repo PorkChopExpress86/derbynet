@@ -1,5 +1,5 @@
 {% load static %}<!doctype html>
-{# The kiosk pages (#52): full-screen TV pages, built in only (D10). kiosk.js runs the kiosk poll, the page's content poll and kioskNudge(), the one entry point #56's push stream calls (D21, ADR-15). #}
+{# The kiosk pages (#52): full-screen TV pages, built in only (D10). kiosk.js runs the kiosk poll and the page's content polls, and runs them early when the event stream says that something changed (D21, ADR-15, #820). #}
 <html lang="en">
 <head>
   <meta charset="utf-8">

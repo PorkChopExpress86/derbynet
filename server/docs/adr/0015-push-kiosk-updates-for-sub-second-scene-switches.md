@@ -14,7 +14,7 @@ The server pushes scene, now-racing, and standings changes to the kiosk pages, a
 
 ## Mechanism, provisional
 
-The server sends change notices as server-sent events, from a threaded WSGI process, with no ASGI and no Redis. [#818](https://github.com/PorkChopExpress86/derbynet/issues/818) built the endpoint, `/events`. [#819](https://github.com/PorkChopExpress86/derbynet/issues/819) serves it in the Docker image from a gunicorn of its own, one `gthread` worker beside the sync workers that serve everything else (`server/docker/entrypoint.sh`).
+The server sends change notices as server-sent events, from a threaded WSGI process, with no ASGI and no Redis. [#818](https://github.com/PorkChopExpress86/derbynet/issues/818) built the endpoint, `/events`. [#819](https://github.com/PorkChopExpress86/derbynet/issues/819) serves it in the Docker image from a gunicorn of its own, one `gthread` worker beside the sync workers that serve everything else (`server/docker/entrypoint.sh`). The kiosk pages listen to it beside their polls ([#820](https://github.com/PorkChopExpress86/derbynet/issues/820)).
 
 This holds until the owner's run of [#56](https://github.com/PorkChopExpress86/derbynet/issues/56) on the race-day desktop (D63, D174), which can still choose Channels.
 
