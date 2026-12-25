@@ -5,6 +5,10 @@
 #   check-paths.sh                 the ADRs in this folder
 #   check-paths.sh --docs [DIR]    the guides in DIR (default docs/), #61
 #
+# A path the repository lacks passes when plan/deleted-php-files.tsv, the list
+# of the files #62 deletes, holds it or a file under it (D171), and a line
+# cited in it is checked against its count there.
+#
 # With --docs it also checks each #fragment of a link to a guide against the
 # ids the docs build gives that guide's headings, and fails on a remote image
 # (a guide must work with no internet), a long dash (#61's house style), and
@@ -102,6 +106,20 @@ contains() {
   return 1
 }
 
+# listed PATH: prints the line count the list of deleted files gives PATH, or
+# 0 for a folder of one, and fails when it holds neither.  A repository with
+# no list, such as a test's, lists nothing.
+deleted_list="$repo_root/plan/deleted-php-files.tsv"
+[[ -e "$deleted_list" ]] || deleted_list=/dev/null
+listed() {
+  local lines name
+  while IFS=$'\t' read -r lines name; do
+    [[ "$name" == "$1" ]] && { echo "$lines"; return 0; }
+    [[ "$name" == "${1%/}"/* ]] && { echo 0; return 0; }
+  done < "$deleted_list"
+  return 1
+}
+
 failures=0
 checked=0
 
@@ -122,7 +140,10 @@ while IFS= read -r span; do
   # A URL route such as photo.php/info names the file before the first slash.
   [[ "$path" =~ ^([A-Za-z0-9_-]+\.php)/ ]] && path="${BASH_REMATCH[1]}"
   # A bare name that is not in the root is a website/ file.
-  [[ "$path" != */* && ! -e "$repo_root/$path" && -e "$repo_root/website/$path" ]] && path="website/$path"
+  if [[ "$path" != */* && ! -e "$repo_root/$path" ]] &&
+     { [[ -e "$repo_root/website/$path" ]] || listed "website/$path" >/dev/null; }; then
+    path="website/$path"
+  fi
   contains "$path" "${NOT_PATHS[@]}" && continue
   checked=$((checked + 1))
 
@@ -136,10 +157,11 @@ while IFS= read -r span; do
     continue
   fi
 
-  if [[ ! -e "$repo_root/$path" ]]; then
+  count=""
+  if [[ ! -e "$repo_root/$path" ]] && ! count="$(listed "$path")"; then
     echo "MISSING  $span"
     failures=$((failures + 1))
-  elif [[ -n "$line" ]] && (( $(wc -l < "$repo_root/$path") < line )); then
+  elif [[ -n "$line" ]] && (( ${count:-$(wc -l < "$repo_root/$path")} < line )); then
     echo "BAD LINE $span is past the end of the file"
     failures=$((failures + 1))
   else
