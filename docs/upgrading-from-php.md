@@ -261,7 +261,7 @@ docker exec php-derbynet-restored chmod -R a+rwX /var/www/html/local
 
 ## Debian and Raspberry Pi
 
-**Do not upgrade or remove the old DerbyNet package with `apt`.** Its removal script deletes the database settings and the roles from `/var/www/html/derbynet/local` on every upgrade, before the new version installs, and the roles' passwords are then lost. There is no new DerbyNet package (D3): the new server runs in Docker. Back up first, and leave the package installed for a rollback.
+**Do not upgrade the old DerbyNet package with `apt`, and do not remove it before the last step, [Remove the old package](#remove-the-old-package).** Its removal script deletes the database settings and the roles from `/var/www/html/derbynet/local` on every upgrade, before the new version installs, and the roles' passwords are then lost. There is no new DerbyNet package (D3): the new server runs in Docker. Back up first, and leave the package installed for a rollback.
 
 Write down the old package's name and version, which this prints:
 
@@ -269,7 +269,7 @@ Write down the old package's name and version, which this prints:
 dpkg-query -W -f '${Package} ${Version}\n' | grep -i derbynet
 ```
 
-The list can show more than one package, such as the timer's. Hold the one that installed the web pages, which this prints before a colon, so that no upgrade, an automatic one included, runs its removal script, which deletes the database settings and the roles. Its name is `derbynet-server` in the packages built from DerbyNet's sources since September 2017; when the line shows another, such as `derbynet` from an older package, hold the one it shows, and when it shows two, separated by a comma, hold both. When it says no path is found, the old server was installed from a copy of DerbyNet's sources rather than a package, and there is nothing to hold. Put the name in place of `PACKAGE`. This is read from the packages' scripts, not run:
+The list can show more than one package, such as the timer's. Hold the one that installed the web pages, which this prints before a colon, so that no upgrade, an automatic one included, runs its removal script, which deletes the database settings and the roles. Its name is `derbynet-server` in the packages built from DerbyNet's sources since September 2017; when the line shows another, such as `derbynet` from an older package, hold the one it shows, and when it shows two, separated by a comma, hold both. When it says no path is found, the old server was installed from a copy of DerbyNet's sources rather than a package, and there is nothing to hold. Put the name in place of `PACKAGE`. This ran with a `derbynet-server` package; the older name and a line with two names are read from the packages' scripts, not run:
 
 ```sh
 dpkg -S /var/www/html/derbynet
@@ -279,17 +279,16 @@ sudo apt-mark hold PACKAGE
 Stop the old server, which runs in nginx, and keep it from starting again after a reboot. Any other web site on that nginx stops too:
 
 ```sh
-sudo systemctl stop nginx
-sudo systemctl disable nginx
+sudo systemctl disable --now nginx
 ```
 
-Back up the two folders into a file, `derbynet-php.tgz`. Then, in a folder that has no `php` folder yet, copy them into a new folder named `php`, for the import, and make the copy yours:
+Back up the two folders into a file, `derbynet-php.tgz`. Then, in a folder that has no `php` folder yet, copy them into a new folder named `php`, for the import, and make the copy yours. Copy the block whole, since each `&&` runs the next command only when the one before it worked:
 
 ```sh
-sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet
-mkdir php
-sudo cp -a /var/www/html/derbynet/local php/local
-sudo cp -a /var/lib/derbynet php/data
+sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet &&
+mkdir php &&
+sudo cp -a /var/www/html/derbynet/local php/local &&
+sudo cp -a /var/lib/derbynet php/data &&
 sudo chown -R "$(id -u):$(id -g)" php
 ```
 
@@ -297,29 +296,71 @@ The backup file belongs to root, since `sudo` wrote it, and keeps each file's ow
 
 A Raspberry Pi cannot run the new server (D21). Copy the `php` folder to the computer that will, such as on a USB drive. Then [start the new server and import](#start-the-new-server-and-import).
 
-To roll back, stop the new server, and start nginx again:
+### Roll back on Debian
+
+To go back to the old server, stop the new server, in the folder that holds its `compose.yaml`:
 
 ```sh
 docker compose stop
+```
+
+Then start nginx again, on the old server's computer:
+
+```sh
 sudo systemctl enable --now nginx
 ```
 
-When `/var/www/html/derbynet/local` was lost after all, put both folders back from the backup, with their owners:
+Open the old server. When it shows your event and takes your password, the rollback is done. When something was lost, go on with the part below that names it. Run its commands in the folder that holds `derbynet-php.tgz`.
+
+**The settings folder was lost.** An upgrade of the package empties it, and the old server then opens its setup page. When the upgrade ended with an error, finish it first, with `sudo dpkg --configure -a`. Then put the settings folder back. The events stay as they are now:
+
+```sh
+sudo tar -xzf derbynet-php.tgz -C / var/www/html/derbynet/local
+```
+
+Hold the package again, with its name in place of `PACKAGE`, or the next upgrade empties the folder once more:
+
+```sh
+sudo apt-mark hold PACKAGE
+```
+
+The old server now has the settings of the day of the backup: it opens the event that was open then, and takes the passwords that were set then. An event you made on it since then is still there: log in, open Set-Up, press "Choose Database", pick it from the list, and press "Submit".
+
+**The events were lost too.** Only when `/var/lib/derbynet` no longer holds your events, put both folders back, after the two steps above. This takes each event back to the day of the backup, and what the old server raced since then is lost:
 
 ```sh
 sudo tar -xzf derbynet-php.tgz -C /
 ```
 
-When the package itself is gone, install the version you wrote down again, with its name and version in place of `PACKAGE` and `VERSION`, then put the folders back the same way. This works only while the package's apt repository still carries that version:
+**The package itself was removed.** Install the version you wrote down again, with its name and version in place of `PACKAGE` and `VERSION`, and answer `y` if `apt` asks. This works only while the package's apt repository still carries that version:
 
 ```sh
 sudo apt install PACKAGE=VERSION
 ```
 
-Once the import is checked, the new server has run a race, and you will not roll back, release the hold, so the package can be removed or upgraded again:
+When nginx is stopped, this ends with "E: Sub-process /usr/bin/dpkg returned an error code (1)", since the package's install script reloads nginx last. Then start nginx, and finish the install:
 
 ```sh
-sudo apt-mark unhold PACKAGE
+sudo systemctl enable --now nginx &&
+sudo dpkg --configure -a
+```
+
+The events stayed when the package was removed. Put back only the settings folder, and hold the package again, since a package installed again is not held:
+
+```sh
+sudo tar -xzf derbynet-php.tgz -C / var/www/html/derbynet/local &&
+sudo apt-mark hold PACKAGE
+```
+
+### Remove the old package
+
+Do this last, when the import is checked, the new server has run a race, and you will not roll back. It deletes the old server's web pages, its database settings, and its roles with their passwords. The events in `/var/lib/derbynet` stay, and so does your backup.
+
+Release the hold and remove the package in one go, with its name in place of `PACKAGE`, and answer `y` when `apt` asks:
+
+```sh
+sudo apt-mark unhold PACKAGE &&
+sudo apt remove PACKAGE
 ```
 
 ## Mac
@@ -358,7 +399,7 @@ sudo chown -R "$(id -u):$(id -g)" php
 
 Then [start the new server and import](#start-the-new-server-and-import).
 
-To roll back, stop the new server. The old folders were only read; when one was lost after all, put both back with `sudo tar -xzf derbynet-php.tgz -C /`, as on Debian.
+To roll back, stop the new server. The old folders were only read. When the settings folder was lost after all, put it back alone, with `sudo tar -xzf derbynet-php.tgz -C / Library/WebServer/Documents/derbynet/local`, the settings folder you backed up without its first `/`. Only when the data folder was lost, put both back, with `sudo tar -xzf derbynet-php.tgz -C /`: this takes each event back to the day of the backup, and what the old server raced since then is lost.
 
 ```sh
 docker compose stop
@@ -443,9 +484,9 @@ A snapshot leaves out the number of trophies of each class and rank, racer notes
 
 ## What was tried
 
-Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section's backup, copy and restore ran in a Debian container holding a PHP server's folders, each `sudo` command as root. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
+Ran as written against a PHP server and the new server in Docker on Linux, with other container, folder and volume names, and other ports (#789): the Docker section for a data folder of the computer with two old containers, for a container kept, and for two volumes of containers run with no `-v`, one of them deleted, ordered by `docker volume inspect` and imported together, with events named Pinewood in two years, one of them in both volumes and left out of the older one's unpacking with `--exclude`, each keeping its own photo folders, each with the old container stopped and kept and the backup made under `umask 077`; the copy of the settings folder and the import with it, on a new server and beside an event of its own; the import of a `php` folder in a shell left at `umask 077`, with a server given no `DERBYNET_UID`, as on a Mac or Windows; the dry run's roles line with and without the `chown`, and the fresh start after an import without the roles; the rollbacks, by `docker start`, on a lost folder put back from the backup, with the old image's IMAGE ID, onto a deleted container's volume, and into a restored volume with the settings folder copied back; and the snapshot's export at the top of the address, its error 22 at `/derbynet/` there, and its import. The Debian section (#826) ran in a Debian 12 container with systemd, by a user with `sudo`, on a `derbynet-server` package built from the project's sources, with a newer version in a local apt repository: the backup, after a change of the RaceCoordinator password; the hold; the rollback, and each loss it names, with a racer added after the backup; and the package's removal. The import of its `php` folder, which `docker cp` brought over in place of a USB drive, and the login with the changed password ran on a new server under Docker Compose on Linux. An old image with its settings in the container was stood in for by moving the settings of a current one there, and pointing its web server at them. Not tried yet:
 
-- the `systemctl`, `dpkg -S`, `apt-mark` and `apt install` commands, which need a Debian computer with the old package;
+- the Debian section on a real computer or a Raspberry Pi, on another Debian release, or with an older package, such as one named `derbynet`;
 - Several volumes with an image older than 2022-05-29, with its settings folders;
 - an event made by hand, with a database named after its folder;
 - `docker compose down --volumes` under `--profile postgres`;

@@ -7,8 +7,6 @@ waits less than the page's own poll interval would take, so only the nudge
 can have fetched it. #56 calls `kioskNudge()` from the push stream."""
 
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 from django.utils import timezone
@@ -19,12 +17,12 @@ from kiosks.models import Kiosk, Scene
 from racing.models import HeatLane, TimerStatus
 from racing.services import heats
 from roster.models import Racer
+from tools.race_day_screens import placeholders
 from ui.tests.browser.conftest import close_tab, shoot
 from ui.tests.race import race_setup, run_heat, scheduled
 
 ADDRESS = "kiosk-test52"
 NUDGE_MS = 1500
-HEADSHOTS = Path(__file__).resolve().parents[4] / "testing" / "data" / "headshots"
 
 
 @pytest.fixture
@@ -208,17 +206,15 @@ def test_the_slideshow_asks_slide_next_at_the_nudge(
     settings, tmp_path, page, event, day
 ):
     """With no slides in the event's or the config folder, slide.next falls
-    to the racers with a photo: one headshot here."""
+    to the racers with a photo: one drawn photo here."""
     settings.DATA_DIR = tmp_path / "data"
     settings.CONFIG_DIR = tmp_path / "config"
     (tmp_path / "racers").mkdir()
-    shutil.copy(HEADSHOTS / "Cub-0033.jpg", tmp_path / "racers")
+    [photo] = placeholders(tmp_path / "racers", [("Lions1", "Racer")])
     RaceSettings.objects.filter(event=event).update(
         photo_directory=str(tmp_path / "racers")
     )
-    Racer.objects.filter(event=event, first_name="Lions1").update(
-        headshot="Cub-0033.jpg"
-    )
+    Racer.objects.filter(event=event, first_name="Lions1").update(headshot=photo.name)
     open_kiosk(page, event, "kiosks/slideshow.kiosk")
 
     nudge(page, "query=slide.next")

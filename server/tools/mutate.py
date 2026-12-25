@@ -6,6 +6,8 @@ and, when it occurred twice, ran pytest on the unmutated tree, so two
 mutants read as survivors until the traceback was read. Its `-k` misspelt a
 test name, and pytest deselected the test without a word. This refuses:
 
+- any run where DERBYNET_DEV_TOOLS, which the dev image sets, is unset or
+  empty (#850); the paragraph on what the kill guard does not cover says why;
 - an old text that does not occur exactly once in the file; give more
   context. A new text equal to it, which would change nothing (#324 retro).
   A mutant of a Python file (a `.py` file, or a script whose shebang names
@@ -57,7 +59,14 @@ load scripts running, which only `pgrep` showed (#463 retro). A process a
 test started with an environment of its own carries no token.
 
 The guard covers the Python tests' own calls, not a `kill` a script under
-test runs. To see each refusal of a test run without a mutant, run it with
+test runs. So the tool refuses, before it takes a lock, changes a file or
+starts a test, wherever DERBYNET_DEV_TOOLS is unset or empty: the dev image
+sets it, and in a container of that image such a `kill` finds none of the
+computer's own processes (D146, #850). The variable is all it reads, so one
+set by hand passes for the image, as tests/test_mutate.py sets it on CI's
+runner. `--help` works anywhere.
+
+To see each refusal of a test run without a mutant, run it with
 `--kill-guard-print`, which sends nothing and lists them:
 
     tools/dev.sh -e PYTHONPATH=tools uv run python -m pytest -p kill_guard \\
@@ -1526,6 +1535,19 @@ def _refused_args(pytest_args: list[str]) -> str | None:
     return None
 
 
+def _outside_the_image() -> str | None:
+    """Why no mutant may run here, or None in the dev image, whose Dockerfile
+    sets the variable."""
+    if os.environ.get("DERBYNET_DEV_TOOLS"):
+        return None
+    return (
+        "DERBYNET_DEV_TOOLS, which the dev image sets, is unset or empty, and"
+        " outside the image a mutant's signal can end your desktop session. From"
+        " server/, run `tools/dev.sh --git-write uv run python tools/mutate.py ...`;"
+        " if your shell exports the variable empty, first `unset DERBYNET_DEV_TOOLS`"
+    )
+
+
 def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1586,7 +1608,7 @@ def _main(argv: list[str] | None) -> int:
         parser.error("give one --file, --old and --new, or --listed, or --hand")
     if not args.hand and not args.pytest_args:
         parser.error("name the tests after --")
-    if why := _refused_args(args.pytest_args):
+    if why := _outside_the_image() or _refused_args(args.pytest_args):
         print(f"mutate.py: refused: {why}", file=sys.stderr)
         return REFUSED
     if args.hand:

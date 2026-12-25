@@ -34,10 +34,11 @@ on:
       # dev-shell-suite: testing/reset-database.sh, testing/common.sh).
       - testing/**
       # The apt mirror fallback the setup steps run, the browser tests'
-      # installer, and the timer jar's build file the timer job runs
+      # installer, and the timer jar's build files the timer job runs
       # (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
       - .github/browser-deps.sh
+      - build.xml
       - timer/build.xml
       - .github/workflows/server.yml
   pull_request:
@@ -64,10 +65,11 @@ on:
       # dev-shell-suite: testing/reset-database.sh, testing/common.sh).
       - testing/**
       # The apt mirror fallback the setup steps run, the browser tests'
-      # installer, and the timer jar's build file the timer job runs
+      # installer, and the timer jar's build files the timer job runs
       # (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
       - .github/browser-deps.sh
+      - build.xml
       - timer/build.xml
       - .github/workflows/server.yml
   workflow_dispatch:
@@ -610,18 +612,15 @@ jobs:
 
       # The real derby-timer.jar, with its simulated timer, races a whole
       # round, as timer/testing/fake-timer runs it (#32, ADR-02).  The runner
-      # image ships Java and Ant.  The jar and the Electron app build from a
-      # tree with no website/, from the asset copies under server/ (#765),
-      # and the build script fails unless each holds the files the timer
-      # loads.
+      # image ships Java and Ant.  The build script runs the root build.xml in
+      # a clone with website/ and docs/ deleted, which takes the timer's assets
+      # from the copies under server/ (#765, #822), and fails unless the jar and
+      # the Electron app hold the files the timer loads, a revision and a series.
       - name: Race a round with derby-timer.jar against Django
         if: matrix.group == 3
         working-directory: .
         run: |
           tree="$RUNNER_TEMP/timer-tree"
-          mkdir "$tree"
-          git archive HEAD timer lib templates server/ui/static/timer \
-            | tar -x -C "$tree"
           bash testing/build-timer-without-website.sh "$tree"
           bash testing/race-with-derby-timer.sh http://127.0.0.1:8080 \
             "$tree/timer/dist/lib/derby-timer.jar"

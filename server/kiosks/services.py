@@ -11,7 +11,7 @@ from django.db import models, transaction
 
 from core.models import RaceSettings, RaceState
 from core.services import lock_race_state
-from kiosks import pages, parameters
+from kiosks import pages, parameters, topics
 from kiosks.madlib import madlib
 from kiosks.models import Kiosk, Scene, SceneKiosk
 from racing.engine.phpcompat import from_php_time, php_time
@@ -31,12 +31,14 @@ DROPPED_SECONDS = 3600
 def apply_scene(state: RaceState, scene_id: int) -> None:
     """`apply_scene()` in `website/inc/scenes.inc`: make the scene current
     and give each kiosk the page the scene sets for its name. A kiosk name
-    the scene leaves blank keeps its page. The caller saves `state`."""
+    the scene leaves blank keeps its page. The caller holds the lock on
+    `state` and saves it."""
     state.current_scene_id = scene_id
     for row in SceneKiosk.objects.filter(scene_id=scene_id).exclude(page=""):
         Kiosk.objects.filter(event_id=state.event_id, name=row.kiosk_name).update(
             page=row.page, params=row.params
         )
+    topics.bump(state, topics.KIOSK)
 
 
 def _epoch(moment: datetime) -> int:
@@ -171,13 +173,15 @@ def assign(
         if every_page is not None:
             page, _, params = every_page.partition("#")
             Kiosk.objects.filter(event=event).update(page=page, params=params)
+        topics.bump(state, topics.KIOSK)
 
 
 def request_reload(event, address: str) -> None:
     """`mark_kiosk_for_reload()`: the kiosk reloads at its next poll."""
     with transaction.atomic():
-        lock_race_state(event.id)
+        state = lock_race_state(event.id)
         Kiosk.objects.filter(event=event, address=address).update(reload_requested=True)
+        topics.bump(state, topics.KIOSK)
 
 
 # ----- scenes ------------------------------------------------------------------
