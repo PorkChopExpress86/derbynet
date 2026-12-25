@@ -301,16 +301,25 @@ def test_connected_against_its_own_clock_fails_past_the_window():
 # ----- the windows are the servers' ---------------------------------------
 
 
-def test_the_windows_are_djangos_and_phps():
-    from pathlib import Path
-
+def test_the_windows_are_djangos():
     from racing.services.replay import REPLAY_TIMEOUT
     from racing.services.timer import CONTACT_TIMEOUT
     from tools.contact_windows import REPLAY_WINDOW, TIMER_WINDOW
 
     assert CONTACT_TIMEOUT.total_seconds() == TIMER_WINDOW
     assert REPLAY_TIMEOUT == REPLAY_WINDOW
+
+
+def test_the_windows_are_phps():
+    from pathlib import Path
+
+    import pytest
+
+    from tools.contact_windows import REPLAY_WINDOW, TIMER_WINDOW
+
     website = Path(__file__).resolve().parents[2] / "website" / "inc"
+    if not (website / "timer-state.inc").exists():
+        pytest.skip("website/ is gone (#62); test_the_windows_are_djangos stays")
     timer = (website / "timer-state.inc").read_text().splitlines()
     replay = (website / "replay.inc").read_text().splitlines()
     assert f"$this->last_contact + {TIMER_WINDOW} < time()" in timer[71]

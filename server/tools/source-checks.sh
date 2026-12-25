@@ -15,7 +15,8 @@
 # (#319 retro), a fake clock paused at its install time and a browser test
 # that takes no fixture (#317 retro), a browser test that skips on its size
 # in its body (#366), a shell function that records state
-# called in a subshell (#59 retro), a set -e script that captures a
+# called in a subshell (#59 retro), a Docker listing whose failure a
+# subshell loses (#833 retro), a set -e script that captures a
 # `curl -s` reply with no -S or || handler (#537 retro), a guide's command with no row in
 # docs/guide-commands.tsv (#414), a number a tool script reads with no
 # check that it is one (#417 retro), a plan tool that credits a ruling to
@@ -100,15 +101,18 @@ if [ "${1:-}" = --quick ]; then
 fi
 
 cd "$(dirname "$0")/.."
-# One file of plan/tests, in a unittest run of its own: its count on one
-# line, or all it printed when it fails.  Bash writes its stdout a line at a
-# time, and the files share one pipe, so each prints under a lock on
-# plan/tests: a passing file's count landed inside a failing file's block
-# (#774).
+# One file of plan/tests, in a unittest run of its own: its count and its
+# slowest test on one line, or all it printed when it fails.  The slowest
+# file sets how long plan/tests take: one test held most of
+# test_pr_evidence.py's time for five days, and each push log named the file
+# alone (#833 retro).  Bash writes its stdout a line at a time, and the files
+# share one pipe, so each prints under a lock on plan/tests: a passing file's
+# count landed inside a failing file's block (#774).
 plan_test() {
-  local out status=0
-  if out="$(python3 -I -m unittest discover -s ../plan/tests -p "$1" 2>&1 </dev/null)"; then
-    out="plan/tests/$1: $(grep '^Ran ' <<<"$out")"
+  local out slowest status=0
+  if out="$(python3 -I -m unittest discover -s ../plan/tests -p "$1" --durations 1 2>&1 </dev/null)"; then
+    slowest="$(sed -n 's/^\([0-9.]*s\) .*(\(.*\))$/, slowest \1 \2/p' <<<"$out" | tail -n 1)"
+    out="plan/tests/$1: $(grep '^Ran ' <<<"$out")$slowest"
   else
     out="plan/tests/$1 failed:"$'\n'"$out"
     status=1

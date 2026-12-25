@@ -8,6 +8,8 @@ the release notes, whose subject is the PHP install, pass that last rule and
 fail every other. An anchor is checked
 against the ids the docs build itself gives the headings (`ui.docs.build`),
 which differ from GitHub's for a dash between words and a repeated heading.
+A path on the list of the files #62 deletes passes in both modes once it is
+gone, up to its listed line count (D171, #831).
 The last test runs the check on the repository's own `docs/`.
 """
 
@@ -36,13 +38,13 @@ Text.
 """
 
 
-def run(*args, root=None):
+def run(*args, root=None, script=SCRIPT):
     # The Python running the tests has the markdown package the build uses.
     env = {"PATH": "/usr/bin:/bin", "CHECK_PATHS_PYTHON": sys.executable}
     if root is not None:
         env["CHECK_PATHS_ROOT"] = str(root)
     return subprocess.run(
-        ["bash", str(SCRIPT), *args],
+        ["bash", str(script), *args],
         capture_output=True,
         text=True,
         env=env,
@@ -252,15 +254,91 @@ def test_an_adr_path_with_a_space_is_still_checked(tmp_path):
     adrs.mkdir()
     (adrs / "0001-a.md").write_text("# A\n\nSee `docs/A Missing File.fodt`.\n")
     shutil.copy(SCRIPT, adrs / "check-paths.sh")
-    result = subprocess.run(
-        ["bash", str(adrs / "check-paths.sh")],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin", "CHECK_PATHS_ROOT": str(tmp_path)},
-        check=False,
-    )
+    result = run(root=tmp_path, script=adrs / "check-paths.sh")
+    assert result.stderr == ""
     assert result.returncode == 1
     assert "MISSING  docs/A Missing File.fodt" in result.stdout
+
+
+# Rows of the list of the files #62 deletes (D171): a line count, a tab, a path.
+# A line is cited in a .txt, which tests/test_php_cite_lines.py reads as no cite.
+LISTED = """\
+3\tinstaller/win/gone.txt
+3\twebsite/gone.php
+1\twebsite/inc/deep/er.inc
+5\twebsite/real.txt
+"""
+
+
+@pytest.fixture(params=["adr", "docs"])
+def cite(request, fixture, tmp_path):
+    """What the check prints about a page that cites `spans`, in the mode that
+    reads its own folder or in --docs."""
+    (tmp_path / "plan").mkdir()
+    (tmp_path / "plan" / "deleted-php-files.tsv").write_text(LISTED)
+    # Not deleted yet, and changed since its row was written.
+    (tmp_path / "website" / "real.txt").write_text("1\n2\n")
+    docs = tmp_path / "docs"
+    copy = shutil.copy(SCRIPT, docs)
+    script, *args = {"adr": [copy], "docs": [SCRIPT, "--docs", docs]}[request.param]
+
+    def check(*spans):
+        (docs / "guide.md").write_text("".join(f"See `{span}`.\n" for span in spans))
+        return run(*args, root=tmp_path, script=script)
+
+    return check
+
+
+@pytest.mark.parametrize(
+    "span",
+    [
+        "website/gone.php",
+        "gone.php",
+        "gone.php/...",
+        "gone.php/info",
+        "installer/win/gone.txt",
+        "installer/win/gone.txt:3",
+        "website/real.txt:2",
+        "website/",
+        "website/inc/",
+        "website/inc/deep/",
+        "website/inc/deep/er.inc",
+    ],
+)
+def test_a_deleted_path_on_the_list_passes(cite, span):
+    result = cite(span)
+    assert result.returncode == 0, result.stdout
+    assert f"ok       {span}\n" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("span", "report"),
+    [
+        ("website/never.php", "MISSING  website/never.php"),
+        ("never.php", "MISSING  never.php"),
+        ("never.php/info", "MISSING  never.php/info"),
+        # Under website/ a bare name is a file of its top folder alone.
+        ("er.inc", "MISSING  er.inc"),
+        ("website/inc/dee/", "MISSING  website/inc/dee/"),
+        ("website/inc/deep/er", "MISSING  website/inc/deep/er"),
+        ("website/gone.php/", "MISSING  website/gone.php/"),
+        ("installer/win/gone.txt:4", "BAD LINE installer/win/gone.txt:4"),
+        ("website/inc/:1", "BAD LINE website/inc/:1"),
+        # The checkout still holds this one, so its own length counts.
+        ("website/real.txt:3", "BAD LINE website/real.txt:3"),
+    ],
+)
+def test_a_path_never_there_or_past_its_listed_count_fails(cite, span, report):
+    result = cite(span)
+    assert result.returncode == 1, result.stdout
+    assert report in result.stdout
+    assert "1 failures" in result.stdout
+
+
+def test_a_listed_count_holds_for_its_own_path_alone(cite):
+    result = cite("installer/win/gone.txt:3", "website/real.txt:3")
+    assert "ok       installer/win/gone.txt:3\n" in result.stdout
+    assert "BAD LINE website/real.txt:3" in result.stdout
 
 
 def test_the_repository_guides_pass():

@@ -269,6 +269,60 @@ def offenders_in(
     return out
 
 
+def reached(place: str, defs: dict[str, tuple[int, str]]) -> list[str]:
+    """The code a `$(...)` runs: its own text, then the body of each function
+    it calls, directly or through another."""
+    left, codes = dict(defs), [place]
+    for code in codes:
+        lines = _code(code)
+        for name in [n for n in left if any(calls(line, n) for line in lines)]:
+            codes.append(left.pop(name)[1])
+    return codes
+
+
+def dropped_listings(text: str, defs: dict[str, tuple[int, str]]) -> list[str]:
+    """Each Docker listing in a `$(...)` of the script, or in a function it
+    reaches, that another command follows whatever the listing's status. Bash
+    turns `set -e` off there and returns the last command's status alone, so
+    such a listing's failure reads as nothing listed: checks.sh's
+    compose_left did (#833 review), and guide-commands.sh's `taken`, whose
+    guard then let the cleanup remove a daemon's own `derbynet` volumes (#833
+    retro).
+
+    It reads steps, not a bash parse, and misses a failure lost after the
+    listing's own text: by a caller that drops the status (`local x=$(...)`,
+    a script with no `set -e`, a command after the function's call), by a
+    last `|| true`, and by a command after the whole `if` or `case` whose
+    branch the listing ends. It reads no other tool's listing."""
+    listing = re.compile(
+        r"(?:(?:\{|then|do|else)\s+)?docker\s+(?:compose\s+(?:-\S+\s+(?:[^-\s]\S*\s+)??)*)?"
+        r"(?:ps|images|(?:(?!compose\b)\w+\s+)?ls)\b"
+    )
+    # What closes a block and runs nothing: `then docker ps; fi` ends on `ps`.
+    closers = {"", "}", "fi", "done", "esac"}
+    # What hands on the status before it, or starts another branch.
+    kept = re.compile(r"(?:return|exit)(?:\s+\$\?)?$|(?:else|elif)\b|[^\s()]+\)")
+    # A `||` that reads the status, not one that drops it.
+    handled = re.compile(r"\|\|(?!\s*(?:true|:)(?:\s|$))")
+    out = []
+    for _, line in logical_lines(text):
+        for place in substitutions(line):
+            for code in reached(place, defs):
+                steps = [
+                    step.strip()
+                    for each in _code(unquoted(code.replace('"$?"', "$?")))
+                    for step in each.split(";")
+                    if step.strip() not in closers
+                ]
+                out += [
+                    step
+                    for step, after in zip(steps, steps[1:], strict=False)
+                    if any(listing.match(part.strip()) for part in step.split("&&"))
+                    if not handled.search(step) and not kept.match(after)
+                ]
+    return list(dict.fromkeys(out))
+
+
 def sourced_definitions(path: Path, text: str, by_name: dict[str, Path]) -> dict:
     defs = {}
     for name in SOURCE.findall(text):
@@ -299,6 +353,26 @@ def test_no_function_that_records_state_runs_in_a_subshell():
         "each function below sets a global or a trap and is called in $(...), "
         "backquotes or a pipeline, where the change is lost; call it bare and "
         "read the global it sets:\n" + "\n".join(found)
+    )
+
+
+def scripts_dropping_a_listing() -> list[str]:
+    files = shell_files()
+    by_name = {path.name: path for path in reversed(files)}
+    return [
+        f"{path.relative_to(ROOT)}: {listing}"
+        for path in files
+        for text in [path.read_text(encoding="utf-8", errors="replace")]
+        for listing in dropped_listings(text, sourced_definitions(path, text, by_name))
+    ]
+
+
+def test_no_docker_listing_in_a_subshell_loses_its_failure():
+    found = scripts_dropping_a_listing()
+    assert found == [], (
+        "each Docker listing below runs in $(...) before another command, so its "
+        "failure is lost and reads as nothing listed; join them with `&&`:\n"
+        + "\n".join(found)
     )
 
 
@@ -443,6 +517,79 @@ curl x | check
     assert offenders_in(text, functions(text)) == []
 
 
+def test_a_listing_another_command_follows_is_found():
+    """checks.sh's compose_left as #833's review read it: only the last
+    listing's status is the function's."""
+    text = """\
+compose_left() {
+    local of="label=$1"
+    docker ps -a --filter "$of"
+    docker volume ls --filter "$of"
+    docker network ls --filter "$of"
+}
+left="$(compose_left p)"
+"""
+    lost = dropped_listings(text, functions(text))
+    kinds = [step.split(" --")[0] for step in lost]
+    assert kinds == ["docker ps -a", "docker volume ls"]
+
+
+@pytest.mark.parametrize(
+    ("text", "lost"),
+    [
+        ("x=$(docker ps -q; docker volume ls -q)", ["docker ps -q"]),
+        ("x=$(docker container ls; echo)", ["docker container ls"]),
+        ("x=$(docker images -q; echo)", ["docker images -q"]),
+        ("x=$(docker network ls | sort; echo)", ["docker network ls | sort"]),
+        ("x=$(if a; then docker ps; fi; echo)", ["then docker ps"]),
+        ("x=$(if a; then b; else docker ps; fi; echo)", ["else docker ps"]),
+        ("x=$(for i in 1; do docker ps; done; echo)", ["do docker ps"]),
+        ("f() {\n    { docker ps\n    } | sort\n}\nx=$(f)", ["{ docker ps"]),
+        ("x=$(docker ps -q && a; b)", ["docker ps -q && a"]),
+        ("x=$(true && docker ps -q; b)", ["true && docker ps -q"]),
+        ("x=$(docker ps -q || true; b)", ["docker ps -q || true"]),
+        ("x=$(docker ps -q || :; b)", ["docker ps -q || :"]),
+        ("x=$(docker compose ps -q; b)", ["docker compose ps -q"]),
+        (
+            "x=$(docker compose -p a --profile b ps -q; b)",
+            ["docker compose -p a --profile b ps -q"],
+        ),
+        # Reached through another function, or through two.
+        ("g() {\n    docker ps\n    b\n}\nf() {\n    g\n}\nx=$(f)", ["docker ps"]),
+        (
+            "h() {\n    docker ps\n    b\n}\ng() { h; }\nf() { g; }\nx=$(f)",
+            ["docker ps"],
+        ),
+        ("f() {\n    docker ps\n    return 0\n}\nx=$(f)", ["docker ps"]),
+        ("f() {\n    docker ps\n    b\n    return\n}\nx=$(f)", ["docker ps"]),
+        # Each status is read: joined, followed by its own `||`, or the last.
+        ("x=$(docker ps -q && docker volume ls -q)", []),
+        ("x=$(docker ps -q || exit; docker volume ls -q)", []),
+        ("x=$(docker ps -q;)", []),
+        ("f() {\n    if a; then\n        docker ps\n    fi\n}\nx=$(f)", []),
+        ("x=$(for i in 1; do docker ps; done)", []),
+        ("f() {\n    { docker ps\n    }\n}\nx=$(f)", []),
+        ("f() {\n    case a in a)\n    docker ps ;;\n    esac\n}\nx=$(f)", []),
+        # What follows hands on the listing's status, or is another branch.
+        ("f() {\n    docker ps\n    return\n}\nx=$(f)", []),
+        ("f() {\n    docker ps\n    return $?\n}\nx=$(f)", []),
+        ('x=$(docker ps; exit "$?")', []),
+        ("x=$(if a; then docker ps; exit; fi; docker volume ls)", []),
+        ("x=$(if a; then docker ps; else docker volume ls; fi)", []),
+        ("x=$(if a; then docker ps; elif b; then docker volume ls; fi)", []),
+        ("f() {\ncase a in\na) docker ps ;;\n*) b ;;\nesac\n}\nx=$(f)", []),
+        ("f() {\ncase a in\na)\ndocker ps ;;\n*) b ;;\nesac\n}\nx=$(f)", []),
+        # No listing, and a function no `$(...)` calls.
+        ("x=$(docker compose exec -T a ls; b)", []),
+        ("f() { f; }\nx=$(f)", []),
+        ("x=$(docker rm -f a; echo)", []),
+        ("f() {\n    docker ps\n    echo\n}\nf\nx=$(g)", []),
+    ],
+)
+def test_a_listing_in_a_substitution_is_read_to_its_status(text, lost):
+    assert dropped_listings(text, functions(text)) == lost
+
+
 def test_a_function_from_a_sourced_library_is_read(tmp_path):
     lib = tmp_path / "common.sh"
     lib.write_text('remember() { SEEN+=("$1"); }\n')
@@ -458,9 +605,12 @@ def test_the_sweep_reads_each_shell_file_and_its_library(tmp_path, monkeypatch):
     (tmp_path / "lib.sh").write_text('remember() { SEEN+=("$1"); }\n')
     (tmp_path / "a.sh").write_text('. "$(dirname "$0")/lib.sh"\nid="$(remember x)"\n')
     (tmp_path / "b.sh").write_text("source missing.sh\nid=$(other)\n")
+    (tmp_path / "c.sh").write_text("held() {\n    docker ps\n    echo\n}\n")
+    (tmp_path / "d.sh").write_text(". ./c.sh\nx=$(held)\n")
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "shell_files", lambda: sorted(tmp_path.glob("*.sh")))
     assert module.offenders() == ["a.sh:2: remember sets SEEN+="]
+    assert module.scripts_dropping_a_listing() == ["d.sh: docker ps"]
 
 
 @pytest.mark.parametrize(

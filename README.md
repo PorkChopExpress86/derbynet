@@ -275,14 +275,15 @@ You need Docker (Docker Desktop on a Mac or Windows) and nothing else.
 
 2. Edit the code. `server/` is mounted read-only over the image's copy, so
    gunicorn restarts its workers after a Python or template edit
-   (`GUNICORN_RELOAD=1`), and the next page load shows it. Static files
-   (CSS and JavaScript) are collected when the image is built, so rerun the
-   command above with `--build` after changing them, and after a change to
-   `server/uv.lock`.
+   (`GUNICORN_RELOAD=1`), and a page loaded a few seconds later shows it.
+   Static files (CSS and JavaScript) are collected when the image is built, so
+   rerun the command above with `--build` after changing them, and after a
+   change to `server/uv.lock`.
 
 3. Your data stays in the `image-data` volume between runs, as a race's does
    in its data volume. `docker compose -f server/compose.yaml --profile image
-   down -v` deletes it.
+   down -v` deletes it. It also removes the PHP server and the `runserver`
+   that the same file runs, with their data.
 
 The same `server/compose.yaml` also runs the PHP server and Django's
 `runserver` side by side (`server/README.md`, "Run both servers").

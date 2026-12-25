@@ -634,8 +634,11 @@ def test_no_path_leaves_the_collected_folder(client, two_roots, path):
 
 def test_the_legacy_files_are_copies_of_website():
     """The copies the browser timer loads match website/ until #4 deletes it."""
-    if not WEBSITE.exists():
-        pytest.skip("website/ is gone")
+    if not (WEBSITE / "index.php").exists():
+        pytest.skip(
+            "website/ is gone (#62); test_the_legacy_files_are_served_at_their_paths"
+            " stays"
+        )
     generated = ("js/timer/", "css/timer.css")
     copies = [
         p
@@ -782,6 +785,8 @@ def test_the_legacy_timer_page_reference_is_gone_from_the_puppeteer_list():
     """The Playwright test of /timer.php replaces its load in
     all-pages-test.js."""
     source = Path(timer_build.REPO / "testing" / "puppeteer" / "all-pages-test.js")
+    if not source.exists():
+        pytest.skip("testing/puppeteer/ is gone (#62), and its list with it")
     assert '"timer.php"' not in source.read_text()
 
 

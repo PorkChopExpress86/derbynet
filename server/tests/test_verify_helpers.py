@@ -500,6 +500,23 @@ def test_cleanup_fails_naming_what_is_left(repo):
     )
 
 
+@pytest.mark.parametrize(
+    "listing", ["ps -aq", "volume ls", "network ls", "images --format"]
+)
+def test_cleanup_fails_when_docker_does_not_list_a_kind(repo, listing):
+    """A listing that failed read as nothing left, and the cleanup said it
+    had cleaned (#833 retro)."""
+    pid(repo, 41)
+    docker = repo.parent / "bin" / "docker"
+    first, rest = docker.read_text().split("\n", 1)
+    docker.write_text(f'{first}\n[ "$1 $2" != "{listing}" ] || exit 1\n{rest}')
+    result, _ = helper(repo, "cleanup")
+
+    assert result.returncode == 1, result.stdout
+    assert "FAIL docker did not list what verify-v1 left" in result.stderr
+    assert "cleaned" not in result.stdout
+
+
 def tailscale(repo, status):
     path = repo.parent / "bin" / "tailscale"
     path.write_text(

@@ -21,6 +21,7 @@ TOOLS = {
     'ci-load': [],
     'ci-suites': ['--gh'],
     'commit-closes': ['--gh'],
+    'deleted-php-files': [],
     'pr-evidence': ['--gh'],
     'pr-overlap': ['--gh', '--git-write'],
     'ticket-overlap': ['--gh'],

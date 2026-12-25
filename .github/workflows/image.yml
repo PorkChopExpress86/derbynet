@@ -17,8 +17,11 @@ name: image
 # - arm64: the same suite against the archive's arm64 image, run natively on
 #   GitHub's ubuntu-24.04-arm runner.
 # - checks: every check of server/docker/ci/checks.sh (its header lists
-#   them), backup, upgrade, and the phone check, Chromium in phone mode over
-#   https://<LAN IP>/ through compose.yaml's Caddy (D88, D107).
+#   them) but readme-develop, with backup, upgrade, and the phone check,
+#   Chromium in phone mode over https://<LAN IP>/ through compose.yaml's
+#   Caddy (D88, D107).
+# - develop: README.md's "Developing locally", followed as written by
+#   checks.sh readme-develop on a runner with nothing but the checkout (#833).
 # - publish: on a release tag only, the archive to
 #   ghcr.io/porkchopexpress86/derbynet_server with the repository's
 #   GITHUB_TOKEN (D89), and `latest` for a release that is not a prerelease
@@ -45,6 +48,7 @@ on:
       - docs/img/**
       # The Compose example checks.sh readme-compose runs as written (D107,
       # as amended by D167: HTTPS on the LAN address past a runner's proxy).
+      # The "Developing locally" section checks.sh readme-develop follows.
       - README.md
       # The apt mirror fallback the setup steps run (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
@@ -66,6 +70,7 @@ on:
       - docs/img/**
       # The Compose example checks.sh readme-compose runs as written (D107,
       # as amended by D167: HTTPS on the LAN address past a runner's proxy).
+      # The "Developing locally" section checks.sh readme-develop follows.
       - README.md
       # The apt mirror fallback the setup steps run (test_workflow_paths.py).
       - .github/ubuntu-mirror.sh
@@ -458,6 +463,20 @@ jobs:
           server/docker/ci/guide-commands.sh compose-env compose-start
           postgres backup-compose restore plain-http time-zone backup-plain
           upgrade https-upgrade proxies import-plain import-compose
+
+  # README.md's "Developing locally" as a developer on a clean Linux computer
+  # follows it (#833, D176).  It has a runner of its own, waits for no other
+  # job and loads no image, since the section says that Docker is all a
+  # developer needs and its first command builds the image.
+  develop:
+    name: README's Developing locally (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The section's commands, run as written, and an edit of a template and of a Python file
+        run: server/docker/ci/checks.sh readme-develop
 
   phone:
     name: phone check (Chromium 390x844 over HTTPS)
