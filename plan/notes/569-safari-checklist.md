@@ -32,6 +32,7 @@ Each path says what Chromium's test asserts, so the same thing is looked for on 
    - The sheet fits the screen with no sideways scroll.
    - Pick a photo from the library. The crop sheet opens, Crop works, the racer shows a car thumbnail and is checked in.
    - Try a photo over 8 MB. It uploads (downscaled in the browser).
+   - Tap "Take car photo" and take one photo of a car with the phone held upright, then one for another racer with the phone held sideways (#865). Each shows upright in the crop sheet, and again in the list after "Crop". It is wrong if the car lies on its side or stands on its head, or if it looks squeezed: its wheels are no longer round. No run here has shown how a real Safari scales a turned photo.
 2. **Replay and replay camera over plain HTTP** (`test_replay.py::test_plain_http_away_from_localhost_links_to_https`, both `/replay/` and `/replay/camera/`). Open each page.
    - A warning reads "Access to cameras is blocked."
    - Its link goes to `https://<host>/replay/` or `https://<host>/replay/camera/`, no port. Tap it and the page loads over HTTPS.
