@@ -1252,19 +1252,30 @@ develop_loads() {
     }
 }
 
+# develop_settle <url>: readies every gunicorn worker for a save of a file
+# that the page is made from, so that the one save has to show.
+# A worker that has not served the page yet reads the saved file even without
+# GUNICORN_RELOAD, so 200 parallel loads reach every worker (#833).  And a
+# worker misses a save made between its load of a Python file and its
+# reloader's first look at it, up to a second later (check_reload), so no
+# load is sent for DEVELOP_QUIET_SECONDS (#859).
+develop_settle() {
+    in_develop 'seq 200 | xargs -P 40 -I{} curl -m 120 -fsSL -o /dev/null "$1"' "$1" \
+        || fail "one of 200 parallel loads of $1 failed"
+    say "200 parallel loads reached every worker; now none for $DEVELOP_QUIET_SECONDS s"
+    sleep "$DEVELOP_QUIET_SECONDS"
+}
+
 # develop_edit <url> <up log> <file> <text>: edits <text>, which the page
 # shows, in <file> of the copy of the checkout, waits until the page shows the
-# edit, and puts the file back.
-# A gunicorn worker that has not served the page yet reads the edited file
-# even without GUNICORN_RELOAD, so 200 parallel loads reach every worker
-# first, and an edit counts as shown once 40 loads in a row show it (#833).
+# edit, which counts once 40 loads in a row show it (#833), and puts the file
+# back.
 develop_edit() {
     local url="$1" log="$2" file="$RUNNER_TEMP_DIR/develop/$3" old="$4<" new="$4, edited<" lines
     grep -qF "$4" "$file" || fail "$3 no longer holds \"$4\", which this check edits"
-    say "$3: the page before the edit, once 200 parallel loads reached every worker"
-    in_develop 'seq 200 | xargs -P 40 -I{} curl -m 120 -fsSL -o /dev/null "$1"' "$url" \
-        || fail "one of 200 parallel loads of $url failed"
+    say "$3: the page before the edit"
     develop_loads "$url" "$log" 1 "$old" "$new" "$url does not show \"$4\" before the edit"
+    develop_settle "$url"
     lines="$(wc -l < "$log")"
     cp "$file" "$RUNNER_TEMP_DIR/develop-before"
     sed -i "s/$4/$4, edited/" "$file"
@@ -1273,6 +1284,7 @@ develop_edit() {
 without a rebuild, but $3's edit never showed in 40 loads in a row"
     say "the server's log since the edit, but its requests"
     tail -n "+$((lines + 1))" "$log" | grep -v '"GET /' || true
+    develop_settle "$url"
     cp "$RUNNER_TEMP_DIR/develop-before" "$file"
     say "$3 is put back"
     develop_loads "$url" "$log" 40 "$old" "$new" "$url still shows the edit of $3, which is put back"
@@ -1288,15 +1300,18 @@ without a rebuild, but $3's edit never showed in 40 loads in a row"
 # DERBYNET_IMAGE_HTTP_PORT, a free port unless the caller sets it.
 # DEVELOP_START_SECONDS (1500) bounds the wait for the first answer, which
 # holds the whole image build, and leaves room for the rest of the check in
-# the 40 min of image.yml's job; DEVELOP_SECONDS is develop_loads's.
+# the 40 min of image.yml's job; DEVELOP_SECONDS is develop_loads's, and
+# DEVELOP_QUIET_SECONDS (5) develop_settle's.
 check_readme_develop() {
     local work="$RUNNER_TEMP_DIR/develop" log="$RUNNER_TEMP_DIR/develop-up.log" project=server
     local as=(env -u COMPOSE_PROJECT_NAME -u DERBYNET_IMAGE_HTTP_PORT) found start remove address url began left container
     DEVELOP_START_SECONDS="${DEVELOP_START_SECONDS:-1500}"
     DEVELOP_SECONDS="${DEVELOP_SECONDS:-120}"
-    [[ $DEVELOP_START_SECONDS =~ ^[1-9][0-9]*$ && $DEVELOP_SECONDS =~ ^[1-9][0-9]*$ ]] \
-        || fail "DEVELOP_START_SECONDS and DEVELOP_SECONDS take whole seconds," \
-            "not '$DEVELOP_START_SECONDS' and '$DEVELOP_SECONDS'"
+    DEVELOP_QUIET_SECONDS="${DEVELOP_QUIET_SECONDS:-5}"
+    [[ $DEVELOP_START_SECONDS =~ ^[1-9][0-9]*$ && $DEVELOP_SECONDS =~ ^[1-9][0-9]*$ \
+        && $DEVELOP_QUIET_SECONDS =~ ^[1-9][0-9]*$ ]] \
+        || fail "DEVELOP_START_SECONDS, DEVELOP_SECONDS and DEVELOP_QUIET_SECONDS take whole seconds," \
+            "not '$DEVELOP_START_SECONDS', '$DEVELOP_SECONDS' and '$DEVELOP_QUIET_SECONDS'"
     if [ "${GITHUB_ACTIONS:-}" != true ]; then
         project="$PREFIX-develop"
         as=(env COMPOSE_PROJECT_NAME="$project"
