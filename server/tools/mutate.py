@@ -105,7 +105,8 @@ a file (#763 retro).
 on branches no test reached; the listing's every condition and operand,
 each made true and made false, is what "each condition is mutated" means
 (#336 retro). It prints a row per mutant as it runs (`KILLED` with
-pytest's short summary lines, the test and the error that killed it,
+pytest's short summary lines, the test and the error that killed it, and the
+statement of the test it failed at,
 `SURVIVED`, or `REFUSED` or `ERROR` with pytest's last lines), then the
 count of each in its tally line (`0 listed: none for the diff, so the round
 is hand mutants` when none is listed, #519 retro, and `0 listed: none in
@@ -149,7 +150,9 @@ FILE is TOML, and its paths are relative to the folder mutate.py runs in. A
 `'...'` takes a backslash as it is, and `'''...'''` a quote and more lines too.
 `expect = 'pass'` in a table makes it a should-pass mutant. Every mutant is
 checked before the first run: each one that cannot run is named at once, or
-`all N mutants can run` is printed. Then come --listed's rows, each with the
+`all N mutants can run` is printed; `--check` stops there, runs no test and
+needs no turn at a lock, where #842 waited 26 min to be told that a mutant did
+not parse. Then come --listed's rows, each with the
 mutant's name, its tally and its exit status; a round with a should-pass
 mutant counts PASSED and BROKE too, and a BROKE one exits 1. #825 ran 131
 hand mutants, each in a call and a container of its own, for 27 of its 118
@@ -755,6 +758,21 @@ def killed_by(output: str) -> list[str]:
     return summary_lines(output, "FAILED ", "ERROR ")
 
 
+def failed_statement(output: str) -> list[str]:
+    """The statement of the test that pytest's first failure stopped at, and,
+    where the short summary cut its message at the terminal's width, the first
+    line of that message whole. #845's and #846's mutants were each run again
+    alone to read which assert had failed (the joint retro of #815 to #850)."""
+    failures = FAILURES.search(output)
+    if failures is None:
+        return []
+    lines = output[failures.end() :].splitlines()
+    shown = [line for line in lines if line.startswith(">")][:1]
+    if any(line.endswith("...") for line in killed_by(output)):
+        shown += [line for line in lines if line.startswith("E  ")][:1]
+    return [f"{line[0]} {line[1:].strip()}" for line in shown]
+
+
 def summary_lines(output: str, *starts: str) -> list[str]:
     """The lines of pytest's short test summary that start with `starts`."""
     lines = output.splitlines()
@@ -1040,10 +1058,10 @@ ROW = re.compile(r"^(KILLED|SURVIVED|REFUSED|ERROR|PASSED|BROKE) ")
 
 
 def _copy(root: Path, copy: Path) -> None:
-    """Checks HEAD out at `copy`, a linked worktree, with the work tree's
-    changes from HEAD, staged or not, in its index and files, and the
-    untracked files git does not ignore: the tree under test, each file of
-    it clean."""
+    """Checks the HEAD of the work tree at `root` out at `copy`, a linked
+    worktree, with that tree's changes from HEAD, staged or not, in its index
+    and files, and the untracked files git does not ignore: the tree under
+    test, each file of it clean."""
     git = ["git", "-C", root]
     subprocess.run([*git, "worktree", "add", "-q", "--detach", copy], check=True)
     diff = subprocess.run(
@@ -1106,7 +1124,10 @@ def _in_copies(args, root: Path, found: list, left: int) -> int:
             (folder / "hand.toml").write_text(args.hand_text)
         for j in range(jobs):
             copies.append(folder / f"copy{j}")
-            _copy(root, copies[-1])
+            # From the first copy, which no commit moves: #818's commit landed
+            # between two copies, and the later one, made from the new HEAD,
+            # refused its mutants (the joint retro of #815 to #850).
+            _copy(copies[0] if j else root, copies[-1])
         for j, copy in enumerate(copies):
             command = [sys.executable, str(Path(__file__).resolve())]
             command += ["--shard", f"{j}/{jobs}"]
@@ -1296,6 +1317,9 @@ def hand(args) -> int:
             file=sys.stderr,
         )
         return REFUSED
+    if args.check:
+        print(f"all {len(found)} mutants can run; --check ran none")
+        return 0
     if args.shard:
         j, jobs = args.shard
         found = found[j::jobs]
@@ -1422,6 +1446,8 @@ def _round(args, root: Path, runs: list, skipped: int) -> int:
                     # Only a failed run has a short summary: a KILLED one.
                     for line in killed_by(output):
                         print(f"    {line}")
+                    for line in failed_statement(output):
+                        print(f"      {line}")
         except (SystemExit, Changed) as stop:
             left = found[len(rows) :]
             if isinstance(stop, Changed):
@@ -1569,6 +1595,11 @@ def _main(argv: list[str] | None) -> int:
         metavar="FILE",
         help="every mutant FILE, a TOML file, gives",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="with --hand, name each mutant that cannot run, and run none",
+    )
     parser.add_argument("--base", default="origin/master", help="with --listed")
     parser.add_argument(
         "--jobs",
@@ -1592,6 +1623,8 @@ def _main(argv: list[str] | None) -> int:
         # mutant hung a loop: 900 s passed before the round was stopped, all
         # 44 not run. A listed mutant's tests take seconds (#580 retro).
         args.timeout = LISTED_TIMEOUT if args.listed or args.hand else 900
+    if args.check and not args.hand:
+        parser.error("--check is for --hand")
     if args.listed or args.hand:
         if args.old is not None or args.new is not None or args.expect != "fail":
             mode = "--hand" if args.hand else "--listed"

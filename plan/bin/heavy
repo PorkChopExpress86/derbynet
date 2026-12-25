@@ -1,0 +1,110 @@
+#!/bin/bash
+# plan/bin/heavy KIND COMMAND [ARGUMENT ...]: runs COMMAND in its turn among the
+# heavy steps of tickets built side by side on one computer.
+# plan/bin/heavy KIND --lines FILE: one turn for every line of FILE.
+#
+#   short  a step of up to 3 minutes: source-checks.sh --quick, one mutant, a
+#          cached build. A lane of its own, one at a time; a longer one is
+#          named at its end, and goes under `any` from then on
+#   any    an image build, source-checks.sh, a mutate round, a whole suite: two
+#          at a time, first come, first served
+#   push   a `git push` with its hook: a lane of its own, or a free `any` slot
+#   load   a command that takes the repo's load lock (dev.sh --lock,
+#          pytest-under-load.sh, hold-load-lock.sh). The other kinds refuse one
+#          they can see, since it would hold a slot while it waits for that lock
+#   both   a flake ticket's repeats under load: alone. From the moment it
+#          waits, no turn starts, so the others drain
+#
+# No turn is needed for ruff, `uv sync`, a few pytest files with no browser and
+# at most 4 workers, docstring_claims.py, pr-evidence, affected-tests or
+# `mutate.py --hand FILE --check`.
+#
+# --lines runs each line with bash, in this folder, with no stdin, goes on past
+# one that fails, prints `heavy: exit N after Ss: LINE` for each as it ends, and
+# exits with the first exit that is not 0. `plan/bin/affected-tests --commands`
+# prints such lines; run them under `load` when one takes the load lock. #815's
+# script queued again for each of 29 files, and lost 47 min. A blank line and
+# one that starts with # are passed over.
+#
+# A turn inside a turn is refused, for it can wait on its own holder. One
+# worktree takes one turn at a time: a mutant, an edit or a commit in one turn
+# spoils a test or a build in the other. COMMAND gets no copy of the locks, so
+# nothing it leaves running holds them. The exit is COMMAND's, or 2 for a
+# refusal, which runs nothing.
+#
+# Thirteen tickets of 2026-12-24 and 25 shared one computer, and logged 124
+# waits over 5 s for an `any` turn: 92,485 s in all, 92 of them over 5 minutes,
+# steps of 16 to 141 s among them (the joint retro of #815 to #850).
+set -euo pipefail
+
+refuse() { echo "heavy: refused: $*" >&2; exit 2; }
+usage='usage: plan/bin/heavy short|any|push|load|both COMMAND [ARGUMENT ...] | --lines FILE'
+kind=${1-}
+case $kind in
+  short | any | push | load | both) shift ;;
+  *) refuse "the kind comes first, not '$kind'; $usage" ;;
+esac
+[ $# -gt 0 ] || refuse "no command; $usage"
+[ -z "${DERBYNET_HEAVY-}" ] ||
+  refuse "already in a turn of kind $DERBYNET_HEAVY: run the command itself, with no plan/bin/heavy"
+
+limit=${DERBYNET_HEAVY_SHORT:-180}
+case $limit in
+  '' | *[!0-9]* | 0?*) refuse "DERBYNET_HEAVY_SHORT takes whole seconds, not '$limit'" ;;
+esac
+lines=("$*")
+listed=
+if [ "$1" = --lines ]; then
+  [ $# = 2 ] || refuse "--lines takes one FILE; $usage"
+  [ -r "$2" ] || refuse "--lines: cannot read $2"
+  mapfile -t lines < <(sed -E '/^[[:space:]]*(#|$)/d' "$2")
+  [ ${#lines[@]} -gt 0 ] || refuse "--lines: $2 holds no command"
+  listed=1
+fi
+case $kind in
+  short | any | push)
+    for line in "${lines[@]}"; do
+      if [[ " $line " =~ (dev\.sh\ (.*\ )?--lock\ |pytest-under-load\.sh|hold-load-lock\.sh) ]]; then
+        refuse "this takes the load lock, so its kind is load (or both): $line"
+      fi
+    done ;;
+esac
+
+dir=${DERBYNET_HEAVY_DIR:-$HOME/.cache/derbynet-drafts}
+mkdir -p "$dir"
+exec 4>>"$dir/heavy-short.lock" 5>>"$dir/heavy-line.lock" 6>>"$dir/heavy-C.lock" \
+     7>>"$dir/heavy-both.lock" 8>>"$dir/heavy-A.lock" 9>>"$dir/heavy-B.lock"
+poll=${DERBYNET_HEAVY_POLL:-1}
+# True when no `both` waits or runs.
+open() { flock -n -s 7 && flock -u 7; }
+case $kind in
+  short) until open && flock -n 4; do sleep "$poll"; done ;;
+  push) until open && { flock -n 6 || flock -n 8 || flock -n 9; }; do sleep "$poll"; done ;;
+  any)
+    flock 5
+    until open && { flock -n 8 || flock -n 9; }; do sleep "$poll"; done
+    flock -u 5 ;;
+  load) until open && flock -n 9; do sleep "$poll"; done ;;
+  both) flock 7; flock 9; flock 8; flock 6; flock 4 ;;
+esac
+echo "heavy: $kind after ${SECONDS}s" >&2
+
+export DERBYNET_HEAVY=$kind
+began=$SECONDS
+status=0
+if [ -n "$listed" ]; then
+  for line in "${lines[@]}"; do
+    start=$SECONDS
+    code=0
+    bash -c "$line" </dev/null 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || code=$?
+    echo "heavy: exit $code after $((SECONDS - start))s: $line" >&2
+    [ "$status" != 0 ] || status=$code
+  done
+else
+  "$@" 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || status=$?
+fi
+took=$((SECONDS - began))
+if [ "$kind" = short ] && [ "$took" -gt "$limit" ]; then
+  echo "heavy: that took ${took}s, past a short step's ${limit}s: run it under any next time" >&2
+fi
+exit "$status"

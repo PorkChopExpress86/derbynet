@@ -4934,6 +4934,33 @@ class RealTree(unittest.TestCase):
         self.assertIn('media/tests/test_faces.py', targets('testing/data/headshots/Cub-0033.jpg'))
         self.assertIn('tests/test_transcript_diff_live.py', targets('testing/README.md'))
 
+    def test_a_test_file_maps_to_the_checks_that_read_every_test(self):
+        """#822 and #850 learned of a tuple assert, and of a module that reads
+        the source and is not listed, from a whole --quick after a wait at the
+        lock: the report prints those checks alone, first (the joint retro of
+        #815 to #850)."""
+        out = run('server/racing/tests/test_playlist.py',
+                  'server/ui/tests/browser/test_vote.py', root=REPO)
+        checks = 'tests/test_php_cite_lines.py tests/test_source_checks.py tests/test_tuple_asserts.py'
+        self.assertIn(f'  tools/dev.sh uv run pytest -q -n 4 {checks}\n'
+                      '  tools/dev.sh tools/source-checks.sh --quick\n', out)
+        self.assertNotIn(checks, commands(out))
+
+    def test_the_first_checks_leave_out_the_slow_one_quick_leaves_out(self):
+        out = run('server/tools/pytest-under-load.sh', root=REPO)
+        first = out.split('First, ', 1)[1].split('source-checks.sh --quick\n')[0]
+        self.assertIn('uv run pytest -q -n 4 ', first)
+        self.assertNotIn('test_pytest_under_load.py', first)
+
+    def test_the_guides_command_list_maps_to_the_check_that_reads_it(self):
+        """#826's diff of two docs files ran all of server/tests for it, and
+        waited 825 s and 35 min for the turns (the joint retro of #815 to
+        #850)."""
+        out = run('server/docs/guide-commands.tsv', root=REPO)
+        self.assertNotIn('[fallback]', out)
+        self.assertIn('      tests/test_guide_commands.py\n', out)
+        self.assertNotIn('uv run pytest -n auto', commands(out))
+
     def test_a_browser_test_maps_the_testing_files_it_opens(self):
         """#470: the pairs the runtime oracle (tools/opens_oracle.py) saw a
         browser test read through a helper it imports: test_dashboard.py and

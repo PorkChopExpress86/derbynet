@@ -17,6 +17,8 @@ and `()`, `(a,)` and `(a, b) in pairs` are left alone.
 import ast
 from pathlib import Path
 
+from tests.file_kinds import server_tests
+
 SERVER = Path(__file__).resolve().parent.parent
 
 # Each test file whose tuple asserts predate this check, with how many it
@@ -172,9 +174,7 @@ def tuple_asserts(source: str) -> list[int]:
 
 def counts() -> dict[str, list[int]]:
     found = {}
-    for path in sorted(SERVER.rglob("test_*.py")):
-        if ".venv" in path.relative_to(SERVER).parts:
-            continue
+    for path in server_tests():
         if lines := tuple_asserts(path.read_text(encoding="utf-8")):
             found[path.relative_to(SERVER).as_posix()] = lines
     return found

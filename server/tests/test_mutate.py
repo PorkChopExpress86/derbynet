@@ -1113,13 +1113,15 @@ def test_listed_names_the_test_and_error_under_each_killed_row(project):
     commit(project, MODULE + PICK, PICK_TESTS)
     run = listed(project, "test_mod.py::test_pick")
     lines = run.stdout.splitlines()
-    assert lines[:2] == [
+    assert lines[:3] == [
         "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  True",
         "    FAILED test_mod.py::test_pick - assert 1 == 0",
+        "      > assert pick(0, 1) == 0",
     ], run.stdout
-    assert lines[2:4] == [
+    assert lines[3:6] == [
         "KILLED    mod.py:10  condition  0 < a and 0 < b  ->  False",
         "    FAILED test_mod.py::test_pick - assert 0 == 1",
+        "      > assert pick(1, 1) == 1",
     ], run.stdout
     survivor = lines.index("SURVIVED  mod.py:10  operand  0 < b  ->  True")
     assert not lines[survivor + 1].startswith(" "), run.stdout
@@ -1482,6 +1484,38 @@ def test_listed_jobs_run_the_tree_as_it_is_with_its_changes(project):
     assert worktrees(project) == [project]
 
 
+def test_a_commit_while_the_copies_are_made_leaves_them_alike(
+    project, monkeypatch, capsys
+):
+    """#818's commit landed between two copies: the later one was made from the
+    new HEAD, and refused its four mutants (the joint retro of #815 to #850).
+    Here the commit takes `pick()` out of mod.py and untracked case.py away."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    (project / "case.py").write_text("CASE = (1, 0)\n")
+    with (project / "test_mod.py").open("a") as tests:
+        tests.write("    from case import CASE\n    assert pick(*CASE) == 0\n")
+    from tools import mutate as tool
+
+    monkeypatch.chdir(project)
+    for name in TOOL_UNSET:
+        monkeypatch.delenv(name, raising=False)
+    copy, made = tool._copy, []
+
+    def then_commit(source, target):
+        copy(source, target)
+        if not made:
+            (project / "case.py").unlink()
+            commit(project, MODULE)
+        made.append(target)
+
+    monkeypatch.setattr(tool, "_copy", then_commit)
+    args = ["--listed", "--base", "HEAD~1", "--jobs", "2", "--"]
+    args += ["-p", "no:cacheprovider", "test_mod.py::test_pick"]
+    assert tool._main(args) == 0
+    assert len(made) == 2
+    assert "6 listed: 6 KILLED, 0 SURVIVED, 0 REFUSED" in capsys.readouterr().out
+
+
 def test_listed_jobs_point_an_absolute_path_into_each_copy(project):
     """A test or a --file named by its path in the tree would run the tree,
     which holds no mutant: each mutant would read SURVIVED, or the copy
@@ -1548,6 +1582,7 @@ def test_a_stopped_listed_jobs_run_removes_its_copies_and_names_what_it_left(pro
             "--jobs is for",
         ),
         (["--listed", "--jobs", "0"], "--jobs takes a count of 1 or more"),
+        (["--listed", "--check"], "--check is for --hand"),
         (["--hand", "h.toml"], "--hand takes no --listed, --file or tests"),
         (["--hand", "h.toml", "--old", "a"], "--hand takes no --old"),
     ],
@@ -1632,10 +1667,12 @@ def test_hand_runs_each_mutant_of_its_file_against_its_own_tests(
         "all 3 mutants can run",
         "KILLED    mod.py:10  a's bound  0 < a and  ->  1 < a and",
         "    FAILED test_mod.py::test_pick - assert 0 == 1",
+        "      > assert pick(1, 1) == 1",
         "SURVIVED  mod.py:5  one more  def twice(): return 1 + 1  ->"
         "  def twice():     return 1 + 2 ",
         "KILLED    mod.py:10  b's bound  0 < b:  ->  1 < b:",
         "    FAILED test_mod.py::test_pick - assert 0 == 1",
+        "      > assert pick(1, 1) == 1",
         "3 listed: 2 KILLED, 1 SURVIVED, 0 REFUSED, 0 ERROR",
         "  SURVIVED  mod.py:5  one more  def twice(): return 1 + 1  ->"
         "  def twice():     return 1 + 2 ",
@@ -1643,6 +1680,54 @@ def test_hand_runs_each_mutant_of_its_file_against_its_own_tests(
     assert run.returncode == 1
     assert (project / "mod.py").read_text() == MODULE + PICK
     assert worktrees(project) == [project]
+
+
+def test_a_killed_row_gives_the_assert_that_failed_and_a_cut_message_whole(
+    project, tmp_path_factory
+):
+    """pytest cuts the summary line at the terminal's width, so #845's and
+    #846's rounds ran each mutant again alone to read which assert had failed
+    (the joint retro of #815 to #850)."""
+    message = "a message that runs on " * 5
+    tests = f"""
+
+def test_pick():
+    from mod import pick
+    first = pick(1, 1)
+    assert first == 1, "{message}end"
+"""
+    commit(project, MODULE + PICK, tests)
+    text = by_pick_and_other().split("[[mutant]]")
+    run = by_hand(project, tmp_path_factory, "[[mutant]]".join(text[:2]))
+    lines = run.stdout.splitlines()
+    assert lines[2].startswith("    FAILED test_mod.py::test_pick - AssertionError: a")
+    assert lines[2].endswith("...")
+    assert lines[3] == f'      > assert first == 1, "{message}end"'
+    assert lines[4] == f"      E AssertionError: {message}end"
+    assert lines[5] == "1 listed: 1 KILLED, 0 SURVIVED, 0 REFUSED, 0 ERROR"
+
+
+def test_an_output_with_no_failure_section_names_no_statement():
+    """A fixture's error, or a run under `--tb=no`."""
+    from tools.mutate import failed_statement
+
+    assert failed_statement("> not a failure\nE  nor an error\n") == []
+
+
+@pytest.mark.parametrize("tool", [("--check",), ("--check", "--jobs", "2")])
+def test_hand_check_reads_the_file_and_runs_nothing(project, tmp_path_factory, tool):
+    """#842's turn of 26 min at the lock ended at a mutant that did not parse
+    (the joint retro of #815 to #850)."""
+    commit(project, MODULE + PICK, PICK_TESTS)
+    run = by_hand(project, tmp_path_factory, by_pick_and_other(), tool)
+    assert run.stdout == "all 3 mutants can run; --check ran none\n", run.stderr
+    assert run.returncode == 0
+    odd = by_pick_and_other().replace("'1 < b:'", "'1 <'")
+    run = by_hand(project, tmp_path_factory, odd, tool)
+    assert "mutant 3 (b's bound): " in run.stderr
+    assert "1 of 3 mutants cannot run, so none ran" in run.stderr
+    assert run.stdout == ""
+    assert run.returncode == 2
 
 
 def test_hand_exits_0_when_every_mutant_is_killed(project, tmp_path_factory):

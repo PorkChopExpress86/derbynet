@@ -256,6 +256,20 @@ class PrEvidence(IssueStandIn, unittest.TestCase):
             '- Each command found is fixed or listed: ',
             '3 open lines of #61 ask for evidence in the PR, in a body of at most 40 lines'])
 
+    def test_a_box_whose_evidence_is_the_comment_is_listed(self):
+        """#815's screenshot box: the tool did not list it, and the body named
+        no step that posts them until review (the joint retro of #815 to
+        #850)."""
+        (self.tmp / 'issue.md').write_text(
+            '- [ ] Screenshots of the flag are posted on this ticket (D75). '
+            'Evidence is the comment.\n'
+            '- [ ] The owner answers. Evidence is the comment on this issue.\n')
+        done = self.run_tool()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines()[0],
+                         '- Screenshots of the flag are posted on this ticket (D75): ')
+        self.assertIn('1 open lines of #61', done.stdout)
+
     def test_an_issue_gh_cannot_read_exits_with_its_message(self):
         gh = self.tmp / 'gh'
         gh.write_text('#!/bin/sh\necho "no such issue" >&2\nexit 1\n')

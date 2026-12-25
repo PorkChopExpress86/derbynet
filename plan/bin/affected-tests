@@ -104,6 +104,9 @@ targets, then:
   before the first hand-off run,
   since a claim or a mutant they find means an edit, and the run starts
   again (#312 retro);
+- before all of them, the tests of `tools/source-checks.sh` that the changed
+  files map to, in one line that takes seconds and no turn at a lock, then
+  its `--quick`;
 - the commands, from server/. Each `-m browser` line, the DejaVu Sans one
   among them, runs through `tools/pytest-under-load.sh --no-load`, which
   reruns a file that failed only on net::ERR_NETWORK_CHANGED (D138, amending
@@ -710,7 +713,7 @@ def match_docs(path):
     if (s(path) is not None and in_tests(s(path))) or match_guide(path):
         return False
     return p.suffix in ('.md', '.rst', '.txt') or p.name in ('LICENSE', 'COPYING') \
-        or path.startswith('docs/')
+        or path.startswith(('docs/', f'{SERVER}/docs/'))
 
 
 def cover_docs(plan, tree, path):
@@ -836,13 +839,16 @@ KIND_READERS = (
     KindReader('media/tests/test_faces.py', 'tests/file_kinds.py', 'headshots'),
     KindReader('tests/test_arithmetic_operands.py', 'tests/file_kinds.py', 'shell_files'),
     KindReader('tests/test_docker_checks.py', 'tests/file_kinds.py', 'exec_files'),
+    KindReader('tests/test_git_environment.py', 'tests/file_kinds.py', 'shell_files'),
     KindReader('tests/test_golden_inputs.py', 'tools/golden_inputs.py', 'inputs'),
     KindReader('tests/test_php_cite_lines.py', 'tests/test_php_cite_lines.py', 'sources'),
     KindReader('tests/test_php_cite_lines.py', 'tests/test_php_cite_lines.py', 'php_files'),
     KindReader('tests/test_pipefail_pipes.py', 'tests/file_kinds.py', 'shell_files'),
     KindReader('tests/test_silent_curl.py', 'tests/file_kinds.py', 'shell_files'),
+    KindReader('tests/test_source_checks.py', 'tests/file_kinds.py', 'server_tests'),
     KindReader('tests/test_subshell_state.py', 'tests/file_kinds.py', 'shell_files'),
     KindReader('tests/test_transcript_diff_live.py', 'tests/file_kinds.py', 'top_of_testing'),
+    KindReader('tests/test_tuple_asserts.py', 'tests/file_kinds.py', 'server_tests'),
 )
 
 
@@ -2919,6 +2925,10 @@ def master_moved(plan, targets):
     return found
 
 
+# The slow one of tools/source-checks.sh, which its --quick leaves out.
+UNDER_LOAD_TESTS = 'tests/test_pytest_under_load.py'
+
+
 def source_check_targets(plan, tree):
     """The test files of tools/source-checks.sh that the changed files map to."""
     found = {t for entries in plan.covers.values() for _rule, _note, targets in entries
@@ -3056,6 +3066,12 @@ def report(plan, tree):
     # failed twice, and its fixes took a third (#833 retro).
     say('First, and again before each push, from server/ (about a minute: the '
         'pre-push hook runs the whole script, 2 to 4 min under load, #609):')
+    # A tuple assert, or a module that reads the source and is not listed, was
+    # found by a whole --quick after a wait at the lock, once with the mutant
+    # rounds already run (#822 and #850).
+    first = [t for t in checked if t != UNDER_LOAD_TESTS]
+    if first:
+        say(f'  {DEV} uv run pytest -q -n 4 {" ".join(first)}')
     say(f'  {DEV} tools/source-checks.sh --quick')
     say('')
     # #312 restarted its hand-off run for a docstring's numbers no assert

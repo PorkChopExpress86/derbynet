@@ -295,6 +295,25 @@ class CiFailures(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'PR #219: no failed check\n')
 
+    def test_a_cancelled_job_is_named_with_the_command_that_reruns_it(self):
+        """#842's wait ended red over `cancel dev image`, and this said "no
+        failed check" under it (the joint retro of #815 to #850)."""
+        result = run([check('pass', 7), check('cancel', 8, 'dev image'),
+                      check('cancel', 8, 'lint'), check('cancel', 9, 'build')], {}, [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, (
+            'cancelled  dev image, lint: no test failed; '
+            'gh run rerun 8 --failed --repo PorkChopExpress86/derbynet\n'
+            'cancelled  build: no test failed; '
+            'gh run rerun 9 --failed --repo PorkChopExpress86/derbynet\n'))
+
+    def test_a_cancelled_job_beside_a_failed_one_is_named_too(self):
+        result = run([check('fail', 7), check('cancel', 7, 'dev image')],
+                     {'7': line(EVENTS)}, [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cancelled  dev image: no test failed; gh run rerun 7', result.stdout)
+        self.assertIn(f'new    {EVENTS}', result.stdout)
+
 
 class RunnerFaults(unittest.TestCase):
     # The RUNNER FAULT lines of server/docker/ci/host-ports.sh, as the guide

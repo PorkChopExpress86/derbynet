@@ -533,7 +533,7 @@ def test_a_python_file_on_disk_lists_every_condition_and_operand_by_ast(tmp_path
     assert [(m.kind, m.old, m.new) for m in found if m.line == 16] == [
         ("condition", "True", "False")
     ]
-    found = [m for m in found if m.line != 16]
+    found = [m for m in found if m.line != 16 and m.kind != "call"]
     assert [(m.line, m.kind, m.old, m.new) for m in found][::2] == [
         (2, "operand", "isinstance(node, Expr)", "True"),
         (2, "operand", "isinstance(node.value, Constant)", "True"),
@@ -549,6 +549,54 @@ def test_a_python_file_on_disk_lists_every_condition_and_operand_by_ast(tmp_path
     assert {m.new for m in found[1::2]} == {"False"}
     assert str(found[6]) == "t.py:11  condition  q and not (q[0] or q[1])  ->  True"
     assert 7 not in {m.line for m in found}, "line 7's condition is on no added line"
+
+
+CALLS = """\
+import sys
+
+
+async def wake(self, hub, parser):
+    self._woken.notify_all()
+    await hub.leave()
+    hub.send(
+        "race",
+    )
+    topics = hub.topics()
+    print("woken")
+    parser.add_argument("--fill")
+    sys.path.append("tools")
+    "a string alone"
+    hub.kept()
+"""
+
+
+def calls_of(tmp_path, path: str) -> list[tuple[int, str, str]]:
+    """The `call` mutants of CALLS written at `path`, all lines but the last
+    added."""
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text(CALLS)
+    lines = CALLS.splitlines()[:-1]
+    diff = f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
+    diff += "".join(f"+{x}\n" for x in lines)
+    found = [m for m in om.mutants(diff, tmp_path) if m.kind == "call"]
+    assert [CALLS[m.span[0] : m.span[1]] for m in found] == [m.old for m in found]
+    return [(m.line, m.old, m.new) for m in found]
+
+
+def test_a_call_made_as_a_statement_is_taken_out(tmp_path):
+    """#818's `self._woken.notify_all()` was on no list, and review found that
+    every test passed without it, which cost a fix round (the joint retro of
+    #815 to #850). What only prints or builds a parser is left out."""
+    assert calls_of(tmp_path, "app/hub.py") == [
+        (5, "self._woken.notify_all()", "pass"),
+        (6, "await hub.leave()", "pass"),
+        (7, 'hub.send(\n        "race",\n    )', "pass"),
+    ]
+
+
+@pytest.mark.parametrize("path", ["tests/helpers.py", "tests/test_hub.py"])
+def test_a_test_module_s_calls_are_left_in(tmp_path, path):
+    assert calls_of(tmp_path, path) == []
 
 
 def operand_mutants_of(tmp_path, path: str) -> set[tuple[int, str, str]]:
@@ -727,6 +775,7 @@ def test_a_python_or_shell_line_beside_an_if_keeps_its_spans(tmp_path):
             m.span and files[m.path][m.span[0] : m.span[1] + 1],
         )
         for m in om.mutants(diff, tmp_path)
+        if m.kind != "call"
     ]
     assert placed == [
         ("t.py", 1, "s", "true", None),
