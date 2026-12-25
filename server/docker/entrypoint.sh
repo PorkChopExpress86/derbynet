@@ -413,6 +413,9 @@ if [ "$stopping" = 0 ]; then
     # An exit with status 0 is still unexpected, and on-failure restarts it.
     [ "$status" = 0 ] && status=1
 fi
+# A second stop would end the last wait, and the container with a request still
+# in progress.  The graceful timeouts bound that wait, so it is ignored.
+trap '' TERM INT
 kill -TERM "$gunicorn_pid" "$events_pid" "$nginx_pid" 2>/dev/null || true
 # The three pids, not a bare wait, which after `wait -n` loops on "pid N is not
 # a child of this shell" until docker stop's grace runs out.

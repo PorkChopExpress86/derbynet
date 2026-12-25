@@ -184,8 +184,9 @@ def test_each_way_to_fail_ends_it_with_a_line(
     assert err.count("\n") == 1
 
 
-def test_the_script_runs_the_check():
-    """checks.sh runs it as a script, and a script that did nothing would pass."""
+def test_the_script_exits_as_the_check_does():
+    """checks.sh runs it as a script and reads its exit status. Nothing listens
+    on this port."""
     ran = subprocess.run(
         [sys.executable, "-I", str(CLIENT), "0", "one=http://127.0.0.1:9"],
         capture_output=True,
@@ -194,4 +195,5 @@ def test_the_script_runs_the_check():
     )
 
     assert ran.returncode == 1
-    assert ran.stderr != ""
+    assert ran.stderr.startswith("one: /events gave no answer (ConnectionRefused")
+    assert ran.stderr.count("\n") == 1

@@ -266,17 +266,19 @@ def test_an_empty_folder_logs_nothing(tmp_path):
 @pytest.fixture
 def wait_for_sockets(tmp_path):
     """Starts `wait_for_sockets` on a folder with those sockets, beside a
-    process for each gunicorn, the second ended first when `events_dies`."""
+    process for each gunicorn, the second ended first when `events_dies`. It
+    prints each `sleep` the function takes, and takes none when `skips`."""
     started = []
 
-    def start(*names: str, events_dies: bool = False) -> subprocess.Popen:
+    def start(*names, events_dies=False, skips=False) -> subprocess.Popen:
         for name in names:
             listen(tmp_path / name)
-        lives = "true" if events_dies else "sleep 60"
+        lives = "true" if events_dies else "env sleep 60"
         script = f"""set -euo pipefail
             {shell_function("wait_for_sockets")}
             trap 'kill $(jobs -rp) 2>/dev/null || true' EXIT
-            sleep 60 & gunicorn_pid=$!
+            sleep() {{ echo "$1"; {"true" if skips else 'env sleep "$1"'}; }}
+            env sleep 60 & gunicorn_pid=$!
             {lives} & events_pid=$!
             {"wait $events_pid" if events_dies else ""}
             wait_for_sockets "$1"
@@ -301,7 +303,7 @@ def listen(path: Path) -> None:
         listener.bind(str(path))
 
 
-def test_the_wait_ends_with_both_sockets_there(wait_for_sockets):
+def test_the_wait_ends_at_once_with_both_sockets_there(wait_for_sockets):
     waiting = wait_for_sockets("gunicorn.sock", "events.sock")
 
     assert waiting.communicate(timeout=30)[0] == "ended\n"
@@ -321,12 +323,19 @@ def test_the_wait_goes_on_until_the_second_socket(
 
     listen(tmp_path / second)
 
-    assert waiting.communicate(timeout=30)[0] == "ended\n"
+    assert waiting.communicate(timeout=30)[0].endswith("\nended\n")
 
 
-def test_the_wait_ends_when_a_gunicorn_has_exited(wait_for_sockets):
+def test_the_wait_gives_up_after_10_s(wait_for_sockets):
+    waiting = wait_for_sockets("gunicorn.sock", skips=True)
+
+    *sleeps, last = waiting.communicate(timeout=30)[0].splitlines()
+    assert last == "ended"
+    assert sum(map(float, sleeps)) == pytest.approx(10)
+
+
+def test_the_wait_ends_at_once_when_a_gunicorn_has_exited(wait_for_sockets):
     waiting = wait_for_sockets("gunicorn.sock", events_dies=True)
 
-    # It waits longer than this for a socket.
-    assert waiting.communicate(timeout=5)[0] == "ended\n"
+    assert waiting.communicate(timeout=30)[0] == "ended\n"
     assert waiting.returncode == 0

@@ -15,8 +15,8 @@ NAME is what to call it. The client opens a stream by each, then:
 
 Every open stream has to hear of each scene within `NOTICE_SECONDS` of the
 reply to `scene.apply`, which the server sends once the change is committed.
-The server needs an event. Exits 1 with one line at the first that fails. It
-uses the standard library alone.
+The server needs an event. Exits 1 with one line at the first that fails, a
+connection refused among them. It uses the standard library alone.
 """
 
 import argparse
@@ -33,6 +33,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "server/tools"))
+from event_parity import password  # noqa: E402
+
 MAX_STREAMS = runpy.run_path(str(ROOT / "server/kiosks/stream_limits.py"))[
     "MAX_STREAMS"
 ]
@@ -62,11 +65,13 @@ class Stream(threading.Thread):
         else:
             self._http = http.client.HTTPConnection(address.netloc, timeout=SILENCE)
         asked = time.monotonic()
-        self._http.request("GET", f"{address.path}/events?topics=race,kiosk")
         try:
+            self._http.request("GET", f"{address.path}/events?topics=race,kiosk")
             self._reply = self._http.getresponse()
         except TimeoutError:
             raise Failed(f"{name}: /events sent nothing in {SILENCE} s") from None
+        except OSError as error:
+            raise Failed(f"{name}: /events gave no answer ({error!r})") from None
         self.opened = time.monotonic()
         self.took = self.opened - asked
         self.status = self._reply.status
@@ -116,13 +121,8 @@ class Coordinator:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
             urllib.request.HTTPSHandler(context=context),
         ).open
-        passwords = (ROOT / "testing/default.passwords").read_text().splitlines()
-        [password] = [
-            line.partition(":")[2]
-            for line in passwords
-            if line.startswith("RaceCoordinator:")
-        ]
-        self.post(action="role.login", name="RaceCoordinator", password=password)
+        role = "RaceCoordinator"
+        self.post(action="role.login", name=role, password=password(role))
         with self._open(f"{base}/action.php?query=scene.list", timeout=30) as reply:
             self._scenes = [s["name"] for s in json.load(reply)["scenes"]]
         self._turn = 0
@@ -200,7 +200,7 @@ def main() -> int:
     sys.stdout.reconfigure(line_buffering=True)
     try:
         check(args)
-    except Failed as failed:
+    except (Failed, OSError) as failed:
         print(failed, file=sys.stderr)
         return 1
     return 0

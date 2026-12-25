@@ -49,8 +49,9 @@
 #              DERBYNET_TRUSTED_PROXIES
 #   stop       docker stop ends the container at once, with status 0, with
 #              no client, with three /events streams open, and while it
-#              migrates; it keeps a write in progress, and gives up on a
-#              request that hangs, with status 0, before Docker's kill (#819)
+#              migrates; it keeps a write in progress, when a second stop
+#              comes too, and gives up on a request that hangs, with status
+#              0, before Docker's kill (#819)
 #   events     the /events stream (#819), through the image's nginx, Caddy on
 #              HTTP and on HTTPS, and a second nginx that buffers by default:
 #              a notice within 1 s of scene.apply, past
@@ -1373,11 +1374,13 @@ check_acme() {
     "${compose[@]}" down --volumes
 }
 
-# stop_st1 <what> <bound in ms> [exit status]: docker stop of st1 ends it
-# within the bound, with that status, 0 when none is named.
+# stop_st1 <what> <bound in ms> [exit status] [least ms]: docker stop of st1
+# ends it within the bound, with that status, 0 when none is named, and no
+# sooner than the least.
 stop_st1() {
-    local began took status lines bound="$2"
-    [[ "$bound" =~ ^[1-9][0-9]*$ ]] || fail "stop_st1 takes a bound in ms, not '$bound'"
+    local began took status lines bound="$2" least="${4:-1}"
+    [[ "$bound" =~ ^[1-9][0-9]*$ && "$least" =~ ^[1-9][0-9]*$ ]] \
+        || fail "stop_st1 takes its bounds in ms, not '$bound' and '$least'"
     began="$(date +%s%N)"
     docker stop "$PREFIX-st1" >/dev/null
     took=$(( ($(date +%s%N) - began) / 1000000 ))
@@ -1386,6 +1389,7 @@ stop_st1() {
     say "docker stop $1: $took ms, exit status $status, $lines log lines"
     [ "$status" = "${3:-0}" ] || fail "the container exited with $status"
     (( took < bound )) || fail "docker stop took $took ms"
+    (( took >= least )) || fail "docker stop took $took ms, less than $least"
     (( lines < 200 )) || fail "the log grew to $lines lines while stopping"
 }
 
@@ -1404,9 +1408,10 @@ open_streams() {
         || fail "three streams did not open"
 }
 
-# write_in_progress <seconds>: a kiosk's poll, whose write waits in gunicorn
-# for the database until <seconds> after a docker stop has begun, which is
-# when gunicorn takes its socket away.
+# write_in_progress <seconds> <TERMs>: a kiosk's poll, whose write waits in
+# gunicorn for the database until <seconds> after a docker stop has begun,
+# which is when gunicorn takes its socket away.  A second into it, tini gets
+# <TERMs> more signals of the kind docker stop sends it.
 write_in_progress() {
     docker exec -d "$PREFIX-st1" python -c '
 import os, sqlite3, sys, time
@@ -1415,8 +1420,11 @@ c.execute("BEGIN IMMEDIATE")
 open("/tmp/locked", "w").close()
 while os.path.exists("/run/derbynet/gunicorn.sock"):
     time.sleep(0.05)
-time.sleep(float(sys.argv[1]))
-c.execute("COMMIT")' "$1"
+time.sleep(1)
+for _ in range(int(sys.argv[2])):
+    os.kill(1, 15)
+time.sleep(int(sys.argv[1]) - 1)
+c.execute("COMMIT")' "$1" "$2"
     docker exec "$PREFIX-st1" bash -c '
         for _ in $(seq 100); do [ -e /tmp/locked ] && break; sleep 0.1; done
         curl -m 60 -s "http://127.0.0.1/action.php?query=poll.kiosk&address=in-progress" >/tmp/poll 2>&1 &
@@ -1428,25 +1436,27 @@ c.execute("COMMIT")' "$1"
 # on one machine), so the check stops the container STOPS times.  docker
 # stop's grace is 10 s, and a stop that waits for no request gets half of it.
 check_stop() {
-    local round kept
-    say "a write in progress is kept"
-    start st1 "$PREFIX-stop"
-    docker exec "$PREFIX-st1" curl -m 120 -fsS -o /dev/null -d 'action=setup.nodata&ez-new=checks' \
-        http://127.0.0.1/action.php
-    write_in_progress 1
-    stop_st1 "with a write in progress" 5000
-    stop st1
-    kept="$(docker run --rm -v "$PREFIX-stop:/var/lib/derbynet" --entrypoint python "$IMAGE" -c '
+    local round kept more
+    for more in 0 1; do
+        say "a write in progress is kept, with $more more TERM while it waits"
+        start st1 "$PREFIX-stop$more"
+        docker exec "$PREFIX-st1" curl -m 120 -fsS -o /dev/null -d 'action=setup.nodata&ez-new=checks' \
+            http://127.0.0.1/action.php
+        write_in_progress 2 "$more"
+        stop_st1 "with a write in progress" 9000
+        stop st1
+        kept="$(docker run --rm -v "$PREFIX-stop$more:/var/lib/derbynet" --entrypoint python "$IMAGE" -c '
 import sqlite3
 c = sqlite3.connect("/var/lib/derbynet/derbynet.sqlite3")
 print(*c.execute("select count(*) from kiosks_kiosk where address = ?", ["in-progress"]).fetchone())')"
-    echo "the kiosk's rows: $kept"
-    [ "$kept" = 1 ] || fail "docker stop lost the write in progress"
+        echo "the kiosk's rows: $kept"
+        [ "$kept" = 1 ] || fail "docker stop lost the write in progress"
+    done
 
-    say "a request that hangs is cut before Docker's kill at 10 s, which would give status 137"
-    start st1 "$PREFIX-stop"
-    write_in_progress 60
-    stop_st1 "with a request that hangs" 9000
+    say "a request that hangs gets 4 s, and is cut before Docker's kill at 10 s, which would give status 137"
+    start st1 "$PREFIX-stop0"
+    write_in_progress 60 1
+    stop_st1 "with a request that hangs" 9000 0 4000
     stop st1
 
     say "while it migrates, before it serves: status 143, a TERM's"
@@ -1463,14 +1473,14 @@ print(*c.execute("select count(*) from kiosks_kiosk where address = ?", ["in-pro
     stop st1
 
     for round in $(seq "${STOPS:-8}"); do
-        start st1 "$PREFIX-stop"
+        start st1 "$PREFIX-stop0"
         stop_st1 "$round" 5000
         docker start "$PREFIX-st1" >/dev/null
         wait_ready "$PREFIX-st1"
         open_streams
-        # nginx is gone first, and gunicorn would hear of that from a stream
-        # at its next alive, 4 s after it opened: this is a stop that did not
-        # wait for it.
+        # The bound tells the events gunicorn's graceful timeout, 1 s, from a
+        # longer one.  With a longer one it stops once its streams end, and
+        # each ends at its next alive, up to 4 s later, as nginx has gone.
         stop_st1 "$round, with three streams open" 3500
         stop st1
     done
@@ -1545,6 +1555,7 @@ EOF_COMPOSE
     start ev1 "$PREFIX-events" -p 127.0.0.1::80 -e DERBYNET_REQUEST_TIMEOUT=3 \
         -e DERBYNET_URL_PREFIX=/my-derbynet -e GUNICORN_EVENT_THREADS=49
     url="http://$(docker port "$name" 80/tcp)"
+    docker exec "$name" pgrep -f -- '--threads 49 ' >/dev/null || fail "no gunicorn runs with --threads 49"
     new_event "$url"
     streams 15 --fill "/events=$url" "/my-derbynet/events=$url/my-derbynet"
 
@@ -1612,6 +1623,12 @@ check_reload() {
     [[ "$page" == "topics must name"* ]] || fail "/events answers $page before the edit"
     sed -i "s/topics must name/$marker/" "$work/server/ui/kiosk_pages/events.py"
     for _ in $(seq 30); do
+        # gunicorn looks once a second at the files it has loaded, and takes
+        # each as it first finds it, so it misses an edit made before that
+        # look.  The view was loaded by the request above, so it is saved
+        # again at each try.  The template above needs none of that: it is in
+        # the first look, before the worker serves (--reload-extra-file).
+        touch "$work/server/ui/kiosk_pages/events.py"
         page="$(in_dev curl -m 10 -sS "$url/events")"
         [[ "$page" == *"$marker"* ]] && break
         sleep 1
