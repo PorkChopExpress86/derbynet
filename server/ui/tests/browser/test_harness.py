@@ -18,6 +18,7 @@ import pytest
 from django.core.signals import request_started
 from playwright.sync_api import Error, Route, expect
 
+from tools.network_changed import STREAM_ENDED
 from ui.tests.browser import conftest
 from ui.tests.browser.conftest import (
     BLOCKED,
@@ -2839,7 +2840,9 @@ def test_a_stream_the_server_refuses_is_a_page_error(page, page_errors, event, s
 
 
 def test_a_stream_the_server_ends_is_a_page_error(page, page_errors, event):
-    """The network's own events say that the request finished."""
+    """The network's own events say that the request finished. A load run
+    lost to a changed network is run again only if `network_changed.py`
+    reads this line."""
     ends = {"content_type": "text/event-stream", "body": "retry: 60000\n\n"}
     page.route(EVENTS, lambda route: route.fulfill(**ends))
     page.goto("/login/")
@@ -2850,6 +2853,7 @@ def test_a_stream_the_server_ends_is_a_page_error(page, page_errors, event):
     assert page_errors.errors == [
         f"console: event stream ended: {origin}/events?topics=race"
     ]
+    assert STREAM_ENDED.fullmatch(repr(page_errors.errors[0]))
     page_errors.errors.clear()
 
 

@@ -115,7 +115,8 @@
   }
 
   // A notice asks beside the 5 s timer, so two of these can be out at once.
-  // The page takes no reply that was asked for before one it took already.
+  // The page takes no reply that was asked for before one it took already,
+  // but for its reload, which the server says in one reply alone.
   var asked = 0;
   var taken = 0;
 
@@ -123,13 +124,16 @@
     if (!config.address) return Promise.resolve();
     var turn = ++asked;
     return Kiosk.action({query: 'poll.kiosk', address: config.address}).then(function (data) {
-      if (turn < taken) return;
+      var setting = data['kiosk-setting'];
+      if (turn < taken) {
+        if (setting.reload) reload();
+        return;
+      }
       taken = turn;
       if (data.cease) {
         location.href = config.home;
         return;
       }
-      var setting = data['kiosk-setting'];
       setName(setting.name);
       if (setting.page !== config.loaded || setting.reload) {
         reload();

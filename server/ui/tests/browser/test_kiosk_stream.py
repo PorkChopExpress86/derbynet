@@ -18,7 +18,7 @@ from playwright.sync_api import expect
 
 from core.services import KIOSK_NAMES
 from kiosks.models import Kiosk, Scene
-from kiosks.services import assign
+from kiosks.services import assign, request_reload
 from racing.services import heats
 from roster.models import Racer
 from roster.services.racers import pass_racer
@@ -468,14 +468,18 @@ def test_a_poll_that_waits_after_each_reply_runs_once_more_too(
     exactly(page, content, 4)
 
 
+@pytest.fixture
+def say(event):
+    """`say(title)` gives the kiosk's QR code page another title."""
+    return lambda title: assign(
+        event, ADDRESS, params=json.dumps({"title": title, "content": "a"})
+    )
+
+
 @pytest.mark.usefixtures("paused")
-def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event):
+def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event, say):
     """A notice asks beside a kiosk poll that is still out, so the reply read
     first can come last. The page goes on taking the ones after."""
-
-    def say(title):
-        assign(event, ADDRESS, params=json.dumps({"title": title, "content": "a"}))
-
     kiosk = asked(page, KIOSK_POLL)
     title = page.locator("[data-qr-title]")
     open_kiosk(page, event, "kiosks/qrcode.kiosk", '{"title":"One","content":"a"}')
@@ -492,6 +496,27 @@ def test_a_kiosk_reply_that_a_newer_one_overtook_changes_nothing(page, event):
     expect(title).to_have_text("Three")
     say("Four")
     expect(title).to_have_text("Four")
+
+
+@pytest.mark.usefixtures("paused")
+def test_an_overtaken_kiosk_reply_still_reloads_the_page(page, event, say):
+    """The server says `reload` in one reply alone, so the newer reply that
+    came first does not have it."""
+    kiosk = asked(page, KIOSK_POLL)
+    open_kiosk(page, event, "kiosks/qrcode.kiosk", '{"title":"One","content":"a"}')
+    exactly(page, kiosk, 1)
+    page.evaluate("window.old = true")
+    held = Held(page, KIOSK_POLL)
+    request_reload(event, ADDRESS)
+    held.wait()
+    say("Two")
+    expect(page.locator("[data-qr-title]")).to_have_text("Two")
+    # one read: the newer reply is handled, and did not reload the page.
+    assert page.evaluate("window.old")
+
+    held.release()
+
+    page.wait_for_function("!window.old")
 
 
 # ----- the check-in list, which used to refresh every 30 s alone -----
