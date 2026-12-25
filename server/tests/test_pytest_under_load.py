@@ -696,7 +696,7 @@ def finish(tmp_path, *runs):
     the line too once they start, and `go-NAME` beside each `at-NAME` lets
     each run waiting in a pause go on; a run still going after the wait is
     killed. An error at one run, such as a refusal of tools/kill_guard.py, is
-    raised once end_run() has had every run."""
+    raised once end_run() has had every run, but a Ctrl-C at once."""
     for folder in tmp_path.iterdir():
         if folder.is_dir():
             (folder / "go").write_text("")
@@ -706,6 +706,8 @@ def finish(tmp_path, *runs):
     for run in runs:
         try:
             end_run(run)
+        except KeyboardInterrupt:
+            raise
         except BaseException as error:  # the guard's KillRefused is no Exception
             errors.append(error)
     if errors:
@@ -1394,28 +1396,33 @@ def test_finish_kills_a_run_still_going_after_its_wait_at_once(tmp_path, monkeyp
     assert wait(timeout=30) == -signal.SIGKILL
 
 
-def test_finish_ends_the_other_runs_when_the_guard_refuses_one(tmp_path, monkeypatch):
+class Refused(BaseException):
+    """As the guard's KillRefused, which only a run with the guard has."""
+
+
+@pytest.mark.parametrize(
+    "error, ends_the_other", [(Refused, True), (KeyboardInterrupt, False)]
+)
+def test_finish_goes_on_to_the_other_runs_after_a_refusal_not_a_ctrl_c(
+    tmp_path, monkeypatch, error, ends_the_other
+):
     """tools/kill_guard.py refuses a group that holds a process which is
     still ending beside one that runs on: finish() ends the runs after it
-    too, then raises the refusal (#891)."""
-
-    class Refused(BaseException):
-        """As the guard's KillRefused, which only a run with the guard has."""
-
-    refused, other = ended_run("cat"), ended_run("cat")
+    too, then raises the refusal. A Ctrl-C ends it at once (#891)."""
+    first, other = ended_run("cat"), ended_run("cat")
     clock = fake_clock(monkeypatch)
     sent = record_kills(monkeypatch, clock)
     recorded = os.killpg
 
     def killpg(pgid, sig):
-        if pgid == refused.pid and sig != 0:
-            raise Refused
+        if pgid == first.pid and sig != 0:
+            raise error
         recorded(pgid, sig)
 
     monkeypatch.setattr(os, "killpg", killpg)
-    with pytest.raises(Refused):
-        finish(tmp_path, refused, other)
-    assert [group for group, _, _ in sent] == [other.pid]
+    with pytest.raises(error):
+        finish(tmp_path, first, other)
+    assert [group for group, _, _ in sent] == [other.pid] * ends_the_other
 
 
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
