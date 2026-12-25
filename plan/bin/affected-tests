@@ -742,7 +742,6 @@ def cover_website(plan, tree, path):
             'instead. Tests that name the file:')
     targets = tree.mentions([name])
     if path.startswith('website/inc/generators/'):
-        plan.command(f'{DEV} uv run python tools/convert_generators.py --check')
         targets.append('racing/engine/tests/test_generator_tables.py')
     if not targets:
         note = ('the PHP server is frozen (CLAUDE.md): fix the defect in the port '

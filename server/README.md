@@ -56,7 +56,7 @@ tools/dev.sh uv run python manage.py build_timer --check
 
 ```sh
 tools/dev.sh uv run python tools/convert_generators.py
-tools/dev.sh uv run python tools/convert_generators.py --check   # exits 1 if the module is out of date; CI runs this
+tools/dev.sh uv run python tools/convert_generators.py --check   # exits 1 if the module is out of date; test_generator_tables.py runs this
 ```
 
 `racing.engine.scheduling.generators.scheduler_data(nlanes, ncars)` returns `{"generators": [...], "permutation_sets": [...]}` or `None` when no table covers the counts. The module loads on the first call. `racing/engine/tests/test_generator_tables.py` compares the tables with the PHP dump in `tests/golden/engine/scheduler-data/`.
