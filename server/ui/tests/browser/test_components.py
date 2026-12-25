@@ -51,16 +51,21 @@ def test_a_switch_that_saves_stays_flipped(gallery):
 
 
 def test_own_answer_takes_only_the_blocks_own_request(gallery):
-    """A poll is answered between the wait's start and the click, as on a busy
-    computer (#846), and so is a request to another address."""
+    """A poll, as on a busy computer (#846), and a request to another address
+    are answered before the click's own request."""
     switch = gallery.get_by_role("switch", name="Saves (204)")
+    answered = []
 
     with own_answer(gallery) as response:
+        gallery.on("response", lambda r: answered.append(r))
         with gallery.expect_response(lambda r: is_poll(r.request)):
             gallery.evaluate("fetch('/components/').then(() => null)")
         switch.click()
 
     assert response.value.request.post_data == "value=1"
+    earlier = answered[: answered.index(response.value)]
+    assert [r for r in earlier if is_poll(r.request)]
+    assert [r for r in earlier if r.url.endswith("/components/")]
 
 
 def test_a_refused_switch_flips_back_with_an_error_toast(gallery, page_errors):
