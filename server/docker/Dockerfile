@@ -122,8 +122,8 @@ ENV PATH=/opt/derbynet/venv/bin:$PATH \
     DERBYNET_STATIC_ROOT=/opt/derbynet/static \
     DERBYNET_DOCS_ROOT=/opt/derbynet/docs \
     TZ=America/New_York
-# MAX_UPLOAD_SIZE, DERBYNET_REQUEST_TIMEOUT and GUNICORN_WORKERS default in
-# entrypoint.sh, their one source.
+# MAX_UPLOAD_SIZE, DERBYNET_REQUEST_TIMEOUT, GUNICORN_WORKERS and
+# GUNICORN_EVENT_THREADS default in entrypoint.sh, their one source.
 
 WORKDIR /opt/derbynet/server
 VOLUME /var/lib/derbynet

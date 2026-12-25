@@ -7,8 +7,8 @@ Docker image's entrypoint, can read them.
 MAX_STREAMS = 48
 """The streams one process holds open; past it, `/events` answers 503. A
 threaded server needs more threads than this, or a stream too many hangs
-with no reply, and so does every other request. #37's load profile has 10
-kiosks."""
+with no reply, and so does every other request; the Docker image checks
+`GUNICORN_EVENT_THREADS` against it. #37's load profile has 10 kiosks."""
 
 ALIVE_SECONDS = 4
 """How often each stream says it is alive. Under 5 s with room to spare: a

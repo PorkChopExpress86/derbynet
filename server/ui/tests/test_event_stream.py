@@ -8,10 +8,8 @@ waits at the end for every stream it opened and for the reader: a reader left
 running holds the Postgres test database open."""
 
 import http.client
-import itertools
 import subprocess
 import sys
-import threading
 import time
 from urllib.parse import urlsplit
 
@@ -27,24 +25,12 @@ from core.tests.factories import EventFactory
 from kiosks import services, stream, stream_limits, topics
 from kiosks.models import Scene, Topic
 from ui.kiosk_pages.events import event_stream
+from ui.tests.event_streams import WAIT, end_streams, readers, wait_until
 from ui.tests.roles import PASSWORDS
 
 live = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 BOTH = "race,kiosk"
-WAIT = 30
-"""Seconds a test waits for what is not timed, on a busy machine too."""
-
-
-def readers() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name == "events-reader"]
-
-
-def wait_until(true) -> None:
-    end = time.monotonic() + WAIT
-    while not true():
-        assert time.monotonic() < end, "timed out"
-        time.sleep(0.02)
 
 
 class Listener:
@@ -94,13 +80,7 @@ def server(request, monkeypatch):
     yield listen
     for listener in opened:
         listener.close()
-    # A stream finds that its client left when it writes, so each read gives
-    # it something to write.
-    fresh = itertools.count()
-    monkeypatch.setattr(
-        topics, "current_tokens", lambda: dict.fromkeys(topics.TOPICS, next(fresh))
-    )
-    wait_until(lambda: readers() == [])
+    end_streams()
 
 
 @pytest.fixture

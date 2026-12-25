@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from django.test import Client
+from django.test.utils import override_script_prefix
 
 from accounts.permissions import Perm
 from core.models import RaceSettings
@@ -65,6 +66,17 @@ def test_a_new_address_registers_and_shows_identify(event):
     assert config(html)["address"] == "tv-1"
     assert config(html)["loaded"] == "kiosks/identify.kiosk"
     assert "tv-1" in html
+
+
+def test_a_kiosk_learns_the_event_streams_url_under_a_prefix_too(event):
+    """#820: `/events` has no alias under `derbynet/`, so a page the prefixed
+    path serves takes the server's own URL."""
+    assert config(body(Client().get("/derbynet/kiosk.php?address=tv")))["events"] == (
+        "/events"
+    )
+    with override_script_prefix("/pack/"):
+        html = body(Client().get("/kiosk.php?address=tv"))
+    assert config(html)["events"] == "/pack/events"
 
 
 def test_a_head_registers_a_new_address_as_a_get_does(event):

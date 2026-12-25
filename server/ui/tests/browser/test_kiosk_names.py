@@ -411,6 +411,7 @@ def test_the_lane_font_stays_within_the_clamp(page, event, long_names):
     assert found == page.evaluate(BOUNDS)
 
 
+@pytest.mark.usefixtures("no_stream")
 def test_steady_polls_do_not_fit_again(page, event, long_names):
     """`fit()` runs for a new lineup, a photo that loads or a resize, never
     on PHP's 75 ms timer (now-racing-adjust-fonts.js:9-10) or at each poll:

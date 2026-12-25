@@ -10,10 +10,13 @@ never to `os.kill`. No test here sends a signal to a pid it did not start
 (the `systemd --user` kill of retro-391, memory note
 `killpg-checks-target.md`)."""
 
+import contextlib
 import errno
 import importlib.util
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -151,7 +154,7 @@ def test_a_guard_installed_over_another_in_the_process_shares_its_token(
 
 def test_a_grandchild_is_a_descendant(guard, tmp_path):
     held = subprocess.Popen(
-        ["sh", "-c", "sleep 120 & echo $! > g.part; mv g.part grandchild.pid; wait"],
+        ["sh", "-c", "sleep 120 & echo $! > grandchild.pid; wait"],
         cwd=tmp_path,
     )
     try:
@@ -331,23 +334,25 @@ def test_no_descendant_set_outlives_a_call(guard, tmp_path):
 class Group:
     """A shell that leads a session and group of its own, in `tmp_path`, and
     starts a sleeper in its group for each item of `members`: a command
-    prefix, `env -u` to drop the run's token. The leader then sleeps."""
+    prefix, `env -u` to drop the run's token. The leader then sleeps. It runs
+    no other program: killed before it reaps one, it would leave a dead
+    process in the group, which the guard refuses (#842)."""
 
     def __init__(self, tmp_path, members=("",)):
         self.folder = tmp_path
         starts = "".join(
-            f"{prefix} sleep 120 & echo $! >> m.part\n" for prefix in members
+            f'{prefix} sleep 120 & pids="$pids $!"\n' for prefix in members
         )
         self.leader = subprocess.Popen(
-            ["sh", "-c", f": > m.part\n{starts}mv m.part members\nexec sleep 120"],
+            ["sh", "-c", f"pids=\n{starts}echo $pids > members\nexec sleep 120"],
             cwd=tmp_path,
             start_new_session=True,
         )
-        until(lambda: (tmp_path / "members").exists())
-        self.members = [int(x) for x in (tmp_path / "members").read_text().split()]
+        line = until(lambda: outside_process.line_in(tmp_path / "members"))
+        self.members = [int(pid) for pid in line.split()]
         # Each sleeper's pid is written before its `sleep` runs.
         for pid in self.members:
-            until(lambda pid=pid: Path(f"/proc/{pid}/comm").read_text() == "sleep\n")
+            until(lambda pid=pid: outside_process.settled(pid))
 
     def part(self):
         """Kills the leader, by the command, and reaps it: the sleepers are
@@ -486,6 +491,73 @@ def test_a_leader_that_exits_after_its_handle_is_held_leaves_its_group_refused(
         os.killpg(mixed.leader.pid, signal.SIGTERM)
     assert f"(pid {mixed.members[1]}, comm 'sleep')" in str(refused.value)
     assert alive(mixed.members[0]) and alive(mixed.members[1])
+
+
+# Run by `setsid -f`, so outside the test's tree: starts a sleeper and, in its
+# group, the command it is given, kills and reaps the sleeper, and prints both
+# pids. It does not reap the other, as a parent that is slow to, and kills it
+# once the test closes its stdin.
+HOLDER = """\
+import subprocess, sys
+
+leader = subprocess.Popen(["sleep", "120"], process_group=0)
+other = subprocess.Popen(sys.argv[1:], process_group=leader.pid)
+leader.kill()
+leader.wait()
+print(leader.pid, other.pid, flush=True)
+sys.stdin.read()
+other.kill()
+"""
+
+
+def state(pid):
+    """The state letter /proc gives `pid`: Z once its main thread has ended."""
+    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+
+
+@contextlib.contextmanager
+def leaderless(*command):
+    """The pid of a group whose leader is gone, and of `command` in it once
+    /proc says that its main thread has ended. It was started with the run's
+    token, by a parent outside the test's tree."""
+    holder = subprocess.Popen(
+        ["setsid", "-f", sys.executable, "-c", HOLDER, *command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        pgid, other = map(int, holder.stdout.readline().split())
+        until(lambda: state(other) == "Z")
+        yield pgid, other
+    finally:
+        # The pipe ends once the holder and the process it held have.
+        holder.communicate(timeout=10)
+
+
+# Its main thread ends and another runs on: it lives, and /proc shows no
+# environment of it, as for a moment of a process that starts a program.
+HALF_ENDED = (
+    "import ctypes, threading, time\n"
+    "threading.Thread(target=time.sleep, args=(120,)).start()\n"
+    "ctypes.CDLL(None).pthread_exit(None)"
+)
+
+
+@pytest.mark.parametrize(
+    "command, threads",
+    [(["true"], 1), ([sys.executable, "-c", HALF_ENDED], 2)],
+    ids=["ended and not reaped", "alive"],
+)
+def test_a_group_with_a_process_of_the_run_s_that_shows_no_environment_is_refused(
+    unsent, command, threads
+):
+    """What the guard does, and not what it should: #842 is open on it. So a
+    helper here waits for the environment of what it starts."""
+    with leaderless(*command) as (pgid, other):
+        assert len(os.listdir(f"/proc/{other}/task")) == threads
+        with pytest.raises(KillRefused, match=rf"\(pid {other}, "):
+            os.killpg(pgid, signal.SIGTERM)
 
 
 def inner_python(tmp_path, body, *args, **popen):
@@ -642,6 +714,130 @@ def test_the_test_after_one_that_took_a_refusal_passes(tmp_path, outside):
     assert run.returncode == 1, run.stdout
     assert "1 failed, 1 passed" in run.stdout
     assert alive(outside)
+
+
+def until_seen(folder, comm):
+    """Shell that waits until `looks` saw a process named `comm` that was not
+    settled. The wait is bounded, for a test that fails before."""
+    seen = shlex.quote(str(folder / f"{comm}-settled-False"))
+    return (
+        f'i=0; until [ -e {seen} ] || [ "$i" -ge 3000 ]; do'
+        " i=$((i + 1)); /bin/sleep 0.01; done"
+    )
+
+
+@pytest.fixture
+def looks(tmp_path, monkeypatch):
+    """Has the helpers' waits drive the stand-ins below, in place of a clock:
+    each look that `settled` takes at a process leaves a file named for its
+    comm and the answer."""
+    settled = outside_process.settled
+
+    def look(pid):
+        comm = comm_of(pid)
+        found = settled(pid)
+        (tmp_path / f"{comm}-settled-{found}").touch()
+        return found
+
+    monkeypatch.setattr(outside_process, "settled", look)
+
+
+def slow_to_show(folder, *environment):
+    """A command that reads as a sleeper does at its start, when the kernel
+    has named it `sleep` and not set up its environment, until `looks` saw it
+    so: its comm is `sleep` and its environ empty. Then it is a sleeper with
+    `environment`."""
+    script = folder / "sleep"
+    script.write_text(
+        f"#!/bin/sh\n{until_seen(folder, 'sleep')}\n"
+        f"export {shlex.join(environment)}\nexec /bin/sleep 120\n"
+    )
+    script.chmod(0o755)
+    return f"env -i {shlex.quote(str(script))}"
+
+
+def started_by(monkeypatch, folder, command, **start):
+    """What `outside_process.start` gives when its shell runs `command` where
+    it runs `exec sleep 120`."""
+    assert outside_process.SCRIPT.count("exec sleep 120") == 1
+    script = outside_process.SCRIPT.replace("exec sleep 120", command)
+    monkeypatch.setattr(outside_process, "SCRIPT", script)
+    return outside_process.start(folder, **start)
+
+
+def test_the_helper_waits_for_the_environment_of_the_sleeper_it_starts(
+    guard, tmp_path, monkeypatch, looks
+):
+    token = guard.State.token
+    slow = slow_to_show(tmp_path, f"{kill_guard.MARK}={token}")
+    pid = started_by(monkeypatch, tmp_path, f"exec {slow}", mark=token)
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        until(lambda: not alive(pid))
+    finally:
+        outside_process.stop(pid, tmp_path)
+
+
+def test_the_helper_waits_for_its_shell_to_become_a_sleeper(
+    guard, tmp_path, monkeypatch, looks
+):
+    """The shell shows an environment too, with the token."""
+    wait = until_seen(tmp_path, "sh")
+    pid = started_by(monkeypatch, tmp_path, f"{wait}; exec sleep 120")
+    try:
+        assert comm_of(pid) == "sleep"
+    finally:
+        (tmp_path / "sh-settled-False").touch()
+        until(lambda: comm_of(pid) == "sleep")
+        outside_process.stop(pid, tmp_path)
+
+
+@pytest.mark.parametrize("written", ["", "12"], ids=["empty", "cut short"])
+def test_the_helper_reads_a_pid_once_its_line_is_whole(tmp_path, written):
+    """The shell makes the file before it writes the line to it."""
+    path = tmp_path / "pid"
+    assert pid_in(path) is None
+    path.write_text(written)
+    assert pid_in(path) is None
+    path.write_text("1234\n")
+    assert pid_in(path) == 1234
+
+
+def test_a_group_waits_for_the_environment_of_a_sleeper_with_no_token(
+    guard, tmp_path, looks
+):
+    held = Group(tmp_path, (slow_to_show(tmp_path, "NO_TOKEN=1"),))
+    try:
+        environ = Path(f"/proc/{held.members[0]}/environ").read_bytes()
+        assert b"NO_TOKEN=1" in environ.split(b"\0")
+    finally:
+        held.stop()
+
+
+@pytest.fixture
+def few_programs(tmp_path, monkeypatch):
+    """A PATH with the shell, `setsid` and what the helpers' scripts may run.
+    Any other program would be a process of the group that has ended, and is
+    not reaped when its shell is killed first: the guard refuses the group."""
+    folder = tmp_path / "programs"
+    folder.mkdir()
+    for name in ("setsid", "sh", "sleep", "env"):
+        (folder / name).symlink_to(shutil.which(name))
+    with monkeypatch.context() as patched:
+        patched.setenv("PATH", str(folder))
+        yield patched
+
+
+def test_the_helper_s_shell_runs_no_program_before_the_sleeper(few_programs, tmp_path):
+    pid = outside_process.start(tmp_path)
+    few_programs.undo()
+    outside_process.stop(pid, tmp_path)
+
+
+def test_a_group_s_shell_runs_no_program_but_the_sleepers(few_programs, tmp_path):
+    held = Group(tmp_path, ("", f"env -u {kill_guard.MARK}"))
+    few_programs.undo()
+    held.stop()
 
 
 @pytest.mark.parametrize("cwd", ["here", "elsewhere"])

@@ -193,7 +193,8 @@ The server reads these variables. With Compose, put each in `.env` when the Comp
 | `DERBYNET_TIME_ZONE` | unset | A time zone that wins over `TZ`. |
 | `MAX_UPLOAD_SIZE` | `100M` | The largest request the server takes, such as a replay clip. A size such as `16M`, `512k` or `1G`. |
 | `DERBYNET_REQUEST_TIMEOUT` | `30` | Seconds a request may take. Raise it for a very long schedule, such as `600`. |
-| `GUNICORN_WORKERS` | `4` | How many requests the server handles at once. |
+| `GUNICORN_WORKERS` | `4` | How many requests the server handles at once, beside the streams at `/events`. |
+| `GUNICORN_EVENT_THREADS` | `64` | The threads that serve the streams at `/events`, where the server can tell a kiosk that something changed. A whole number above 48, the most streams it keeps open. |
 | `DERBYNET_URL_PREFIX` | empty | Serves the server under a path, such as `/derbynet`, as well as at `/`. See [Use your own proxy](#use-your-own-proxy). |
 | `DERBYNET_ALLOWED_HOSTS` | `*` | The host names the server answers to, separated by commas. A server on the internet should name its own. `localhost` and `127.0.0.1` always answer, for the container's health check. |
 | `DERBYNET_CSRF_TRUSTED_ORIGINS` | empty | Extra origins, such as `https://derby.example.org`, for the pages behind another HTTPS proxy. |
@@ -222,6 +223,8 @@ A server that already runs a web server or a proxy, such as Nginx Proxy Manager,
 
 - `DERBYNET_TRUSTED_PROXIES`: the address the proxy reaches the container from, so the server believes the proxy when it says a request came over HTTPS, and which client sent it (D118). For a proxy on the host, on Docker's default network, that address is `172.17.0.1`; `docker network inspect bridge` shows it. For a proxy in another container on a shared Docker network, it is that network's subnet, which `docker network inspect <network>` shows.
 - `DERBYNET_CSRF_TRUSTED_ORIGINS`: the site's HTTPS address, such as `https://derby.example.org`, so forms posted from it are taken.
+
+The server keeps a reply open at `/events`, or at `/my-derbynet/events` under a path, for as long as a client listens there for changes, as each open kiosk page does (ADR-15). A proxy has to pass that reply on as it comes, without buffering, and must not give up on it when it is quiet: the server sends a line every 4 seconds then, so a read timeout has to be longer than that. nginx's own defaults do both, because the reply asks it not to buffer.
 
 None of these three proxies is tested by the project's checks (D107). The server uses no websockets yet, so the websocket settings below change nothing today.
 

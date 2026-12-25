@@ -84,7 +84,8 @@
     box = document.querySelector('[data-slides]');
     titleSlide = box.dataset.titleSlide;
     titleOnly();
-    // Every 10 s (slideshow.js:122).
-    Kiosk.poll(poll, 10000, 'every');
+    // Every 10 s (slideshow.js:122). Each poll shows the next slide, so no
+    // notice runs it: a race would skip slides.
+    Kiosk.poll(poll, 10000, 'every', {notices: false});
   });
 }());

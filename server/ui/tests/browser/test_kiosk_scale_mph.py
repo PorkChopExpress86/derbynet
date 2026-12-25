@@ -20,6 +20,10 @@ from ui.tests.browser.conftest import shoot
 from ui.tests.browser.helpers import pause_clock_at
 from ui.tests.browser.test_kiosk_pages import day, open_kiosk  # noqa: F401
 
+# These tests run the page's clock by hand, and a notice of the event stream
+# makes the page poll with no clock (#820).
+pytestmark = pytest.mark.usefixtures("no_stream")
+
 PAUSED_AT = datetime(2026, 11, 9, 12, 0, 0)
 WAIT_MS = 10_000  # kiosk-simple.js drive(): the setTimeout after a drive
 SLACK_MS = 1000

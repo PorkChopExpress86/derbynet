@@ -103,6 +103,13 @@ SECOND_ITEM = f"'{SECOND} net::ERR_NETWORK_CHANGED'"
 CONSOLE_ITEM = "'console: Failed to load resource: net::ERR_NETWORK_CHANGED'"
 
 
+# The harness's own line for an event stream that ended (`KEEP_STREAMS` in
+# ui/tests/browser/conftest.py), beside the failed request of the stream.
+STREAM_URL = "http://localhost:45757/events?topics=kiosk,race"
+STREAM_FAILED = f"'request failed: {STREAM_URL} net::ERR_NETWORK_CHANGED'"
+STREAM_ENDED = f"'console: event stream ended: {STREAM_URL}'"
+
+
 def listing(*items):
     """The harness's teardown <error> listing `items`, one per line."""
     return failure(message=TEARDOWN, text=every_item(*items), tag="error")
@@ -124,6 +131,8 @@ def listing(*items):
         listing(FIRST_ITEM, CONSOLE_ITEM, SECOND_ITEM, CONSOLE_ITEM),
         listing(CONSOLE_ITEM, FIRST_ITEM),
         listing(FIRST_ITEM, SECOND_ITEM, CONSOLE_ITEM),
+        listing(STREAM_FAILED, CONSOLE_ITEM, STREAM_ENDED),
+        listing(STREAM_ENDED, STREAM_FAILED),
     ],
     ids=[
         "page-load",
@@ -137,6 +146,8 @@ def listing(*items):
         "every-item-each-request-with-its-console-line",
         "every-item-console-line-first",
         "every-item-fewer-console-lines-than-requests",
+        "an-event-stream-that-ended",
+        "an-event-stream-that-ended-first",
     ],
 )
 def test_a_changed_network_is_rerun(element):
@@ -219,6 +230,12 @@ def harness(**change):
         listing(FIRST_ITEM, CONSOLE_ITEM.replace("'console: ", "'pageerror: ")),
         listing(FIRST_ITEM, CONSOLE_ITEM.replace("'console", "'x console")),
         listing(FIRST_ITEM, CONSOLE_ITEM.replace("'", "")),
+        # A stream that ended with no failed request of its own: the server
+        # ended it.
+        listing(STREAM_ENDED),
+        listing(FIRST_ITEM, STREAM_ENDED),
+        listing(STREAM_FAILED, STREAM_ENDED, STREAM_ENDED),
+        listing(STREAM_FAILED, STREAM_ENDED.replace("ended", "refused")),
         harness(
             text=every_item(FIRST_ITEM, SECOND_ITEM).replace(
                 "one per line:", "one per line: (cut)"
@@ -268,6 +285,10 @@ def harness(**change):
         "console-line-as-a-page-error",
         "console-line-not-first",
         "console-line-unquoted",
+        "a-stream-ended-alone",
+        "a-stream-ended-beside-another-request",
+        "a-stream-ended-twice-and-failed-once",
+        "a-stream-refused",
         "every-item-header-with-text-after",
         "one-item-with-text-after",
         "request-failed-not-raised",
@@ -285,6 +306,11 @@ def test_another_failure_is_not_rerun(element):
     )
     assert len(named) == 1
     assert named[0].startswith(f"  {ET.fromstring(element).tag} c::t0: ")
+
+
+def test_the_refusal_names_a_stream_that_ended_with_no_failed_request():
+    _, reason = nc.rerun_args(junit(listing(FIRST_ITEM, STREAM_ENDED)), SUMMARY, [])
+    assert reason.endswith(f"; first item not a changed network: {STREAM_ENDED}")
 
 
 def test_one_other_failure_among_changed_networks_is_not_rerun():
