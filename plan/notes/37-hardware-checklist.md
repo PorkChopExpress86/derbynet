@@ -21,14 +21,13 @@ Build `derby-timer.jar` in the harness image, as `testing/README.md` ("Race a ro
 
 ```bash
 testing/docker/run-suite.sh harness
-mkdir -p "$tree" "$tree/logs"
-git archive HEAD timer lib templates server/ui/static/timer | tar -x -C "$tree"
+mkdir -p "$tree"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD:/derbynet:ro" -v "$tree:/tree" "$DERBYNET_TEST_PREFIX-harness" \
-    bash testing/build-timer-without-website.sh /tree
+    bash testing/build-timer-without-website.sh /tree && mkdir -p "$tree/logs"
 ```
 
-The jar is `$tree/timer/dist/lib/derby-timer.jar`.
+The jar is `$tree/timer/dist/lib/derby-timer.jar`. The build takes only an empty `$tree`: a second run prints `fatal: destination path '/tree' already exists and is not an empty directory.`, builds nothing and leaves the first jar there. To build again, first move the folder away with the logs in it, `mv "$tree" "$tree-$(date +%H%M%S)"`, then run the block again. The cleanup below leaves the moved folder for you to delete.
 
 The kiosk laptop reaches the server over the tailnet, as #569's checklist serves the iPhone. The laptop must be on the tailnet. **This step is unproven:** it was checked by reading `bin/phone` and was not run for this checklist. `bin/phone` starts beside the serves of other programs and leaves them as they are, such as the two the desktop had on ports 8443 and 8444 on 2026-12-21. When one of them is on port 443 or 80, `bin/phone` names the port and what is served there, starts nothing, and exits 1. That serve belongs to another service, so ask before changing it. Run this once, and paste what it printed into the comment on #37:
 
