@@ -279,17 +279,16 @@ sudo apt-mark hold PACKAGE
 Stop the old server, which runs in nginx, and keep it from starting again after a reboot. Any other web site on that nginx stops too:
 
 ```sh
-sudo systemctl stop nginx
-sudo systemctl disable nginx
+sudo systemctl disable --now nginx
 ```
 
-Back up the two folders into a file, `derbynet-php.tgz`. Then, in a folder that has no `php` folder yet, copy them into a new folder named `php`, for the import, and make the copy yours:
+Back up the two folders into a file, `derbynet-php.tgz`. Then, in a folder that has no `php` folder yet, copy them into a new folder named `php`, for the import, and make the copy yours. Copy the block whole, since each `&&` runs the next command only when the one before it worked:
 
 ```sh
-sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet
-mkdir php
-sudo cp -a /var/www/html/derbynet/local php/local
-sudo cp -a /var/lib/derbynet php/data
+sudo tar -czf derbynet-php.tgz /var/www/html/derbynet/local /var/lib/derbynet &&
+mkdir php &&
+sudo cp -a /var/www/html/derbynet/local php/local &&
+sudo cp -a /var/lib/derbynet php/data &&
 sudo chown -R "$(id -u):$(id -g)" php
 ```
 
@@ -299,10 +298,15 @@ A Raspberry Pi cannot run the new server (D21). Copy the `php` folder to the com
 
 ### Roll back on Debian
 
-To go back to the old server, stop the new server, in the folder that holds its `compose.yaml`, and start nginx again:
+To go back to the old server, stop the new server, in the folder that holds its `compose.yaml`:
 
 ```sh
 docker compose stop
+```
+
+Then start nginx again, on the old server's computer:
+
+```sh
 sudo systemctl enable --now nginx
 ```
 
@@ -320,7 +324,7 @@ Hold the package again, with its name in place of `PACKAGE`, or the next upgrade
 sudo apt-mark hold PACKAGE
 ```
 
-The old server now opens the event that was open at the backup. An event you made on it since then is still there: log in, open Set-Up, press "Choose Database", pick it from the list, and press "Submit".
+The old server now has the settings of the day of the backup: it opens the event that was open then, and takes the passwords that were set then. An event you made on it since then is still there: log in, open Set-Up, press "Choose Database", pick it from the list, and press "Submit".
 
 **The events were lost too.** Only when `/var/lib/derbynet` no longer holds your events, put both folders back, after the two steps above. This takes each event back to the day of the backup, and what the old server raced since then is lost:
 
@@ -337,14 +341,14 @@ sudo apt install PACKAGE=VERSION
 When nginx is stopped, this ends with "E: Sub-process /usr/bin/dpkg returned an error code (1)", since the package's install script reloads nginx last. Then start nginx, and finish the install:
 
 ```sh
-sudo systemctl enable --now nginx
+sudo systemctl enable --now nginx &&
 sudo dpkg --configure -a
 ```
 
 The events stayed when the package was removed. Put back only the settings folder, and hold the package again, since a package installed again is not held:
 
 ```sh
-sudo tar -xzf derbynet-php.tgz -C / var/www/html/derbynet/local
+sudo tar -xzf derbynet-php.tgz -C / var/www/html/derbynet/local &&
 sudo apt-mark hold PACKAGE
 ```
 
@@ -355,7 +359,7 @@ Do this last, when the import is checked, the new server has run a race, and you
 Release the hold and remove the package in one go, with its name in place of `PACKAGE`, and answer `y` when `apt` asks:
 
 ```sh
-sudo apt-mark unhold PACKAGE
+sudo apt-mark unhold PACKAGE &&
 sudo apt remove PACKAGE
 ```
 
@@ -395,7 +399,7 @@ sudo chown -R "$(id -u):$(id -g)" php
 
 Then [start the new server and import](#start-the-new-server-and-import).
 
-To roll back, stop the new server. The old folders were only read; when one was lost after all, put both back with `sudo tar -xzf derbynet-php.tgz -C /`, as on Debian.
+To roll back, stop the new server. The old folders were only read. When the settings folder was lost after all, put it back alone, with `sudo tar -xzf derbynet-php.tgz -C / Library/WebServer/Documents/derbynet/local`, the settings folder you backed up without its first `/`. Only when the data folder was lost, put both back, with `sudo tar -xzf derbynet-php.tgz -C /`: this takes each event back to the day of the backup, and what the old server raced since then is lost.
 
 ```sh
 docker compose stop
