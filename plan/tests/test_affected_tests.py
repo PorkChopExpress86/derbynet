@@ -296,11 +296,12 @@ class Website(unittest.TestCase):
         self.assertIn('ui/tests/test_settings_bounds.py', commands(out))
 
 
-    def test_a_generator_table_runs_its_conversion_check(self):
-        out = run('website/inc/generators/four-lanes.inc')
-        self.assertIn('racing/engine/tests/test_generator_tables.py',
-                      section(out, 'website/inc/generators/four-lanes.inc'))
-        self.assertIn('tools/convert_generators.py --check', commands(out))
+    def test_a_generator_table_runs_the_test_of_its_conversion(self):
+        """The test runs `convert_generators.py --check` itself (#824). It
+        names no 5-lanes.inc, so it is here by the folder's rule."""
+        out = run('website/inc/generators/5-lanes.inc', root=REPO)
+        self.assertIn('racing/engine/tests/test_generator_tables.py', commands(out))
+        self.assertNotIn('convert_generators.py', commands(out))
 
     def test_php_no_test_names_says_so(self):
         out = run('website/index.php')
@@ -4871,6 +4872,12 @@ class RealTree(unittest.TestCase):
             with self.subTest(path=path, reader=reader):
                 self.assertIn(f'      {reader}\n', section(out, path) + '\n')
 
+    def test_the_config_roles_text_maps_to_the_import_that_reads_it(self):
+        """php_layouts.py, which is no test file, copies the text for
+        test_migrate_from_php.py, and that test names the file (#824)."""
+        out = run('server/accounts/tests/data/config-roles-default.inc', root=REPO)
+        self.assertIn('transfer/tests/test_migrate_from_php.py', commands(out))
+
     def test_each_testing_file_maps_to_every_test_that_cites_its_path(self):
         """#431 narrowed testing/ names to their cites: a test that writes a
         tracked file's `testing/<rel>` keeps it, and #399's stand-ins map
@@ -4920,7 +4927,8 @@ class RealTree(unittest.TestCase):
         for stand_in in ('testing/timer-stand-in/curl', 'testing/timer-stand-in/sleep'):
             for test in ('tests/test_pipefail_pipes.py', 'tests/test_subshell_state.py'):
                 self.assertIn(test, targets(stand_in), stand_in)
-        self.assertIn('tests/test_php_cite_lines.py', targets('testing/test-face-detection.php'))
+        self.assertIn('tests/test_php_cite_lines.py',
+                      targets('testing/data/carphotos/make-pattern-o6.py'))
         self.assertIn('tests/test_golden_inputs.py', targets('testing/common.sh'))
         self.assertIn('legacy_api/tests/test_testing_scripts.py', targets('testing/actionj'))
         self.assertIn('media/tests/test_faces.py', targets('testing/data/headshots/Cub-0033.jpg'))

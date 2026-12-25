@@ -1,3 +1,4 @@
+import hashlib
 import os
 import subprocess
 import sys
@@ -7,6 +8,8 @@ import pytest
 from django.test import override_settings
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
+# PHP's website/favicon.ico.
+FAVICON_SHA256 = "94d26b93f70aaf73806a2c989870299d930567f5e5ae41b3559ea0d41ba1d402"
 
 
 @pytest.mark.django_db
@@ -108,9 +111,16 @@ def test_favicon_is_php_s_icon_for_a_visitor(client):
 
     assert response.status_code == 200
     assert response["Content-Type"].startswith("image/")
-    php = SERVER_DIR.parent / "website" / "favicon.ico"
-    assert b"".join(response.streaming_content) == php.read_bytes()
+    icon = b"".join(response.streaming_content)
+    assert hashlib.sha256(icon).hexdigest() == FAVICON_SHA256
     assert "sessionid" not in client.cookies
+
+
+def test_the_pinned_favicon_is_php_s():
+    php = SERVER_DIR.parent / "website" / "favicon.ico"
+    if not php.exists():
+        pytest.skip("website/ is gone (#62); FAVICON_SHA256 is the record")
+    assert hashlib.sha256(php.read_bytes()).hexdigest() == FAVICON_SHA256
 
 
 @pytest.mark.django_db
