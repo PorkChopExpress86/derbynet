@@ -3,6 +3,7 @@ retro): its text occurs once, the tests it names run and none is
 deselected, and no other run holds or has changed the file."""
 
 import os
+import re
 import select
 import signal
 import subprocess
@@ -63,6 +64,9 @@ def test_waits():
     time.sleep(60)
 """
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+# `git commit` would start maintenance, which works in the project after the
+# commit has returned: its prune can take a work tree git is still adding (#864).
+GIT += ["-c", "maintenance.auto=false"]
 # The project has no ini file, so no Django settings.
 TOOL_UNSET = ("DJANGO_SETTINGS_MODULE",)
 DEV_TOOLS = "DERBYNET_DEV_TOOLS"
@@ -1085,6 +1089,18 @@ def commit(project, module, tests=""):
     subprocess.run([*GIT, "commit", "-qam", "change"], cwd=project, check=True)
 
 
+def test_a_commit_starts_no_background_maintenance(project, tmp_path_factory):
+    trace = tmp_path_factory.mktemp("trace") / "trace"
+    subprocess.run(
+        [*GIT, "commit", "-q", "--allow-empty", "-m", "empty"],
+        cwd=project,
+        env={**os.environ, "GIT_TRACE2": str(trace)},
+        check=True,
+    )
+    # Each git process traces its command's name, a child of the commit too.
+    assert re.findall(r"cmd_name (\S+)", trace.read_text()) == ["commit"]
+
+
 def test_listed_runs_each_mutant_and_names_each_survivor(project):
     """`pick(1, 1)` and `pick(0, 1)` leave `0 < b` made true alive: no case
     has b at 0 or below."""
@@ -1561,8 +1577,7 @@ def waiting_copies(project, tool, count):
 def half_made(project):
     """A work tree whose `commondir` is there and empty, and that file. A
     listing exits with 128 while it is empty. The rest is as git makes it, so
-    a prune leaves it: the maintenance that the project's commit starts can
-    still run one here (#864)."""
+    a prune leaves it."""
     copy = project / "ghost"
     subprocess.run(
         ["git", "worktree", "add", "-q", "--detach", copy], cwd=project, check=True
