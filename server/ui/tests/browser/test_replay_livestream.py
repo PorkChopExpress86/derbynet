@@ -105,6 +105,8 @@ def tool(name: str) -> str:
 class Media:
     def __init__(self, folder: Path, auth_url: str):
         self.rtmp, self.whep = free_port(), free_port()
+        while self.whep == self.rtmp:
+            self.whep = free_port()
         config = folder / "mediamtx.yml"
         config.write_text(
             MEDIAMTX_CONFIG.format(
@@ -119,13 +121,13 @@ class Media:
             self.process = subprocess.Popen(
                 [tool("mediamtx"), str(config)], stdout=out, stderr=subprocess.STDOUT
             )
+        # Its own log, since another process's listener answers a connect too.
+        started = f"[WebRTC] started with listeners on 127.0.0.1:{self.whep} "
         deadline = time.monotonic() + 10
-        while True:
-            with socket.socket() as s:
-                if s.connect_ex(("127.0.0.1", self.rtmp)) == 0:
-                    break
-            assert self.process.poll() is None, self.log.read_text()
-            assert time.monotonic() < deadline, self.log.read_text()
+        while started not in self.log.read_text():
+            if self.process.poll() is not None or time.monotonic() >= deadline:
+                self.stop()
+                raise AssertionError(self.log.read_text())
             time.sleep(0.1)
 
     def url(self, key: str) -> str:
@@ -146,6 +148,94 @@ def media(settings, live_server, tmp_path):
     settings.LIVESTREAM_MEDIA_SECRET = SECRET
     yield found
     found.stop()
+
+
+def pick_first(monkeypatch, *ports: int):
+    """`free_port` gives `ports` first, in that order, then real picks. They
+    run out, so a loop that never stops picking fails instead of hanging."""
+    real, picks = free_port, iter([*ports, *[None] * 20])
+
+    def pick(kind=socket.SOCK_STREAM):
+        port = next(picks)
+        return real(kind) if port is None else port
+
+    monkeypatch.setitem(globals(), "free_port", pick)
+
+
+class Clock:
+    """`time` as `Media` reads it while it starts: each sleep moves it on by
+    what was asked, and really sleeps until `skips()` is true. The sleeps run
+    out, so a wait with no end fails instead of hanging."""
+
+    def __init__(self, monkeypatch, skips=lambda: False):
+        self.now, self.slept, self.skips = 0.0, 0.0, skips
+        self.sleeps = iter([time.sleep] * 200)
+        monkeypatch.setitem(globals(), "time", self)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float):
+        self.now += seconds
+        really_sleep = next(self.sleeps)
+        if not self.skips():
+            self.slept += seconds
+            really_sleep(seconds)
+
+
+def test_the_media_service_starts_when_both_picks_give_one_port(monkeypatch, tmp_path):
+    """#817: `free_port` closes its socket before it returns, so the WHEP
+    pick now and then gave the RTMP port again, and mediamtx's WebRTC
+    listener then failed on the port its RTMP listener held."""
+    port = free_port()
+    pick_first(monkeypatch, port, port)
+    found = Media(tmp_path, "http://unasked.test/")
+    try:
+        assert found.rtmp == port
+        assert found.whep != port
+    finally:
+        found.stop()
+
+
+@pytest.mark.parametrize("taken", ["rtmp", "whep"])
+def test_a_media_service_whose_port_is_taken_raises_with_its_log(
+    monkeypatch, tmp_path, taken
+):
+    """`Media` raises once mediamtx has exited, before its limit of 10 s.
+    Another listener on the RTMP port once passed for mediamtx's own
+    (#817)."""
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        port = other.getsockname()[1]
+        ports = {"rtmp": [port], "whep": [free_port(), port]}[taken]
+        pick_first(monkeypatch, *ports)
+        clock = Clock(monkeypatch)
+        with pytest.raises(AssertionError) as raised:
+            Media(tmp_path, "http://unasked.test/").stop()
+    error = f"listen tcp 127.0.0.1:{port}: bind: address already in use"
+    assert error in str(raised.value)
+    assert clock.now < 10
+
+
+def test_a_media_service_that_opens_no_whep_port_is_ended(monkeypatch, tmp_path):
+    """With WebRTC off, mediamtx opens the RTMP port and keeps running.
+    `Media` gives up after 10 s, which the clock skips once the RTMP listener
+    is up, and ends the process, which no fixture could stop (#817)."""
+    monkeypatch.setitem(globals(), "MEDIAMTX_CONFIG", "webrtc: no\n" + MEDIAMTX_CONFIG)
+    log = tmp_path / "mediamtx.log"
+    rtmp_up = "[RTMP] started with listener on"
+    clock = Clock(monkeypatch, skips=lambda: rtmp_up in log.read_text())
+    # Kept here, since a Media that raises is assigned to nothing.
+    found = object.__new__(Media)
+    try:
+        with pytest.raises(AssertionError) as raised:
+            found.__init__(tmp_path, "http://unasked.test/")
+        assert rtmp_up in str(raised.value)
+        # One sleep of 0.1 s past the limit at most.
+        assert 10 <= clock.now < 10.2
+        assert clock.slept < clock.now
+        assert found.process.poll() is not None
+    finally:
+        found.stop()
 
 
 # x264's rate control at most 1 Mbps over a 200 kbit buffer keeps each frame
