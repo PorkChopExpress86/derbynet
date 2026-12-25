@@ -106,10 +106,6 @@ EVALUATE_KNOWN = {
         "test_replay_camera_test.py",
         "test_find_the_best_setting_keeps_the_first_setting_that_passes",
     ): 1,
-    (
-        "test_replay_livestream.py",
-        "test_the_camera_test_measures_the_livestream_and_offers_no_ladder",
-    ): 1,
     ("test_results.py", "test_d37_a_closed_lanes_times_show_dropped"): 1,
     ("test_settings_ice_servers.py", "test_the_field_takes_what_chromium_takes"): 3,
     ("test_shell.py", "test_each_role_sees_exactly_its_registry_entries"): 3,
@@ -127,8 +123,8 @@ EVALUATE_KNOWN = {
     ): 2,
     ("test_vote.py", "test_the_voting_code_opens_one_ballot_on_every_phone"): 1,
 }
-KNOWN_TESTS = 53
-KNOWN_READS = 80
+KNOWN_TESTS = 52
+KNOWN_READS = 79
 
 MARK = "# one read:"
 
