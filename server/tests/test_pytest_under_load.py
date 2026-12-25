@@ -475,9 +475,9 @@ def wait_ended(run, out, steps=()):
 
 
 class FakeClock:
-    """A stand-in for the `time` module in wait_through: its sleep moves
-    its clock on, and refuses to pass `limit`, so a wait that never ends
-    fails."""
+    """A stand-in for the `time` module in wait_through and wait_until: its
+    sleep moves its clock on, and refuses to pass `limit`, so a wait that
+    never ends fails."""
 
     def __init__(self, limit):
         self.now = 0.0
@@ -651,12 +651,31 @@ def entry_text(lock, entry):
         return (line / entry).read_text()
 
 
+def group_empty(pgid):
+    """Whether group `pgid` holds no process, not even one that has ended and
+    is not collected yet. tools/kill_guard.py lets signal 0 through."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def wait_until_empty(pgid, seconds=5):
+    """Wait until group `pgid` holds no process, for at most `seconds`."""
+    wait_until(lambda: group_empty(pgid), f"end of group {pgid}", seconds)
+
+
 def finish(tmp_path, *runs):
     """Ends `runs` at the end of a test: `go` in every folder of `tmp_path`
     lets each stub and each stand-in hand-off end, those still waiting in
     the line too once they start, and `go-NAME` beside each `at-NAME` lets
     each run waiting in a pause go on; a run still going after the wait is
-    killed."""
+    killed, and so is what a run that ended left in its group and did not
+    end in wait_until_empty()'s time. During it a process of the group may
+    be ending: its environment is gone, so tools/kill_guard.py cannot tell
+    that it is the run's and refuses the signal, and tools/mutate.py reads a
+    refusal as a killed mutant (#891)."""
     for folder in tmp_path.iterdir():
         if folder.is_dir():
             (folder / "go").write_text("")
@@ -665,12 +684,12 @@ def finish(tmp_path, *runs):
     for run in runs:
         try:
             run.wait(timeout=90)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(run.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            wait_until_empty(run.pid)
+        except subprocess.TimeoutExpired, AssertionError:
+            try:
+                os.killpg(run.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_a_second_load_run_waits_for_the_first_and_names_it(tmp_path):
@@ -1234,6 +1253,122 @@ def test_finish_lets_a_run_waiting_in_a_pause_go_on(tmp_path):
     finish(tmp_path, handoff)
     assert handoff.returncode == 0
     assert not (tmp_path / "limit-handoff").exists()
+
+
+def environment(pid):
+    """What /proc gives of the environment of `pid`: nothing when it refuses."""
+    try:
+        return Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return b""
+
+
+def ended_run(*left):
+    """A run in a session of its own that has ended, and left the command
+    `left` in its group."""
+    run = subprocess.Popen(
+        ["bash", "-c", '"$@" &', "bash", *left], start_new_session=True
+    )
+    assert run.wait(timeout=30) == 0
+    return run
+
+
+def record_kills(monkeypatch, clock):
+    """The signals sent to a group from now on, but signal 0, each as (the
+    group, the signal, the time on `clock`); each is sent too."""
+    sent = []
+    killpg = os.killpg
+
+    def recorded(pgid, sig):
+        if sig != 0:
+            sent.append((pgid, sig, clock.now))
+        killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", recorded)
+    return sent
+
+
+def test_finish_signals_no_group_whose_last_process_is_still_ending(
+    tmp_path, monkeypatch
+):
+    """The process is a zombie when finish() starts, and it ends during the
+    wait: finish() then returns, before its deadline, with no signal sent
+    (#891). Its first thread has ended and another still runs, as in a pytest
+    that a signal stops: it stays in its group, with no environment to
+    read."""
+    # It ends once `release` is there, or by itself when nobody writes that.
+    still_ending = """if True:
+        import ctypes, os, sys, threading, time
+        from pathlib import Path
+
+        def last_thread():
+            for _ in range(6000):
+                if Path(sys.argv[1]).with_name("release").exists():
+                    break
+                time.sleep(0.01)
+            os._exit(0)
+
+        threading.Thread(target=last_thread).start()
+        Path(sys.argv[1]).write_text(str(os.getpid()))
+        ctypes.CDLL(None).pthread_exit(None)
+    """
+    pid_file = tmp_path / "pid"
+    run = ended_run(sys.executable, "-c", still_ending, str(pid_file))
+    wait_until(lambda: pid_file.exists() and pid_file.read_text(), "pid")
+    pid = int(pid_file.read_text())
+    wait_until(lambda: not alive(pid), "zombie")
+    assert os.getpgid(pid) == run.pid
+    assert environment(pid) == b""
+    real_time = time
+    clock = fake_clock(monkeypatch)
+    sent = record_kills(monkeypatch, clock)
+    move_on = clock.sleep
+
+    def sleep(seconds):
+        """Lets the process end during finish()'s first sleep, and returns
+        once it is collected, however long that takes the computer."""
+        (tmp_path / "release").write_text("")
+        for _ in range(3000):
+            if group_empty(run.pid):
+                break
+            real_time.sleep(0.01)
+        move_on(seconds)
+        clock.sleep = move_on
+
+    clock.sleep = sleep
+    finish(tmp_path, run)
+    assert sent == []
+    assert group_empty(run.pid)
+    assert 0 < clock.now < 5
+
+
+def test_finish_kills_what_an_ended_run_left_running(tmp_path, monkeypatch):
+    """A group that does not empty gets SIGKILL after 5 s, and not before
+    (#891)."""
+    run = ended_run("sleep", "300")
+    clock = fake_clock(monkeypatch)
+    sent = record_kills(monkeypatch, clock)
+    finish(tmp_path, run)
+    [(group, sig, when)] = sent
+    assert group == run.pid
+    assert sig == signal.SIGKILL
+    assert 5 <= when < 6
+
+
+def test_finish_kills_a_run_still_going_after_its_wait_at_once(tmp_path, monkeypatch):
+    """A run still going after its own wait gets no second one (#891)."""
+    run = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    clock = fake_clock(monkeypatch)
+    sent = record_kills(monkeypatch, clock)
+    wait = run.wait
+
+    def times_out(timeout):
+        raise subprocess.TimeoutExpired(run.args, timeout)
+
+    monkeypatch.setattr(run, "wait", times_out)
+    finish(tmp_path, run)
+    assert sent == [(run.pid, signal.SIGKILL, 0)]
+    assert wait(timeout=30) == -signal.SIGKILL
 
 
 def test_a_hand_off_exits_with_its_command_s_status(tmp_path):
