@@ -229,7 +229,7 @@ def before_each_commit(look):
                 look(statements)
         elif open:
             open[-1][1].append((sql, params))
-        elif "SAVEPOINT" not in sql:
+        else:
             look([(sql, params)])
         return execute(sql, params, many, context)
 
@@ -238,16 +238,25 @@ def before_each_commit(look):
 
 
 def is_bump(statement, topic: str) -> bool:
+    """No site reads the table, so any statement on it is a write."""
     sql, params = statement
-    return sql.startswith(("UPDATE", "INSERT")) and (
-        "kiosks_topic" in sql and topic in params
-    )
+    return "kiosks_topic" in sql and topic in params
+
+
+def test_a_bump_is_told_by_its_table_and_its_topic(event):
+    seen = []
+    with before_each_commit(seen.extend):
+        lock_race_state(event.pk)
+
+    assert [is_bump(s, RACE) for s in seen] == [False, False, True]
+    assert not any(is_bump(s, KIOSK) for s in seen)
+    assert not is_bump(("UPDATE core_racestate", (RACE,)), RACE)
 
 
 @each_site
 def test_a_change_that_rolls_back_leaves_its_topic(client, event, racing, topic, site):
     """The transaction that bumps the topic fails as it commits, and takes
-    the whole change with it."""
+    the whole change with it. The bump is not alone in it."""
     change = site(client, event, racing)
     before = rows(event)
     refused = []
@@ -263,6 +272,7 @@ def test_a_change_that_rolls_back_leaves_its_topic(client, event, racing, topic,
         change()
 
     assert len(refused) == 1
+    assert not all(is_bump(s, topic) for s in refused[0])
     assert rows(event) == before
 
 
@@ -449,9 +459,7 @@ def test_a_finished_of_zeroes_sends_a_notice_as_racing_stops(client, event, raci
 
 
 def test_one_raced_heat_bumps_race_five_times(client, event, racing):
-    """STARTED bumps it 1 time, for the timer's state. FINISHED bumps it 4
-    times: for the heat, for the timer's state, and for the lock that each
-    check of a waiting final takes again."""
+    """The cost of the lock's bump, as #818 asks for it."""
     before = version(event, RACE)
     timer(client, "STARTED")
     started = version(event, RACE)

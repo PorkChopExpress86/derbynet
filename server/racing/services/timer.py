@@ -74,6 +74,10 @@ FAKE_TIMER_LANES = (2, 8)
 # ----- the timer's state -----
 
 
+def _malfunctioning(timer: TimerState | TimerStatus) -> bool:
+    return timer.malfunction_requires_reset or timer.malfunction_expires_at is not None
+
+
 @dataclass
 class TimerState:
     """`new TimerState()`: the stored state with the contact timeout and an
@@ -124,11 +128,7 @@ class TimerState:
     @property
     def troubled(self) -> bool:
         """Unhealthy, or a malfunction in force."""
-        return (
-            self.unhealthy
-            or self.malfunction_requires_reset
-            or self.malfunction_expires_at is not None
-        )
+        return self.unhealthy or _malfunctioning(self)
 
     def set_malfunction(self, now: datetime, message: str) -> None:
         self.malfunction_expires_at = now + MALFUNCTION_DURATION
@@ -187,13 +187,9 @@ def time_out(event: Event, row: TimerStatus, timer: TimerState, now) -> audit.Re
 
 def _shown(row: TimerStatus) -> tuple:
     """What the kiosk pages' polls show of the timer: its state, whether it is
-    in trouble, and its message (#818). Whether a malfunction has an expiry,
-    not when it is, so the same trouble reported again sends no notice."""
-    return (
-        row.state,
-        row.malfunction_requires_reset or row.malfunction_expires_at is not None,
-        row.malfunction_message,
-    )
+    in trouble, and its message (#818). Not when a malfunction expires, so the
+    same trouble reported again sends no notice."""
+    return row.state, _malfunctioning(row), row.malfunction_message
 
 
 # ----- the current heat, as get_running_round() gives it -----

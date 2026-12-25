@@ -1,12 +1,14 @@
 """`GET /events` against a threaded live server (#818). The bump sites are in
 `kiosks/tests/test_topics.py`.
 
-The server sees that a client left only when a write to it fails, so the
-tests shorten the interval between writes, and `server` waits at the end
-for every stream it opened and for the reader: a reader left running holds the
-Postgres test database open."""
+`server` puts `alive` past the end of every test, so only the reader can wake
+a stream, and a notice it does not deliver never comes. `quick_alive` is for
+the tests of `alive` itself, and of what finds that a client left. `server`
+waits at the end for every stream it opened and for the reader: a reader left
+running holds the Postgres test database open."""
 
 import http.client
+import itertools
 import subprocess
 import sys
 import threading
@@ -56,11 +58,8 @@ class Listener:
 
     def next(self) -> dict[str, str]:
         """The next block's fields. A comment's field has no name."""
-        fields = {}
-        while line := self.response.readline().decode().rstrip("\n"):
-            name, _, value = line.partition(": ")
-            fields[name] = value
-        return fields
+        lines = iter(lambda: self.response.readline().decode().rstrip("\n"), "")
+        return dict(line.split(": ", 1) for line in lines)
 
     def notice(self) -> str:
         """The next event that names a topic, as `<topic> <token>`."""
@@ -84,7 +83,7 @@ class Listener:
 def server(request, monkeypatch):
     """`server(topics)` opens a stream on the live server, with an event
     open."""
-    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 0.1)
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 2 * WAIT)
     url = request.getfixturevalue("live_server").url
     opened = []
 
@@ -95,7 +94,18 @@ def server(request, monkeypatch):
     yield listen
     for listener in opened:
         listener.close()
+    # A stream finds that its client left when it writes, so each read gives
+    # it something to write.
+    fresh = itertools.count()
+    monkeypatch.setattr(
+        topics, "current_tokens", lambda: dict.fromkeys(topics.TOPICS, next(fresh))
+    )
     wait_until(lambda: readers() == [])
+
+
+@pytest.fixture
+def quick_alive(server, monkeypatch):
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 0.1)
 
 
 @pytest.fixture
@@ -193,20 +203,16 @@ def test_a_new_client_starts_from_the_versions_as_it_opened(event, server, monke
 
 
 @live
-def test_a_second_client_gets_its_tokens_at_once(event, server, monkeypatch):
-    """With no change to wake it, and before its first `alive`, which comes
-    after 4 s, 3.8 s past the reader's next read."""
-    short = stream_limits.ALIVE_SECONDS
+def test_a_second_client_gets_its_tokens_with_no_change(event, server):
+    """The reader's next read wakes it. The slack is 2 s less the wait for
+    that read: 2 - `READ_SECONDS` = 1.8 s."""
     server().tokens()
-    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 4)
 
-    client = server()
-    first = [client.next()["event"] for _ in topics.TOPICS]
-    # Its writes from here on find that it left soon after.
-    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", short)
+    asked = time.monotonic()
+    server().tokens()
 
-    assert set(first) == set(topics.TOPICS)
-    assert 4 - stream_limits.READ_SECONDS == 3.8
+    assert time.monotonic() - asked < 2
+    assert 2 - stream_limits.READ_SECONDS == 1.8
 
 
 @live
@@ -241,7 +247,7 @@ def test_a_stream_says_it_is_alive_at_least_every_5_s():
 
 
 @live
-def test_the_alive_event_comes_with_a_comment(event, server):
+def test_the_alive_event_comes_with_a_comment(event, server, quick_alive):
     client = server("race")
     client.notice()
 
@@ -309,7 +315,7 @@ def test_a_server_with_no_threads_answers_204(event, method):
 
 @live
 def test_past_the_limit_it_answers_503_until_a_stream_closes(
-    event, server, monkeypatch
+    event, server, quick_alive, monkeypatch
 ):
     monkeypatch.setattr(stream_limits, "MAX_STREAMS", 2)
     first = server()
@@ -356,7 +362,9 @@ def test_a_reply_that_never_started_gives_its_slot_back(event):
 
 
 @live
-def test_the_reader_ends_with_the_last_stream_and_starts_again(event, server, reads):
+def test_the_reader_ends_with_the_last_stream_and_starts_again(
+    event, server, quick_alive, reads
+):
     first, second = server(), server()
     first.tokens()
     second.tokens()
