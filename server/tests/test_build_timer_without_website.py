@@ -15,7 +15,12 @@ SCRIPT = (
 )
 
 ANT = """#! /bin/bash
-{ ls; git rev-list --count HEAD; git status --short; } > "$ANT_LOG"
+{
+  ls
+  git rev-list --count HEAD
+  git show --format= --name-only HEAD
+  git status --short
+} > "$ANT_LOG"
 eval "$ANT_DOES"
 """
 
@@ -27,6 +32,29 @@ printf '%s\\r\\n' "$MANIFEST" > META-INF/MANIFEST.MF
 
 # The manifest lines of a clean commit's jar.
 MANIFEST = "revision: 2\r\nseries: master"
+BOTH = ("docs", "website")
+
+
+def git(folder, *args):
+    """Runs git in `folder`, with none of the caller's variables: a GIT_DIR
+    there would name another repository."""
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=folder,
+        env={"PATH": os.environ["PATH"], "HOME": str(folder)},
+        check=True,
+    )
+
+
+def commit(folder, *folders):
+    """Makes `folder` a repository, its files committed with a file in each of
+    `folders`."""
+    for name in folders:
+        (folder / name).mkdir()
+        (folder / name / "a.txt").touch()
+    git(folder, "init", "-q")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-qm", "All")
 
 
 @pytest.fixture
@@ -43,22 +71,11 @@ def run(tmp_path):
     log = tmp_path / "ant.log"
     log.touch()
 
-    def git(*args):
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-            cwd=checkout,
-            check=True,
-        )
-
-    def go(tree, folders=("website", "docs"), ant_does="exit 9", manifest=MANIFEST):
+    def go(tree, folders=BOTH, ant_does="exit 9", manifest=MANIFEST, **env):
         """Commits the checkout with a file in each of `folders`, edits
-        build.xml, and builds in `tree`: the result, and what `ant` saw."""
-        for folder in folders:
-            (checkout / folder).mkdir()
-            (checkout / folder / "a.txt").touch()
-        git("init", "-q")
-        git("add", "-A")
-        git("commit", "-qm", "All")
+        build.xml, and builds in `tree` with `env` set: the result, and what
+        `ant` saw."""
+        commit(checkout, *folders)
         (checkout / "build.xml").write_text("edited")
         result = subprocess.run(
             ["bash", str(checkout / "testing" / SCRIPT.name), str(tree)],
@@ -71,6 +88,7 @@ def run(tmp_path):
                 "ANT_LOG": str(log),
                 "ANT_DOES": ant_does,
                 "MANIFEST": manifest,
+                **env,
             },
             timeout=60,
         )
@@ -96,7 +114,9 @@ def test_a_tree_with_files_in_it_is_refused_and_left_as_it_is(run, tmp_path):
 
 
 @pytest.mark.parametrize("tree", ["empty", "absent"])
-@pytest.mark.parametrize("folders", [("website", "docs"), ("docs",)], ids="+".join)
+@pytest.mark.parametrize(
+    "folders", [BOTH, ("docs",), ()], ids=["both", "docs", "neither"]
+)
 def test_ant_starts_in_a_clean_commit_without_the_folders(run, tmp_path, tree, folders):
     """#62 deletes website/, and the script runs after it too. An edit not yet
     committed is not built."""
@@ -105,8 +125,33 @@ def test_ant_starts_in_a_clean_commit_without_the_folders(run, tmp_path, tree, f
     result, seen = run(tmp_path / tree, folders)
 
     assert result.returncode == 9, result.stderr
-    assert seen == ["build.xml", "testing", "2"]
+    assert seen[:3] == ["build.xml", "testing", "2"]
+    assert seen[3:] == [f"{folder}/a.txt" for folder in folders], "deleted, or dirty"
     assert (tmp_path / tree / "build.xml").read_text() == "committed"
+
+
+@pytest.mark.parametrize(
+    ("name", "path"), [("GIT_DIR", ".git"), ("GIT_INDEX_FILE", ".git/index")]
+)
+def test_a_repository_the_environment_names_is_left_as_it_is(
+    run, tmp_path, monkeypatch, name, path
+):
+    """Git sets both for a hook in a linked worktree, and the deletion was
+    committed on the caller's branch, or staged there (#822 review)."""
+    other, before = tmp_path / "other", tmp_path / "before"
+    other.mkdir()
+    commit(other, *BOTH)
+    shutil.copytree(other, before)
+    monkeypatch.setenv(name, str(other / path))
+
+    result, _ = run(tmp_path / "tree", **{name: str(other / path)})
+
+    assert result.returncode == 9, result.stderr
+    changed = subprocess.run(
+        ["diff", "-r", before, other], capture_output=True, text=True, check=False
+    )
+    assert changed.stdout == ""
+    assert changed.returncode == 0, changed.stderr
 
 
 @pytest.mark.parametrize("target", ["timer-jar", "timer-electron"])

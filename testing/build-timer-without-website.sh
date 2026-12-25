@@ -20,12 +20,16 @@
 # `ls` names each file that is missing, and set -e ends the run there.
 
 set -e -E -o pipefail
+# In a linked worktree, git sets GIT_DIR for a hook, an alias or a rebase --exec.
+# Under it, the rm and the commit below would act on the caller's repository.
+unset $(git rev-parse --local-env-vars)
 git clone -q "$(dirname "$0")/.." "$1"
 TREE=$(cd "$1" && pwd)
-# #62 deletes website/ for good, and --ignore-unmatch lets this run after it.
+# --ignore-unmatch and --allow-empty let a checkout with neither folder build:
+# #62 deletes website/.
 git -C "$TREE" rm -rq --ignore-unmatch website docs
 git -C "$TREE" -c user.name=ci -c user.email=ci@example.invalid \
-  commit -qm "Delete website/ and docs/"
+  commit -qm "Delete website/ and docs/" --allow-empty
 
 # Prints the line of FILE that matches REGEX whole, or says that none does.
 line_like() {
