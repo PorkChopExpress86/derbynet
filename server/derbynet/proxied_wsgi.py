@@ -1,6 +1,6 @@
-"""The WSGI application the Docker image's gunicorn serves (#58).
+"""The WSGI application the Docker image's two gunicorns serve (#58, #819).
 
-gunicorn listens on a unix socket that only the image's nginx can open, so
+Each listens on a unix socket that only the image's nginx can open, so
 every request reaches Django with an empty `REMOTE_ADDR`. nginx sets
 `X-Real-IP` and `X-Real-Port` to the client's address and port on every
 request, replacing any such header the client sent, and this copies them back

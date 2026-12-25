@@ -4,6 +4,8 @@
 
 Inside the container, nginx answers on port 80, plain HTTP only, and passes requests to gunicorn, which runs Django as the unprivileged `derbynet` user. HTTPS comes from a proxy in front of the image: `compose.yaml` runs Caddy for it (D107). On Linux, `derbynet` takes the host user's uid and gid (D106), so the volume's files belong to that user. Everything the server keeps is on one volume, `/var/lib/derbynet`: the SQLite database, photos, videos and the secret key. Caddy keeps its certificate authority and certificates on a second volume.
 
+A second gunicorn, one process with a thread for each open stream, serves `/events` alone (#819; `server/README.md`, "The event stream"), because a stream would hold one of the first one's workers for as long as its client stays. The container stops when either gunicorn or nginx exits, so that the restart policy starts all three again. `docker stop` cuts the streams and gives a request in progress 4 s to finish, well within the 10 s after which Docker kills a container. `checks.sh stop` and `events` check this.
+
 Release tags are published to `ghcr.io/porkchopexpress86/derbynet_server` (D89). To build the image from a checkout, from the repository root:
 
 ```sh
@@ -48,6 +50,7 @@ Nothing else changes: the server finds the `postgres` service and uses it (`DERB
 
 - **Plain HTTP on 80**, with no redirect to HTTPS. Kiosks, `derby-timer.jar` and the Pi scripts use `http://`. Under `compose.yaml`, Caddy publishes port 80 and passes it on, and the server publishes no port (D117).
 - **HTTPS on 443**, under `compose.yaml`, from Caddy, for phone cameras, which browsers open only on a secure page (D107). The image itself has no TLS. Caddy's start script, in `compose.yaml`, picks the certificate (D119): with `DERBYNET_DOMAIN`, one from Let's Encrypt (or `DERBYNET_ACME_CA`); with `tls/cert.pem` and `tls/key.pem` on the data volume, as an image from before D107 made them, those, as they are; otherwise one from Caddy's own certificate authority for `localhost`, `127.0.0.1` and each `DERBYNET_ADDRESS`, the first of which is also served to a client that sends no server name, as a phone opening an IP address does (D116). With only one of the two files in `tls/`, Caddy uses its authority, and logs one line naming the missing file. Any other name gets one on demand, with a warning until trusted, and Caddy logs one "no protections in place" warning for that at each start. Caddy serves the authority's root at `/derbynet-ca.crt`. `checks.sh caddy`, `old-cert` and `acme` check each case. The server has no websocket endpoint yet (`racing/services/replay.py` renders the replay page's websocket URL empty), so there is nothing for Caddy to carry; its `reverse_proxy` passes websockets by default (D121).
+- **The `/events` stream** of change notices (ADR-15), at `/events` and at `<DERBYNET_URL_PREFIX>/events` (under a prefix of `/events`, at the second alone). It stays open past `DERBYNET_REQUEST_TIMEOUT`.
 - The legacy routes (`action.php` and the other PHP paths) also answer under `/derbynet/`, as the Debian install served them, so `derby-timer.jar` works at `http://<host>/` and `http://<host>/derbynet/`.
 
 ## Settings
@@ -60,7 +63,8 @@ The image sets these. `server/README.md`'s Settings table lists the rest, such a
 | `TZ` | `America/New_York` | The race's time zone, which Django reads for `TIME_ZONE`. Set it with `-e TZ=...`: an `/etc/localtime` mount does not exist on Windows, and the server would fall back to UTC |
 | `MAX_UPLOAD_SIZE` | `100M` | The largest request nginx takes (`client_max_body_size`), and Django's cap on a request's form fields (`DATA_UPLOAD_MAX_MEMORY_SIZE`). An nginx size: `16M`, `512k`, `1G`. The default, 104857600 bytes, is above the largest upload Django takes, a 100000000-byte replay clip (`DERBYNET_VIDEO_UPLOAD_MAX_MB`); `checks.sh upload` sends the photo stand's 30 MB photo through it. The about page's upload check reads it from nginx's configuration and reports trouble below that photo and its request's 1024 bytes of form fields, 30001024 bytes (D134) |
 | `DERBYNET_REQUEST_TIMEOUT` | `30` | Seconds a request may take: gunicorn's `--timeout` and nginx's `proxy_read_timeout`. Raise it for very long schedules, such as `600` |
-| `GUNICORN_WORKERS` | `4` | gunicorn's sync workers. The default is `tools/load-run.sh`'s until #37's race-day load run sets it |
+| `GUNICORN_WORKERS` | `4` | gunicorn's sync workers, which serve everything but `/events`. The default is `tools/load-run.sh`'s until #37's race-day load run sets it |
+| `GUNICORN_EVENT_THREADS` | `64` | The threads of the gunicorn that serves `/events`, one for each open stream. A whole number above 48, the streams the server holds open (`MAX_STREAMS` in `kiosks/stream_limits.py`): a stream past those gets a 503, and with no thread left for it, it would get no reply. Any other value stops the start with one line |
 | `DERBYNET_URL_PREFIX` | empty | Serves the server under a path, such as `/derbynet`, as well as at `/`. Django builds its links with the prefix (`FORCE_SCRIPT_NAME`) |
 | `DERBYNET_ALLOWED_HOSTS` | `*` | Comma-separated host names the server answers to. Phones reach a LAN server by an address the image can't know, so it answers any; a server on the internet should name its host, because a client could otherwise set the host that absolute links, such as check-in QR codes, are built with. A list always keeps `localhost`, `127.0.0.1` and `[::1]`, which the HEALTHCHECK asks for (#61) |
 | `DERBYNET_CSRF_TRUSTED_ORIGINS` | empty | Extra origins for the manager pages behind another HTTPS proxy |
@@ -69,7 +73,7 @@ The image sets these. `server/README.md`'s Settings table lists the rest, such a
 | `DATABASE_URL` | unset | Another database. Unset, SQLite on the volume, or the compose `postgres` service when the volume runs on it, for the server and for a `docker compose exec`'d `manage.py` alike |
 | `DERBYNET_DATA_DIR`, `DERBYNET_CONFIG_DIR` | `/var/lib/derbynet` | Where the data and the install's files are. Keep both on the volume |
 | `DERBYNET_DOCS_ROOT` | `/opt/derbynet/docs` | The guides under `/docs/`, rendered from `docs/` when the image is built (#61). Leave it |
-| `GUNICORN_RELOAD` | `0` | `1` restarts gunicorn's workers when a Python file or a template changes, for development (README.md) |
+| `GUNICORN_RELOAD` | `0` | `1` restarts both gunicorns' workers when a Python file or a template changes, for development (README.md). With a stream open, the one that serves `/events` restarts once its clients have left, or after `DERBYNET_REQUEST_TIMEOUT` |
 
 ## Timers on a Mac or Windows laptop
 
@@ -97,6 +101,8 @@ location /my-derbynet/ {
     client_max_body_size 100M;
 }
 ```
+
+A proxy passes `/my-derbynet/events` on without buffering, and with a read timeout above the 4 s from one line of a quiet stream to the next. nginx does both with no line of its own here: the reply's `X-Accel-Buffering: no` turns its buffering off, and it waits 60 s.
 
 `Host` keeps absolute links, such as QR codes, on the site's own name, `X-Forwarded-Proto` tells the server when the site was reached over HTTPS, and `X-Forwarded-For` gives it the client's address, for the kiosks and ballots (D118). `docs/install-docker.md`'s "Use your own proxy" names the settings for Nginx Proxy Manager and Traefik too, untested (D107). `.github/workflows/image.yml` runs the shell suite through this `location` block, read from this file.
 

@@ -1,14 +1,16 @@
-"""The Docker entrypoint's choice of derbynet's uid and gid, and its takeover
-line (D106, #350).
+"""The Docker entrypoint's choice of derbynet's uid and gid, its takeover line
+(D106, #350), and its wait for the gunicorns' sockets (#819).
 
-`server/docker/entrypoint.sh` defines `derbynet_ids` and `takeover` as shell
-functions, so these tests run them in bash, under the entrypoint's own shell
-options, with no Docker. checks.sh's bind-mount, uid-env, uid-root and
-uid-takeover checks run the same rules in the built image.
+`server/docker/entrypoint.sh` defines `derbynet_ids`, `takeover` and
+`wait_for_sockets` as shell functions, so these tests run them in bash, under
+the entrypoint's own shell options, with no Docker. checks.sh's bind-mount,
+uid-env, uid-root, uid-takeover and events checks run the same rules in the
+built image.
 """
 
 import os
 import re
+import socket
 import subprocess
 from pathlib import Path
 
@@ -259,3 +261,72 @@ def test_an_empty_folder_logs_nothing(tmp_path):
     assert takeover(tmp_path, "0", "0", "2345", "2346") == TAKEOVER.format(
         tmp_path, 0, 0, 2345, 2346
     )
+
+
+@pytest.fixture
+def wait_for_sockets(tmp_path):
+    """Starts `wait_for_sockets` on a folder with those sockets, beside a
+    process for each gunicorn, the second ended first when `events_dies`."""
+    started = []
+
+    def start(*names: str, events_dies: bool = False) -> subprocess.Popen:
+        for name in names:
+            listen(tmp_path / name)
+        lives = "true" if events_dies else "sleep 60"
+        script = f"""set -euo pipefail
+            {shell_function("wait_for_sockets")}
+            trap 'kill $(jobs -rp) 2>/dev/null || true' EXIT
+            sleep 60 & gunicorn_pid=$!
+            {lives} & events_pid=$!
+            {"wait $events_pid" if events_dies else ""}
+            wait_for_sockets "$1"
+            echo ended"""
+        process = subprocess.Popen(
+            ["bash", "-c", script, "bash", str(tmp_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        started.append(process)
+        return process
+
+    yield start
+    for process in started:
+        process.terminate()
+        process.communicate(timeout=30)
+
+
+def listen(path: Path) -> None:
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+
+
+def test_the_wait_ends_with_both_sockets_there(wait_for_sockets):
+    waiting = wait_for_sockets("gunicorn.sock", "events.sock")
+
+    assert waiting.communicate(timeout=30)[0] == "ended\n"
+    assert waiting.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("gunicorn.sock", "events.sock"), ("events.sock", "gunicorn.sock")],
+)
+def test_the_wait_goes_on_until_the_second_socket(
+    wait_for_sockets, tmp_path, first, second
+):
+    waiting = wait_for_sockets(first)
+    with pytest.raises(subprocess.TimeoutExpired):
+        waiting.wait(timeout=1)
+
+    listen(tmp_path / second)
+
+    assert waiting.communicate(timeout=30)[0] == "ended\n"
+
+
+def test_the_wait_ends_when_a_gunicorn_has_exited(wait_for_sockets):
+    waiting = wait_for_sockets("gunicorn.sock", events_dies=True)
+
+    # It waits longer than this for a socket.
+    assert waiting.communicate(timeout=5)[0] == "ended\n"
+    assert waiting.returncode == 0
