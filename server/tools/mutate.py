@@ -57,7 +57,14 @@ load scripts running, which only `pgrep` showed (#463 retro). A process a
 test started with an environment of its own carries no token.
 
 The guard covers the Python tests' own calls, not a `kill` a script under
-test runs. To see each refusal of a test run without a mutant, run it with
+test runs. So the tool refuses, before it takes a lock, changes a file or
+starts a test, wherever DERBYNET_DEV_TOOLS is unset or empty: the dev image
+sets it, and in a container of that image such a `kill` finds none of the
+computer's own processes (D146, #850). The variable is all it reads, so one
+set by hand passes for the image, as tests/test_mutate.py sets it on CI's
+runner. `--help` works anywhere.
+
+To see each refusal of a test run without a mutant, run it with
 `--kill-guard-print`, which sends nothing and lists them:
 
     tools/dev.sh -e PYTHONPATH=tools uv run python -m pytest -p kill_guard \\
@@ -1526,6 +1533,20 @@ def _refused_args(pytest_args: list[str]) -> str | None:
     return None
 
 
+def _outside_the_image() -> str | None:
+    """Why no mutant may run here, or None in the dev image, whose Dockerfile
+    sets the variable."""
+    if os.environ.get("DERBYNET_DEV_TOOLS"):
+        return None
+    return (
+        "DERBYNET_DEV_TOOLS is unset or empty, so this is not the dev image, and a"
+        " signal a mutant sends could end this computer's own processes, its"
+        " desktop session among them; from server/, run tools/dev.sh --git-write uv"
+        " run python tools/mutate.py with these arguments, and leave the variable"
+        " unset there: dev.sh passes an empty one on"
+    )
+
+
 def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1586,7 +1607,7 @@ def _main(argv: list[str] | None) -> int:
         parser.error("give one --file, --old and --new, or --listed, or --hand")
     if not args.hand and not args.pytest_args:
         parser.error("name the tests after --")
-    if why := _refused_args(args.pytest_args):
+    if why := _outside_the_image() or _refused_args(args.pytest_args):
         print(f"mutate.py: refused: {why}", file=sys.stderr)
         return REFUSED
     if args.hand:

@@ -66,6 +66,14 @@ GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
 TOOL_UNSET = ("DJANGO_SETTINGS_MODULE",)
 
 
+@pytest.fixture(autouse=True)
+def in_the_dev_image(monkeypatch):
+    """The tool runs only where the dev image's variable is set, and
+    server.yml's `pytest` jobs run this file on the runner, without it
+    (#850)."""
+    monkeypatch.setenv("DERBYNET_DEV_TOOLS", "1")
+
+
 @pytest.fixture
 def project(tmp_path):
     """A repository whose `mod.py` is committed, as the tool requires."""
@@ -499,6 +507,136 @@ def test_a_second_run_on_the_file_is_refused(project):
     assert (project / "mod.py").read_text() == MODULE
     again = mutate(project, "a < b", "a <= b", "test_mod.py::test_the_bound")
     assert again.returncode == 0, "the lock goes with its run"
+
+
+DEV_TOOLS = "DERBYNET_DEV_TOOLS"
+OUTSIDE = pytest.mark.parametrize(
+    "leave",
+    [lambda env: env.delenv(DEV_TOOLS), lambda env: env.setenv(DEV_TOOLS, "")],
+    ids=["unset", "empty"],
+)
+
+
+def asked_for_the_image(run):
+    """The run printed only the refusal that says why and what to run."""
+    assert run.returncode == 2
+    assert run.stdout == ""
+    assert run.stderr.startswith("mutate.py: refused: DERBYNET_DEV_TOOLS is unset")
+    assert "a signal a mutant sends could end" in run.stderr
+    assert "tools/dev.sh --git-write uv run python tools/mutate.py" in run.stderr
+    assert run.stderr.count("\n") == 1
+
+
+# A run in each mode of a mutant or more against test_leaves_a_mark, which
+# leaves the file `ran`.
+MARKS = ["-p", "no:cacheprovider", "test_mod.py::test_leaves_a_mark"]
+IN_MODE = {
+    "--file": lambda project, drafts, *args: mutate(
+        project, "1 + 1", "1 + 2", *args, *MARKS
+    ),
+    "--listed": lambda project, drafts, *args: listed(project, *args, *MARKS),
+    "--hand": lambda project, drafts, *args: by_hand(
+        project,
+        drafts,
+        f"file = 'mod.py'\ntests = {[*args, *MARKS]}\n"
+        "[[mutant]]\nname = 'one more'\nold = '1 + 1'\nnew = '1 + 2'\n",
+    ),
+}
+
+
+@pytest.fixture
+def marked(project):
+    """`project` with a test that kills each mode's mutants and leaves the
+    file `ran`."""
+    commit(
+        project,
+        MODULE + PICK,
+        """
+
+def test_leaves_a_mark():
+    open("ran", "w").close()
+    from mod import pick, twice
+    assert twice() == 2
+    assert [pick(a, b) for a, b in ((1, 1), (0, 1), (1, 0))] == [1, 0, 0]
+""",
+    )
+    return project
+
+
+@OUTSIDE
+@pytest.mark.parametrize(
+    ("mode", "said"),
+    [
+        ("--file", "\nKILLED  mod.py: '1 + 1' -> '1 + 2'"),
+        ("--listed", "\n6 listed: 6 KILLED"),
+        ("--hand", "all 1 mutants can run\n"),
+    ],
+    ids=["file", "listed", "hand"],
+)
+def test_a_run_outside_the_dev_image_is_refused(
+    marked, tmp_path_factory, monkeypatch, mode, said, leave
+):
+    """A mutant's signal ended the owner's desktop session (#448), and the
+    kill guard covers no `kill` a script under test runs. The same call runs
+    its test once the variable is set."""
+    before = (marked / "mod.py").read_bytes()
+    with monkeypatch.context() as outside:
+        leave(outside)
+        run = IN_MODE[mode](marked, tmp_path_factory)
+    asked_for_the_image(run)
+    assert (marked / "mod.py").read_bytes() == before
+    assert list((marked / ".git").glob("mutate-*")) == []
+    assert not (marked / "ran").exists()
+    run = IN_MODE[mode](marked, tmp_path_factory)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert said in run.stdout
+    assert (marked / "ran").exists()
+
+
+@pytest.mark.parametrize("mode", IN_MODE)
+@pytest.mark.parametrize(
+    ("spoil", "args", "inside"),
+    [
+        (lambda file, lock: lock.write_text("1"), [], "another run (pid 1) holds"),
+        (
+            lambda file, lock: file.write_text(MODULE + PICK + "\n"),
+            [],
+            "differs from the index",
+        ),
+        (lambda file, lock: None, ["-n", "2"], "xdist leaves the deselected count"),
+    ],
+    ids=["held", "edited", "xdist"],
+)
+def test_the_dev_image_is_asked_for_before_any_other_refusal(
+    marked, tmp_path_factory, monkeypatch, mode, spoil, args, inside
+):
+    """A run that took the lock, or read the file, before it asked would name
+    the lock another run holds or the edit instead."""
+    from tools.mutate import _lock_path
+
+    file, lock = marked / "mod.py", _lock_path(marked / "mod.py")
+    spoil(file, lock)
+    before, held = file.read_bytes(), lock.exists()
+    with monkeypatch.context() as outside:
+        outside.delenv(DEV_TOOLS)
+        run = IN_MODE[mode](marked, tmp_path_factory, *args)
+    asked_for_the_image(run)
+    assert lock.exists() == held
+    run = IN_MODE[mode](marked, tmp_path_factory, *args)
+    assert run.returncode == 2
+    assert inside in run.stderr
+    assert file.read_bytes() == before
+    assert not (marked / "ran").exists()
+
+
+@OUTSIDE
+def test_help_works_outside_the_dev_image(tmp_path, monkeypatch, leave):
+    leave(monkeypatch)
+    command = [sys.executable, str(TOOL), "--help"]
+    run = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("usage: mutate.py ")
+    assert run.stderr == ""
 
 
 @pytest.mark.parametrize("workers", [["-n", "2"], ["-n2"], ["--numprocesses=2"]])
