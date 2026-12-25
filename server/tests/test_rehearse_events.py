@@ -1391,7 +1391,8 @@ def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(
     rehearsal, path, left_out
 ):
     """With the -wal beside the file it leads to and not the -wal beside the
-    link, as an event's database and as a file. Of the photos the copy has
+    link, as an event's database and as a file, and the importer reads the
+    same rows through the link itself (#872). Of the photos the copy has
     those beside that file, as the importer does, and the run counts the
     event folder's own, except in a folder that leads to a copied folder."""
     event = rehearsal.event("2019") if left_out else None
@@ -1408,8 +1409,11 @@ def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(
 
     assert result.returncode == 0, result.stdout
     assert {**tree(rehearsal.folder), **tree(elsewhere)} == before
+    # Before the close, which moves the -wal's rows into the database.
+    through_link = read_source(link).tables
     db.close()
     imported, parity = handed_databases(rehearsal)
+    assert read_source(imported).tables == through_link
     for database in (imported, *parity):
         assert len(read_source(database).tables["raceinfo"]) == 7
     found = imported_photos(imported)
