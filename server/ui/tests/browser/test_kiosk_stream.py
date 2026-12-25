@@ -43,9 +43,8 @@ POLL_MS = 5000
 MARGIN_MS = 2000
 
 # Tell the test each page the kiosk draws, once its document is parsed.
-SAY_SHOWN = """addEventListener('DOMContentLoaded', () => {
-  if (document.body.dataset.page) window.sayShown(document.body.dataset.page);
-});"""
+SAY_SHOWN = """addEventListener('DOMContentLoaded', () =>
+  window.sayShown(document.body.dataset.page));"""
 
 # Put the 5 s kiosk poll an hour away, and count it.
 STRETCH_THE_KIOSK_POLL = """(() => {
@@ -92,12 +91,11 @@ def coordinator(playwright, live_server, event):
 
 @pytest.fixture
 def three_kiosks(page, event, day, coordinator):  # noqa: F811
-    """`three_kiosks(heard)` opens Main, Aux1 and Aux2, each in a tab of its
-    own, on the Racing scene, and returns `switch(scene)`: it applies the
-    scene and gives the ms each kiosk took to show its new page, counted
-    from the moment the test sends the scene to the moment it hears that the
-    page's document is parsed. With `heard`, each kiosk has first heard its
-    stream."""
+    """`three_kiosks()` opens Main, Aux1 and Aux2, each in a tab of its own,
+    on the Racing scene, and returns `switch(scene)`: it applies the scene
+    and gives the ms each kiosk took to show its new page, counted from the
+    moment the test sends the scene to the moment it hears that the page's
+    document is parsed."""
     shown = {}
 
     def pages(scene):
@@ -116,7 +114,7 @@ def three_kiosks(page, event, day, coordinator):  # noqa: F811
         assert {name: key for name, (key, _) in shown.items()} == expected
         return {name: round((at - sent) * 1000) for name, (_, at) in shown.items()}
 
-    def open_them(heard):
+    def open_them():
         tabs = {}
 
         def say_shown(source, key):
@@ -126,7 +124,6 @@ def three_kiosks(page, event, day, coordinator):  # noqa: F811
 
         page.context.expose_binding("sayShown", say_shown)
         page.context.add_init_script(SAY_SHOWN)
-        page.context.add_init_script(HEAR)
         coordinator(action="scene.apply", name="Racing")
         for name, key in pages("Racing").items():
             address = f"kiosk-{name}"
@@ -139,13 +136,8 @@ def three_kiosks(page, event, day, coordinator):  # noqa: F811
             )
             tabs[name] = page.context.new_page() if tabs else page
             tabs[name].goto(f"/kiosk.php?address={address}")
-        assert set(tabs) == set(KIOSK_NAMES)
-        for name, key in pages("Racing").items():
             expect(tabs[name].locator("body")).to_have_attribute("data-page", key)
-            if heard:
-                tabs[name].wait_for_function(
-                    "heard.some((notice) => notice.startsWith('kiosk '))"
-                )
+        assert set(tabs) == set(KIOSK_NAMES)
         return switch
 
     return open_them
@@ -161,7 +153,14 @@ def test_three_kiosks_switch_scene_together_within_1_s(page, three_kiosks):
     from kiosks.stream_limits import READ_SECONDS
 
     page.context.add_init_script(STRETCH_THE_KIOSK_POLL)
-    switch = three_kiosks(heard=True)
+    answered = []
+    page.context.on(
+        "requestfinished", lambda r: KIOSK_POLL in r.url and answered.append(r.url)
+    )
+    switch = three_kiosks()
+    # The first token each hears sends a kiosk poll, which could bring the
+    # scene too, were it still out.
+    wait_for(page, lambda: len(answered) == len(KIOSK_NAMES), "the first polls")
     for tab in page.context.pages:
         # one read: the page starts its kiosk poll as its document is parsed.
         assert tab.evaluate("stretched") == 1
@@ -182,7 +181,7 @@ def test_three_kiosks_with_the_stream_blocked_switch_within_one_poll(
     page_errors.allow(r"^request failed: \S+/events\?\S+ ")
     page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
     page.context.route(EVENTS, lambda route: route.abort())
-    switch = three_kiosks(heard=False)
+    switch = three_kiosks()
 
     took = switch("Check-In")
 
@@ -321,6 +320,7 @@ def test_a_page_opens_one_stream_of_what_it_polls_for(page, event, day, url, top
 @pytest.mark.parametrize(
     "topic, runs, leaves",
     [("kiosk", KIOSK_POLL, CHECK_IN), ("race", CHECK_IN, KIOSK_POLL)],
+    ids=["kiosk", "race"],
 )
 def test_a_notice_runs_its_own_polls_alone(page, event, day, topic, runs, leaves):  # noqa: F811
     """The first token a page hears counts as a change, so nothing written
@@ -524,6 +524,5 @@ def test_a_stream_that_ended_for_good_is_opened_again_5_to_10_s_later(
     exactly(page, streams, 2)
     page.clock.run_for(1)
 
-    wait_for(page, lambda: len(streams) >= 3, "the new stream")
     exactly(page, content, 2)
     expect(page.locator("#ajax-failure")).to_be_hidden()

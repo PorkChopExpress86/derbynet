@@ -120,6 +120,7 @@ Do not upgrade in the week before a race. Move to the new server when you have t
 ## Kiosks
 
 - The built-in kiosk pages are rebuilt with new looks and animations (ADR-10, D10, D62, D66).
+- Kiosks switch scene together, within a second of the change, where the server sends them its event stream (D21, ADR-15). Without the stream each kiosk switches at its next poll, up to 5 seconds later, as PHP's do.
 - The kiosk dashboard shows a thumbnail of each kiosk's page (D84).
 - On the kiosk dashboard, the timer status card and the photo racer list, a tap that spans a refresh still taps its button (D102, D125, D156).
 - On the kiosk dashboard, focus stays on the control after a refresh, and a held Enter taps its button once (D126, D127). A held Space taps on release only when released within one poll interval, and taps nothing after a longer hold (D131).
@@ -162,7 +163,7 @@ These answers on the legacy contract differ from the PHP server's.
 
 This section lists the work still open as these notes are written. The owner removes it at release.
 
-- Push updates, so kiosks switch scenes together within a second (D21, ADR-15), wait on ticket #56. Until then each kiosk polls the server.
+- The Docker image does not send the event stream yet, so its kiosks still switch scene at their next poll (D21, ADR-15): ticket #819.
 - The upgrade guide for PHP users, with its snapshot path: ticket #789.
 - Apple's browsers: the iPhone check in ticket #299 (D88, D147), and the paths Playwright's WebKit run skips, on a real Safari, in ticket #569.
 - In ticket #52, the owner's look at every kiosk page on a real kiosk laptop, beside its recording (D170). In ticket #58, `derby-timer.jar` racing a heat against the container, a `GUNICORN_WORKERS` setting sized from the load run, and the developer set-up followed on a clean machine.

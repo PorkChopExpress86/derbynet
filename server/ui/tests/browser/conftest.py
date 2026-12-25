@@ -51,6 +51,7 @@ import os
 import re
 import subprocess
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +74,7 @@ from awards.models import AwardType  # noqa: E402
 from core.tests.factories import EventFactory  # noqa: E402
 from ui.tests.browser.helpers import dismiss_toasts, htmx_settled  # noqa: E402, F401
 from ui.tests.browser.renderer_guard import RendererGuard  # noqa: E402
+from ui.tests.event_streams import end_streams  # noqa: E402
 from ui.tests.roles import PASSWORDS  # noqa: E402
 
 SIZES = {
@@ -383,12 +385,16 @@ def _toasts_cover_nothing_clicked():
 def _database(transactional_db, live_server):
     """The live server reads what the test writes, so the test runs outside a
     transaction. The flush after each test removes the roles the migration
-    seeded, so seed them again, with the migration's own function."""
+    seeded, so seed them again, with the migration's own function. Before
+    that flush, the server's event streams end, whose thread reads the
+    database (`test_a_test_s_streams_end_before_the_flush`, #820)."""
     if not Role.objects.exists():
         import_module("accounts.migrations.0002_seed_default_roles").seed(apps, None)
     if not AwardType.objects.exists():
         seed = import_module("awards.migrations.0003_seed_award_types")
         seed.seed_award_types(apps, SimpleNamespace(connection=connection))
+    yield
+    end_streams()
 
 
 @pytest.fixture
@@ -517,6 +523,10 @@ class InFlight:
         self.aborted = set()
         # The frames whose last request was a navigation's, until they load.
         self.leaving = set()
+        # How many documents each frame has moved to, and for each event
+        # stream, how many its frame had as the stream was asked for.
+        self.documents = Counter()
+        self.streams = {}
         context.on("request", self.sent)
         context.on("requestfinished", self.finished)
         context.on("requestfailed", lambda r: self.requests.discard(r))
@@ -557,6 +567,7 @@ class InFlight:
         if "error" in event:
             return
         if "newDocument" in event:
+            self.documents[frame] += 1
             self.left[frame] = _document_url(self._urls.get(frame, "about:blank"))
             orphans = {
                 r
@@ -602,17 +613,21 @@ class InFlight:
             self.xhr_frame = frame
 
     def stream_cut(self, request, report):
-        """An event stream failed with `STREAM_CUT`. That is no page error
-        when its document went: WebKit fails it before the navigation's own
-        request, so it is held as `cancelled` holds a request; Chromium fails
-        a frame's after it, and the page's own not at all; and a frame whose
-        page navigates is gone by the time the held failure is reported. A
-        page that closes its stream and stays is reported
-        (`test_a_stream_a_page_leaves_is_no_page_error`,
-        `test_a_stream_the_page_closes_is_a_page_error`, #820)."""
+        """An event stream failed with `STREAM_CUT`, which is a page error
+        only if the document that opened it stays. WebKit fails it before the
+        navigation's own request, so it is held as `cancelled` holds a
+        request. Chromium says nothing of a page's own stream, and fails a
+        frame's as the frame's next document commits. A frame inside the page
+        that leaves goes with it
+        (`test_a_cut_stream_is_an_error_only_while_its_document_stays`)."""
         frame = _frame_of(request)
-        if frame not in self.leaving:
-            self.cancelled(request, lambda: frame.is_detached() or report())
+        opened_in = self.streams[request]
+
+        def report_if_it_stays():
+            if self.documents[frame] == opened_in and not frame.is_detached():
+                report()
+
+        self.cancelled(request, report_if_it_stays)
 
     def hold_with(self, frame, report) -> bool:
         """Hold `report`, htmx's console error for such a request, with the
@@ -656,6 +671,7 @@ class InFlight:
                     self.aborted -= urls
                 self.report_held(frame)
         if request.resource_type == self.STREAM:
+            self.streams[request] = self.documents[frame]
             return
         referer = request.headers.get("referer")
         if (
@@ -746,8 +762,8 @@ STOP_TIMERS = """() => {
 # (`test_a_reply_handled_after_the_stop_starts_no_request`). It also closes
 # the frame's event streams, which end no other way while the page stays,
 # and makes every later `EventSource` one that connects to nothing, as a
-# kiosk page opens a new stream 5 to 10 s after it lost one
-# (`test_the_stop_closes_a_frame_s_stream_and_opens_no_other`, #820).
+# kiosk page opens a new stream some seconds after it lost one
+# (`test_the_settle_closes_a_stream_and_opens_no_other`, #820).
 STOP_SENDING = """(barrier) => {
   if (barrier) fetch(barrier).catch(() => {});
   window.fetch = () => new Promise(() => {});
@@ -760,7 +776,11 @@ STOP_SENDING = """(barrier) => {
 # an error for one the browser gave up on, as it does when the server answers
 # with no stream. The network events do not tell: Chromium ends a 204 as
 # finished, and WebKit fails any such answer as it fails a stream its page
-# left (`test_a_stream_the_server_refuses_is_a_page_error`, #820).
+# left (`test_a_stream_the_server_refuses_is_a_page_error`, #820). Chromium
+# gives up on a stream as its frame moves on too, so the error waits for the
+# next task, which a document that has gone never runs
+# (`test_a_stream_a_frame_leaves_is_no_page_error`): a message's, since a
+# test may hold the page's timers still.
 KEEP_STREAMS = """(() => {
   const streams = window.__derbynetStreams = [];
   window.EventSource = class extends window.EventSource {
@@ -768,9 +788,10 @@ KEEP_STREAMS = """(() => {
       super(...args);
       streams.push(this);
       this.addEventListener('error', () => {
-        if (this.readyState === this.CLOSED) {
-          console.error(`event stream refused: ${this.url}`);
-        }
+        if (this.readyState !== this.CLOSED) return;
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = () => console.error(`event stream refused: ${this.url}`);
+        port2.postMessage(null);
       });
     }
   };

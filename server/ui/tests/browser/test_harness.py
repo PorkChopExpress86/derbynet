@@ -31,6 +31,7 @@ from ui.tests.browser.conftest import (
 from ui.tests.browser.helpers import pause_clock_at
 from ui.tests.browser.renderer_guard import RendererGuard, renderers
 from ui.tests.browser.tab_closing import after_the_stop, at_the_server
+from ui.tests.event_streams import readers
 
 
 def test_an_aborted_htmx_request_is_no_page_error(page, page_errors, event):
@@ -2711,6 +2712,64 @@ def test_an_open_stream_is_no_request_in_flight(page, event):
     assert page.evaluate("stream.readyState") == 1
 
 
+@pytest.mark.parametrize(
+    "before, after, error",
+    [
+        ([], "a-request", True),
+        ([], "the-test-s-end", True),
+        ([same(A + "#x")], "a-request", True),
+        ([failed(B)], "a-request", True),
+        ([new(A)], "a-request", False),
+        ([], "a-navigation", False),
+        ([], "its-frame-goes", False),
+    ],
+    ids=[
+        "it-stays",
+        "it-stays-to-the-end",
+        "it-moves-to-a-fragment",
+        "its-navigation-failed",
+        "a-new-document-came-first",
+        "a-navigation-comes-next",
+        "its-frame-goes",
+    ],
+)
+def test_a_cut_stream_is_an_error_only_while_its_document_stays(before, after, error):
+    """The orders in which its document can go, `before` and `after` the
+    failure. A frame's next document can ask for its own files before
+    Chromium fails the last one's stream."""
+    in_flight = InFlight(SimpleNamespace(on=lambda event, handler: None))
+    gone = []
+    frame = _Fake(url=A, is_detached=lambda: bool(gone))
+
+    def request(kind, navigation=False):
+        return _Fake(
+            resource_type=kind,
+            url=A,
+            headers={},
+            frame=frame,
+            redirected_from=None,
+            is_navigation_request=lambda: navigation,
+        )
+
+    in_flight.moved(frame, new(A))
+    stream = request(InFlight.STREAM)
+    in_flight.sent(stream)
+    for event in before:
+        in_flight.moved(frame, event)
+    reported = []
+
+    in_flight.stream_cut(stream, lambda: reported.append("cut"))
+    if after == "a-request":
+        in_flight.sent(request("fetch"))
+    elif after == "a-navigation":
+        in_flight.sent(request("document", navigation=True))
+    elif after == "its-frame-goes":
+        gone.append(True)
+    in_flight.report_held()
+
+    assert reported == (["cut"] if error else [])
+
+
 # How a page takes its stream with it, or a frame of the page its own. The
 # frame's pages are a kiosk's, which the server lets a page frame.
 FRAMED = "/kiosk.php?page=kiosks/welcome.kiosk"
@@ -2864,3 +2923,19 @@ def test_a_tab_closed_with_its_stream_open_left_no_request_out(page, event):
     tab.close()
 
     assert page.in_flight.closed_with == []
+
+
+def test_a_test_s_streams_end_before_the_flush(page, event):
+    """The browser has closed the stream, and the server would find out only
+    at a later write."""
+    page.goto("/login/")
+    open_stream(page)
+    page.goto("/login/?next")
+    assert len(readers()) == 1
+
+    fixture = conftest._database.__wrapped__(None, None)
+    next(fixture)
+    with pytest.raises(StopIteration):
+        next(fixture)
+
+    assert readers() == []
