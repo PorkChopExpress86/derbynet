@@ -13,9 +13,8 @@ import pytest
 from tools import kill_guard
 
 # `setsid -f` forks and returns at once, so the sleeper's parent is gone and
-# the subreaper (init, or `systemd --user`) takes it. The pid is moved into
-# place whole.
-SCRIPT = "echo $$ > outside.part && mv outside.part outside.pid; exec sleep 120"
+# the subreaper (init, or `systemd --user`) takes it.
+SCRIPT = "echo $$ > outside.pid; exec sleep 120"
 
 
 def until(predicate, seconds=10):
@@ -26,9 +25,16 @@ def until(predicate, seconds=10):
     return value
 
 
+def line_in(path):
+    """The line a script wrote to `path`, or None until it is whole: a shell
+    makes the file before it writes to it."""
+    line = path.read_text() if path.exists() else ""
+    return line if line.endswith("\n") else None
+
+
 def pid_in(path):
-    """The pid a script wrote whole to `path`, or None until it has."""
-    return int(path.read_text()) if path.exists() else None
+    line = line_in(path)
+    return line and int(line)
 
 
 def alive(pid):
@@ -36,6 +42,16 @@ def alive(pid):
         return Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z"
     except OSError:
         return False
+
+
+def settled(pid):
+    """Whether `pid` runs `sleep` and /proc shows its environment, with the
+    guard's token or without one. The kernel names a program a moment before
+    it sets up its environment, which reads empty until then (#842)."""
+    proc = Path(f"/proc/{pid}")
+    return (proc / "comm").read_text() == "sleep\n" and bool(
+        (proc / "environ").read_bytes()
+    )
 
 
 def start(folder, mark=""):
@@ -48,7 +64,7 @@ def start(folder, mark=""):
     )
     pid = until(lambda: pid_in(folder / "outside.pid"))
     # The shell writes its pid before it execs: until then its comm is `sh`.
-    until(lambda: Path(f"/proc/{pid}/comm").read_text().strip() == "sleep")
+    until(lambda: settled(pid))
     return pid
 
 

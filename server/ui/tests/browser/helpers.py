@@ -1,10 +1,11 @@
 """Page helpers the browser tests and `tools/race_day_screens.py` share
-(#61 review): waiting on htmx, closing toasts, opening a settings section,
-pausing the page's fake clock (#348).
+(#61 review): waiting on htmx or on what a test recorded, closing toasts,
+opening a settings section, pausing the page's fake clock (#348).
 
 This module imports no Django, so a tool run outside pytest imports it too.
 """
 
+import time
 from datetime import timedelta
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -20,6 +21,14 @@ def htmx_settled(page):
     page.wait_for_function(
         "!document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')"
     )
+
+
+def wait_until(page, check, what, timeout_s=30):
+    """Wait until `check()` holds, handling Playwright's events meanwhile."""
+    end = time.monotonic() + timeout_s
+    while not check():
+        assert time.monotonic() < end, f"{what} not within {timeout_s} s"
+        page.wait_for_timeout(20)
 
 
 def dismiss_toasts(page):

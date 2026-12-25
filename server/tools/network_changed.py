@@ -39,6 +39,7 @@ from __future__ import annotations
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from typing import Literal
 
 MARKER = "net::ERR_NETWORK_CHANGED"
@@ -74,7 +75,12 @@ PAGE_LOAD = re.compile(
 #              net::ERR_NETWORK_CHANGED'
 #   E         'console: Failed to load resource: net::ERR_NETWORK_CHANGED'
 # A console line counts only beside as many failed requests: one with none
-# names no request that failed.
+# names no request that failed. The harness's own line for a kiosk page's
+# event stream that ended (`KEEP_STREAMS`, #820) names its URL, and counts
+# only beside a failed request for that URL:
+#   E         'request failed: http://localhost:45757/events?topics=race
+#              net::ERR_NETWORK_CHANGED'
+#   E         'console: event stream ended: http://localhost:45757/events?topics=race'
 # Before it, pytest's diff alone named one item in full only when it was
 # the only one; "Left contains 8 more items, first extra item: ..." names
 # the first of several, and starts no rerun.
@@ -85,7 +91,8 @@ TEARDOWN = "failed on teardown with "
 # load in a login fixture, before the error's own class.
 SETUP_OR_TEARDOWN = re.compile(r'^failed on (?:setup|teardown) with "')
 HARNESS_END = re.compile(r"ui/tests/browser/conftest\.py:\d+: AssertionError")
-REQUEST_FAILED = re.compile(r"'request failed: https?://\S+ " + MARKER + "'")
+REQUEST_FAILED = re.compile(r"'request failed: (https?://\S+) " + MARKER + "'")
+STREAM_ENDED = re.compile(r"'console: event stream ended: (https?://\S+)'")
 EVERY_ITEM = re.compile(r"AssertionError: (\d+) page errors, one per line:")
 CONSOLE_FAILED = re.compile("'console: Failed to load resource: " + MARKER + "'")
 ONE_ITEM = re.compile("Left contains one more item: " + REQUEST_FAILED.pattern)
@@ -129,12 +136,29 @@ def item_kind(item: str) -> Literal["request", "console", "other"]:
     return "other"
 
 
+def other_item(items: list[str]) -> str | None:
+    """The first item that is no changed network, None when there is none:
+    neither a failed request, nor Chromium's console line for one, nor the
+    harness's line for an event stream whose own request failed so."""
+    failed = Counter(m[1] for item in items if (m := REQUEST_FAILED.fullmatch(item)))
+    for item in items:
+        if ended := STREAM_ENDED.fullmatch(item):
+            failed[ended[1]] -= 1
+            if failed[ended[1]] < 0:
+                return item
+        elif item_kind(item) == "other":
+            return item
+    return None
+
+
 def items_are_changed_network(items: list[str]) -> bool:
-    """Whether every item is a failed request or Chromium's console line
-    for one, with no more console lines than requests, so at least one
-    request: `listed_items` gives no empty list."""
+    """Whether every item is a changed network (`other_item`), with no more
+    of Chromium's console lines than requests, so at least one request:
+    `listed_items` gives no empty list."""
     kinds = [item_kind(item) for item in items]
-    return "other" not in kinds and kinds.count("request") >= kinds.count("console")
+    return other_item(items) is None and kinds.count("request") >= kinds.count(
+        "console"
+    )
 
 
 def changed_network(element: ET.Element) -> bool:
@@ -162,9 +186,8 @@ def failure_line(element: ET.Element, test: str | None, changed_tests: set[str])
     line = f"  {element.tag} {test or '(no test)'}: {first}"
     items = listed_items(harness_raised(element) or [])
     if items is not None:
-        other = next((item for item in items if item_kind(item) == "other"), None)
         line += "; first item not a changed network: " + (
-            other or "none, but more console lines than failed requests"
+            other_item(items) or "none, but more console lines than failed requests"
         )
     if test in changed_tests:
         line += "; its test also failed on a changed network"
