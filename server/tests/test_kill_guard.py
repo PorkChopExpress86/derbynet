@@ -498,11 +498,11 @@ def test_a_leader_that_exits_after_its_handle_is_held_leaves_its_group_refused(
     assert alive(mixed.members[0]) and alive(mixed.members[1])
 
 
-# Run by `setsid -f`, so outside the test's tree: starts each command of
-# argv[1] in the group of a sleeper, which it then kills, and prints the
-# group and the commands' pids. It reaps none of them, only the sleeper
-# (unless argv[2] says to leave it dead), as a parent that is slow to reap,
-# and ends them once the test closes its stdin.
+# Run by `setsid -f`, so outside the test's tree: starts each command it is
+# given in the group of a sleeper, which it then kills, and prints the group
+# and the commands' pids. It reaps none of them, only the sleeper (unless it
+# is told to leave it dead), as a parent that is slow to reap, and ends them
+# once the test closes its stdin.
 HOLDER = """\
 import json, os, subprocess, sys
 
@@ -605,8 +605,8 @@ HALF_ENDED = Member(
 
 
 def test_a_live_process_whose_main_thread_has_ended_is_refused(unsent):
-    """/proc gives it the state of a dead one and no environment to read, so
-    only its thread count tells it apart. It reads as ending too, so it is
+    """/proc gives it the state of a dead process and no environment to read,
+    so only its thread count tells it apart. It reads as ending too, so it is
     waited for until ENDING_SECONDS, 5, are over, by a clock that moves on a
     second at each read."""
     naps = iter(range(100))
@@ -622,6 +622,19 @@ def test_a_live_process_whose_main_thread_has_ended_is_refused(unsent):
         assert os.listdir(f"/proc/{half}/task") == threads and alive(sleeper)
     assert next(naps) == 4
     assert kill_guard.PF_EXITING == 4, "PF_EXITING in include/linux/sched.h"
+
+
+def test_a_process_s_flags_and_thread_count_are_proc_5_s_fields_9_and_20(monkeypatch):
+    """Past a comm that holds a `)` of its own."""
+    fields = {2: "(a) b)", 3: "Z", 4: "5", 5: "6", 9: "4", 20: "1"}
+    line = " ".join(fields.get(number, "0") for number in range(1, 53))
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", lambda path: line)
+        now = kill_guard.stat(os.getpid())
+    assert now.comm == "a) b"
+    assert now.parent == 5
+    assert now.group == 6
+    assert now.ending and now.dead
 
 
 # 256 MB in small pages, which take the kernel a while to give back.
@@ -687,6 +700,7 @@ def test_a_process_that_ends_after_the_listing_has_its_group_listed_again(unsent
         if len(listings) == 1:
             listed.remove(late)
             subprocess.run(["kill", "-KILL", str(stranger)], check=True)
+            until(lambda: state(stranger) == "Z")
         return listed
 
     with leaderless(SLEEPER, STRANGER, STRANGER) as (pgid, sleeper, stranger, late):
@@ -910,8 +924,10 @@ def slow_to_show(folder, *environment):
     is `sleep` and its environ empty. Then it is a sleeper with
     `environment`."""
     script = folder / "sleep"
-    held = shlex.join(environment)
-    script.write_text(f"#!/bin/sh\n/bin/sleep 0.3\nexec env -i {held} /bin/sleep 120\n")
+    script.write_text(
+        f"#!/bin/sh\n/bin/sleep 0.3\nexport {shlex.join(environment)}\n"
+        "exec /bin/sleep 120\n"
+    )
     script.chmod(0o755)
     return f"env -i {script}"
 
@@ -919,7 +935,7 @@ def slow_to_show(folder, *environment):
 def test_the_helper_waits_for_the_environment_of_the_sleeper_it_starts(
     guard, tmp_path, monkeypatch
 ):
-    """The shell stays one for a while before it runs its sleeper, too."""
+    """The shell runs on for a while before it starts its sleeper, too."""
     slow = slow_to_show(tmp_path, f"{kill_guard.MARK}={guard.State.token}")
     script = outside_process.SCRIPT.replace(
         "exec sleep 120", f"/bin/sleep 0.3; exec {slow}"
@@ -938,7 +954,7 @@ def test_a_group_waits_for_the_environment_of_a_sleeper_with_no_token(guard, tmp
     held = Group(tmp_path, (slow_to_show(tmp_path, "NO_TOKEN=1"),))
     try:
         environ = Path(f"/proc/{held.members[0]}/environ").read_bytes()
-        assert environ == b"NO_TOKEN=1\0"
+        assert b"NO_TOKEN=1" in environ.split(b"\0")
     finally:
         held.stop()
 
