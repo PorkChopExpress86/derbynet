@@ -38,6 +38,16 @@ def alive(pid):
         return False
 
 
+def settled(pid):
+    """Whether `pid` runs `sleep` and /proc shows its environment, with the
+    guard's token or without one. The kernel names a program a moment before
+    it sets up its environment, which reads empty until then (#842)."""
+    proc = Path(f"/proc/{pid}")
+    return (proc / "comm").read_text() == "sleep\n" and bool(
+        (proc / "environ").read_bytes()
+    )
+
+
 def start(folder, mark=""):
     """The pid of a sleeper started in `folder`, in a session of its own; its
     pid is also in `folder/outside.pid`. Its environment holds `mark` for the
@@ -48,7 +58,7 @@ def start(folder, mark=""):
     )
     pid = until(lambda: pid_in(folder / "outside.pid"))
     # The shell writes its pid before it execs: until then its comm is `sh`.
-    until(lambda: Path(f"/proc/{pid}/comm").read_text().strip() == "sleep")
+    until(lambda: settled(pid))
     return pid
 
 
