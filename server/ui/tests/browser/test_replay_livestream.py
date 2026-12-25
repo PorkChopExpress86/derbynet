@@ -525,6 +525,132 @@ def test_the_livestream_choice_is_remembered_while_its_key_is_set(camera, login,
     assert all(re.search(r"/livestream/whep/[^/]+$", url) for url in deletes), deletes
 
 
+def measured_row(page, size: tuple[int, int], least: int) -> dict[str, str]:
+    """The camera test's row once the test has ended, its texts by field,
+    for a stream of `size` with the Frame rate picker at 15 fps. It holds for
+    that rate alone, whose 90 percent, 13.5, lies halfway between two shown
+    rates, so the rounded figure tells whether the page's check passed.
+
+    Its Result is what its own Recorded and Dropped figures give: every
+    check passed, or one or both of the failures a loaded computer gives a
+    page that is right (#854). A row with any other failure is refused, and
+    so is one that names either failure where its figures do not show it, and
+    one far worse than the rows #817's loaded runs gave: under half the
+    picker's rate recorded, or half of the frames dropped.
+
+    Delivered is at least `least` fps, and too low for a page that counts
+    each frame twice. The page rounds the rate, so one it shows as `least`
+    is up to half a frame lower, and twice that shows as `2 * least - 1`."""
+    drawn = page.locator("#camera-test-results tbody tr")
+    expect(drawn).to_have_count(1, timeout=30000)
+    # one read: `draw_camera_results` puts a row in the table once every cell
+    # is in it, and never writes to it again
+    row = drawn.evaluate(
+        """(tr) => Object.fromEntries([...tr.cells].map(
+          (cell) => [cell.dataset.field, cell.textContent]
+        ).concat([['data-result', tr.dataset.result]]))"""
+    )
+    # Joined, since pytest shortens a dict in a failure message.
+    said = " | ".join(row.values())
+    (width, height), rate = size, 15
+    assert row["setting"] == f"{width} × {height}, {rate} fps", said
+    delivered = re.fullmatch(rf"{width} × {height}, (\d+) fps", row["delivered"])
+    assert delivered, said
+    assert least <= int(delivered[1]) < 2 * least - 1, said
+    recorded = re.fullmatch(r"(\d+) fps", row["ring_rate"])
+    frames = re.fullmatch(r"(\d+) of (\d+) frames", row["dropped"])
+    assert recorded and frames, said
+    assert int(recorded[1]) >= rate / 2, said
+    assert int(frames[1]) < int(frames[2]) / 2, said
+    failures = []
+    if int(recorded[1]) < 0.9 * rate:
+        failures.append("This station recorded under 90 percent of the frame rate.")
+    if int(frames[1]) >= 0.02 * int(frames[2]):
+        failures.append("This station dropped 2 percent of the frames or more.")
+    assert row["result"] == (" ".join(failures) or "Passed every check."), said
+    assert row["data-result"] == ("fail" if failures else "pass"), said
+    return row
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_a_camera_tests_row_may_fail_only_what_a_loaded_computer_fails(login, event):
+    """#854: `measured_row` takes a row that fails the ring's rate, the
+    dropped frames or both, and refuses one with a third failure, naming the
+    row. The page draws each row from the measurement given here.
+
+    The lowest rate the page passes, 13.5 fps, shows as 14, and counted twice
+    as 27, which is refused. With `least` at 20 the lowest taken is 19.5,
+    which shows as 20, and counted twice as 39, which is refused."""
+    page = login("RaceCoordinator")
+    open_replay(page)
+    rate = 15
+
+    def row(least=14, picker=rate, **changes):
+        link = {"bitrate": 1e6, "round_trip_ms": 1, "frames_dropped": 0}
+        link |= {"frames_decoded": 100, "packets_lost": 0, "packets_received": 1000}
+        link |= {key: changes.pop(key) for key in link.keys() & changes.keys()}
+        # one read: the page draws the row in this call
+        page.evaluate(
+            """([setting, measurement]) => draw_camera_results(
+              recommend([{setting, measurement}]).rows, true)""",
+            [
+                {"width": WIDTH, "height": HEIGHT, "frameRate": picker},
+                {"width": WIDTH, "height": HEIGHT, "frame_rate": rate}
+                | {"frame_rate_measured": True, "settle_waited": False}
+                | {"ring_rate": rate, "ring_rate_measured": True, "ring_bytes": 0}
+                | {"link": link, "camera": None}
+                | changes,
+            ],
+        )
+        return measured_row(page, (WIDTH, HEIGHT), least)
+
+    slow = "This station recorded under 90 percent of the frame rate."
+    dropped = "This station dropped 2 percent of the frames or more."
+    both = {"ring_rate": 13.4, "frames_dropped": 2}
+    passed = "Passed every check."
+    size = f"{WIDTH} × {HEIGHT}"
+    for changes, shown, result in [
+        ({}, 15, passed),
+        ({"ring_rate": 13.5, "frames_dropped": 1}, 15, passed),
+        ({"ring_rate": 13.4}, 15, slow),
+        ({"ring_rate": 7.5}, 15, slow),
+        ({"frames_dropped": 2}, 15, dropped),
+        ({"frames_dropped": 49}, 15, dropped),
+        (both, 15, f"{slow} {dropped}"),
+        ({"frame_rate": 13.5}, 14, passed),
+        ({"frame_rate": 26.4}, 26, passed),
+        ({"least": 20, "frame_rate": 19.5}, 20, passed),
+        ({"least": 20, "frame_rate": 38.4}, 38, passed),
+    ]:
+        taken = row(**changes)
+        assert taken["delivered"] == f"{size}, {shown} fps"
+        assert taken["result"] == result
+
+    for changes, named in [
+        (both | {"packets_lost": 10}, "The link lost 1 percent of its packets"),
+        (
+            both | {"frame_rate": 13.6, "width": 320},
+            "The camera sent a different size.",
+        ),
+        (both | {"frame_rate": 13.4}, "The camera sent under 90 percent"),
+        ({"packets_lost": 10}, "The link lost 1 percent of its packets"),
+        ({"ring_rate_measured": False}, "15 fps (not measured)"),
+        ({"link": None}, "| – |"),
+        ({"picker": 14}, f"{size}, 14 fps"),
+        ({"ring_rate": 0}, "| 0 fps |"),
+        ({"ring_rate": 7.4}, "| 7 fps |"),
+        ({"frames_dropped": 60, "frames_decoded": 60}, "60 of 60 frames"),
+        ({"frames_dropped": 100, "frames_decoded": 2}, "100 of 2 frames"),
+        ({"frames_dropped": 50}, "50 of 100 frames"),
+        ({"frame_rate": 2 * 13.5}, f"{size}, 27 fps"),
+        ({"least": 20, "frame_rate": 19.4}, f"{size}, 19 fps"),
+        ({"least": 20, "frame_rate": 2 * 19.5}, f"{size}, 39 fps"),
+    ]:
+        with pytest.raises(AssertionError) as refused:
+            row(**changes)
+        assert named in str(refused.value)
+
+
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
@@ -533,8 +659,10 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
     """Scope: the camera test measures the livestream's frame rate as it
     measures the Remote Camera's, with the link's figures, and offers no
     ladder, since the camera's app sets the size and frame rate. The
-    stream passes every check (#742): it comes at 15 fps, the Frame rate
-    picker's lowest, as #742's Risks allows for a loaded machine."""
+    stream passes every check (#742), but for the two a loaded computer
+    fails (`measured_row`, #854). It comes at 15 fps, the Frame rate
+    picker's lowest, as #742's Risks allows for a loaded machine, so the
+    least rate that passes the page's check shows as 14 fps."""
     rate = 15
     camera.start(rate=rate)
     page = login("RaceCoordinator")
@@ -545,17 +673,10 @@ def test_the_camera_test_measures_the_livestream_and_offers_no_ladder(
     expect(page.locator("#camera-test-ladder")).to_be_disabled()
 
     page.locator("#camera-test-one").click()
-    row = page.locator("#camera-test-results tbody tr")
-    expect(row).to_have_count(1, timeout=30000)
-    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
+    row = measured_row(page, (WIDTH, HEIGHT), least=14)
+    assert row["bitrate"].endswith("Mbps"), row["bitrate"]
     expect(page.locator("#camera-test-livestream-note")).to_be_visible()
     expect(page.locator("#camera-test-remote-note")).to_be_hidden()
-    delivered = row.locator("[data-field=delivered]").inner_text()
-    found = re.fullmatch(rf"{WIDTH} × {HEIGHT}, (\d+) fps", delivered)
-    assert found, delivered
-    # ffmpeg sends `rate`; the frame rate check passed 90 percent of it.
-    assert 0.9 * rate <= int(found[1]) <= rate + 1, delivered
-    expect(row.locator("[data-field=bitrate]")).to_have_text(re.compile(r"Mbps$"))
 
 
 @pytest.mark.chromium_only(reason=WEBKIT_WEBRTC_SIZE)
@@ -564,8 +685,9 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
     camera, login, keyed
 ):
     """Acceptance (#742): a livestream at another size than the Resolution
-    picker's passes the camera test, and the row's Setting names the size
-    the stream delivers, for a test started before the stream's first
+    picker's passes the camera test, but for the two checks a loaded
+    computer fails (`measured_row`, #854), and the row's Setting names the
+    size the stream delivers, for a test started before the stream's first
     frame and for one started while it plays. With Livestream picked the
     picker is disabled: until the first frame it shows the size it showed,
     and then the size the stream delivers alone. The Frame rate picker
@@ -586,26 +708,24 @@ def test_the_camera_test_takes_the_livestreams_size_not_the_pickers(
 
     test_one = page.locator("#camera-test-one")
     status = page.locator("#camera-test-status")
-    row = page.locator("#camera-test-results tbody tr")
-    setting = f"{width} × {height}, {rate} fps"
     test_one.click()
     camera.start(size=(width, height), rate=sent)
-    expect(row).to_have_attribute("data-result", "pass", timeout=30000)
-    expect(row.locator("[data-field=setting]")).to_have_text(setting)
     # 20 fps or more, from `sent`: #750's probe saw 28 to 31 fps delivered
     # of 30 on a loaded runner, and 14 to 17 of 15.
-    expect(row.locator("[data-field=delivered]")).to_have_text(
-        re.compile(rf"^{width} × {height}, ([2-9]\d|\d{{3,}}) fps$")
-    )
+    measured_row(page, (width, height), least=20)
     expect(resolution.locator("option")).to_have_text([f"{width} × {height}"])
     expect(resolution).to_have_value(f"{width}x{height}")
     expect(resolution).to_be_disabled()
 
     test_one.click()
-    expect(status).to_have_text(f"Testing {setting}...")
-    expect(status).to_have_text("This setting passed every check.", timeout=30000)
-    expect(row).to_have_attribute("data-result", "pass")
-    expect(row.locator("[data-field=setting]")).to_have_text(setting)
+    expect(status).to_have_text(f"Testing {width} × {height}, {rate} fps...")
+    # The end of this test, so that the row read is not the first test's.
+    passed = "This setting passed every check."
+    failed = "This setting failed a check; the table says which."
+    ended = re.compile(f"^({re.escape(passed)}|{re.escape(failed)})$")
+    expect(status).to_have_text(ended, timeout=30000)
+    row = measured_row(page, (width, height), least=20)
+    expect(status).to_have_text(passed if row["data-result"] == "pass" else failed)
 
     picker(page).select_option("remote")
     expect(resolution).to_be_enabled()
