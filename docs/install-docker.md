@@ -68,7 +68,7 @@ When the computer's address changes, as on another network, put the new one in `
 
 ### If port 80 or 443 is taken
 
-Another web server on the computer may already use port 80 or 443. Docker then refuses to start Caddy and names the port. Either stop the other server, or publish DerbyNet on other ports, with lines such as `DERBYNET_HTTP_PORT=8080` and `DERBYNET_HTTPS_PORT=8443` in `.env`. Then add the port to every address in this guide, as in `http://localhost:8080/`.
+Another web server on the computer may already use port 80 or 443. Docker then refuses to start Caddy and names the port. Either stop the other server, or publish DerbyNet on other ports, with lines such as `DERBYNET_HTTP_PORT=8080` and `DERBYNET_HTTPS_PORT=8443` in `.env`. Then add the port to every address in this guide, as in `http://localhost:8080/`. The timer, replay and replay camera pages, opened over plain HTTP, link to their HTTPS address on the port that `DERBYNET_HTTPS_PORT` names. Name one port there: from a range, Docker takes another port at each start, so the pages cannot name it and link to port 443.
 
 ### Plain HTTP with one command
 
@@ -211,7 +211,7 @@ Caddy and the media service read these, from `.env`:
 | `DERBYNET_ADDRESS` | unset | This computer's address on the race's network, such as `192.168.1.20`, for the certificate. Several are separated by commas. |
 | `DERBYNET_DOMAIN` | unset | A domain name for a Let's Encrypt certificate. |
 | `DERBYNET_ACME_CA` | Let's Encrypt | Another ACME server's directory URL. |
-| `DERBYNET_HTTP_PORT`, `DERBYNET_HTTPS_PORT` | `80`, `443` | The ports Caddy publishes. |
+| `DERBYNET_HTTP_PORT`, `DERBYNET_HTTPS_PORT` | `80`, `443` | The ports Caddy publishes. The server reads the second too, for its pages' links to HTTPS. |
 | `DERBYNET_MEDIA_SECRET` | none | The secret the media service sends with each question it asks the server about a livestream; with none, there is no livestream (#736). |
 | `DERBYNET_RTMP_HOST` | the first `DERBYNET_ADDRESS` | The name the settings page gives the camera's app for its livestream, such as `rtmp.example.com`, which must resolve to this computer (#736). |
 | `DERBYNET_RTMP_PORT` | `1935` | The port the media service takes a camera's RTMP livestream on (#736). |

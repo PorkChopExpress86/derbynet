@@ -262,7 +262,14 @@ def test_a_browser_without_web_serial_gets_a_page_that_says_so(login, page_error
         "server; a real Safari's no-serial page over plain HTTP is #569's"
     )
 )
-def test_plain_http_away_from_localhost_links_to_https(login, live_server, page_errors):
+@pytest.mark.parametrize(
+    ("https_port", "suffix"), [(None, ""), (8443, ":8443")], ids=["unset", "8443"]
+)
+def test_plain_http_away_from_localhost_links_to_https(
+    settings, login, live_server, page_errors, https_port, suffix
+):
+    if https_port:
+        settings.HTTPS_PORT = https_port
     page = login("RaceCoordinator")
     skip_timer_files(page, page_errors)
     port = live_server.url.rsplit(":", 1)[1]
@@ -275,8 +282,10 @@ def test_plain_http_away_from_localhost_links_to_https(login, live_server, page_
     page.goto(f"http://{PLAIN_HTTP_HOST}:{port}/timer.php")
     page.wait_for_url(re.compile(r"/timer/no-serial/$"))
     link = page.locator("[data-not-secure] a")
+    # The port .env names for HTTPS, and never the one of this plain HTTP
+    # page (#873).
     expect(link).to_have_attribute(
-        "href", f"https://{PLAIN_HTTP_HOST}:{port}/timer.php"
+        "href", f"https://{PLAIN_HTTP_HOST}{suffix}/timer.php"
     )
 
 

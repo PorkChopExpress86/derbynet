@@ -128,11 +128,12 @@ function stop_stream(video) {
 
 // The no-camera warning: the browser gives no camera to a page that is not
 // a secure context, so plain http:// links to the https:// address, as
-// replay.php:244-247 and camera.php:65-68 do.
+// replay.php:244-247 and camera.php:65-68 do, but on the port .env names
+// (#873).
 function show_no_camera_warning(warning) {
   warning.hidden = false;
   if (window.location.protocol == 'http:') {
-    var https_url = 'https://' + window.location.hostname + window.location.pathname;
+    var https_url = derbynet.httpsUrl(window.location.pathname);
     var p = document.createElement('p');
     p.append('You may need to switch to ');
     var a = document.createElement('a');

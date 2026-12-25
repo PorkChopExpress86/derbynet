@@ -5,6 +5,7 @@ server/README.md.
 """
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import quote
@@ -353,3 +354,18 @@ LIVESTREAM_ADDRESS = os.environ.get("DERBYNET_RTMP_HOST", "").strip() or next(
     iter(_env_list("DERBYNET_ADDRESS", "")), ""
 )
 LIVESTREAM_RTMP_PORT = os.environ.get("DERBYNET_RTMP_PORT", "").strip() or "1935"
+
+
+def _published_port(value, default):
+    """The one host port a compose file's `ports` value names: the last part
+    of `8443`, `127.0.0.1:8443` or `[::1]:8443`. A value that names none is
+    `default`: an empty one, 0, or a range, of which Docker binds another port
+    at each start."""
+    port = re.fullmatch(r"\+?0*([1-9][0-9]{0,4})", value.rpartition(":")[2].strip())
+    return int(port[1]) if port and int(port[1]) <= 65535 else default
+
+
+# The port Caddy publishes HTTPS on, which the compose file hands on, for the
+# links to https of the timer, replay and Remote Camera pages (#873,
+# `derbynet.httpsUrl` in ui/static/ui/app.js).
+HTTPS_PORT = _published_port(os.environ.get("DERBYNET_HTTPS_PORT", ""), 443)

@@ -427,6 +427,53 @@ def test_the_livestream_takes_the_media_service_address_and_port_from_the_enviro
     assert loaded["LIVESTREAM_RTMP_PORT"] == port
 
 
+@pytest.mark.parametrize(
+    ("value", "port"),
+    [
+        (None, 443),
+        ("", 443),
+        (" ", 443),
+        ("443", 443),
+        ("8443", 8443),
+        (" 8443 ", 8443),
+        ("08443", 8443),
+        ("+8443", 8443),
+        ("127.0.0.1:8443", 8443),
+        ("[::1]:8443", 8443),
+        ("::1:8443", 8443),
+        ("1", 1),
+        ("65535", 65535),
+        # No port, or none that stays the same: Docker picks one.
+        ("0", 443),
+        ("00", 443),
+        ("127.0.0.1:0", 443),
+        ("127.0.0.1:", 443),
+        ("[::1]", 443),
+        ("8443-8450", 443),
+        ("[::1]:8443-8450", 443),
+        # What Compose refuses, for a server started another way.
+        ("65536", 443),
+        ("100000", 443),
+        ("9" * 5000, 443),
+        ("-8443", 443),
+        ("8443.5", 443),
+        ("8443/tcp", 443),
+        ("8 443", 443),
+        ("8_443", 443),
+        ("https", 443),
+        ("8\u0664\u0664\u0663", 443),
+        ("8443'><script>", 443),
+    ],
+)
+def test_the_https_port_of_the_pages_links(load_settings, monkeypatch, value, port):
+    """#873: the port of the compose file's DERBYNET_HTTPS_PORT, which may
+    hold an address before it, and 443 for a value that names no fixed port."""
+    monkeypatch.delenv("DERBYNET_HTTPS_PORT", raising=False)
+    loaded = load_settings(**({} if value is None else {"DERBYNET_HTTPS_PORT": value}))
+
+    assert loaded["HTTPS_PORT"] == port
+
+
 def test_every_derbynet_variable_settings_reads_has_a_row_in_the_readme():
     """server/README.md's Settings table says it lists every install-level
     setting; #736 added DERBYNET_* reads without rows, which review found
