@@ -28,10 +28,10 @@
 # finish, when either tool prints a report this script cannot read whole, or
 # when a standing, an award or a speed award differs.  The run goes on to the
 # next.  It exits 0 when none failed, 1 when one did, a folder could not be
-# read or the run stopped early, and 2 before it starts a container on a call
-# it cannot run.  Containers, volumes and copies go at exit, and a run removes
-# what a killed one left (D115); server/var/PREFIX-rehearsal.lock, which is
-# empty, stays.
+# read, the run stopped early or something it made could not be removed, and
+# 2 before it starts a container on a call it cannot run.  Containers,
+# volumes and copies go at exit, and a run removes what a killed one left
+# (D115); server/var/PREFIX-rehearsal.lock, which is empty, stays.
 
 { set +x; } 2>/dev/null
 exec 3>&1 4>&2 >/dev/null 2>&1
@@ -211,10 +211,10 @@ below() {
   done
 }
 
-# finish: at any exit, whose status stays.
+# finish: at any exit, whose status stays unless names are left behind.
 ENDED=
 finish() {
-  local pid
+  local status=$? pid
   # A second signal leaves the removal to finish.
   trap '' TERM INT HUP PIPE
   # The step a signal cut short, and what it runs, which bash would wait for
@@ -225,8 +225,10 @@ finish() {
   say "===== to here ====="
   if ! remove; then
     say "A copy, container or volume could not be removed, and can hold names: see server/var/ and docker volume ls"
+    [ "$status" != 0 ] || status=1
   fi
   say "Not to paste: both tools' full output, WHICH HOLDS NAMES, is in $PRIVATE"
+  exit "$status"
 }
 trap finish EXIT
 trap 'exit 143' TERM
@@ -270,13 +272,20 @@ take_photos() (
     find . -type l -print0 | xargs -0 -r printf '%q\n'
 )
 
+# has FOLDER NAME: the photo folder is there, and is not Racers or Cars as a
+# second name of the lower-case one.
+has() {
+  [ -d "$1/$2" ] && { [ "$2" = "${2,,}" ] || [ ! "$1/$2" -ef "$1/${2,,}" ]; }
+}
+
 # copy_event DATABASE: the shape migrate_from_php finds.  Of a DATABASE that
 # is a link, SQLite reads the -wal and -journal beside the file it leads to,
-# and the import finds photos in the event folder and then beside that file.
-# Where a photo is in both, or in racers/ and Racers/, the one the import
-# looks at first is copied last.
+# and the import looks for photos there too (`source_dir`,
+# server/transfer/legacy/photos.py), so photos beside the link are only
+# listed.  Of a photo in racers/ and in Racers/ the lower-case one is copied
+# last and stays, as the import looks there first.
 copy_event() {
-  local real= suffix from name
+  local real= suffix name
   mkdir -p "$DATA/event/racers" "$DATA/event/cars" && take "$1" "$COPY" &&
     real="$(realpath -- "$1" && echo x)" || return 1
   real="${real%$'\n'x}"
@@ -285,12 +294,14 @@ copy_event() {
       take "$real$suffix" "$COPY$suffix" || return 1
     fi
   done
-  for from in "${real%/*}" "${1%/*}"; do
-    for name in Racers racers Cars cars; do
-      [ ! -d "$from/$name" ] || take_photos "$from/$name" "$DATA/event/${name,,}" || return 1
-    done
-    [ ! "$from" -ef "${1%/*}" ] || break
-  done
+  for name in Racers racers Cars cars; do
+    if has "${real%/*}" "$name"; then
+      take_photos "${real%/*}/$name" "$DATA/event/${name,,}" || return 1
+    fi
+    if has "${1%/*}" "$name" && [ ! "${1%/*}/$name" -ef "${real%/*}/$name" ]; then
+      find "${1%/*}/$name/" ! -type d -print0 | xargs -0 -r printf '%q\n' >&6 || return 1
+    fi
+  done 6>"$HERE/left-out.txt"
 }
 
 answers() {
@@ -419,7 +430,7 @@ fold() {
 # rehearse NUMBER DATABASE: prints one database's block and adds its line to
 # RESULTS, and to PASSED when it passed.
 rehearse() {
-  local heading="database $1" control=() why=() counts=() kind number line links
+  local heading="database $1" control=() why=() counts=() kind number line links beside
   HERE="$PRIVATE/database-$1"
   mkdir "$HERE"
   say ""
@@ -449,6 +460,10 @@ rehearse() {
     links="$(wc -l <"$HERE/copy.out")"
     if [ "$links" != 0 ]; then
       say "  links in the photo folders, which the import skips: $links"
+    fi
+    beside="$(wc -l <"$HERE/left-out.txt")"
+    if [ "$beside" != 0 ]; then
+      say "  photos beside the link to the database, left out here: $beside"
     fi
 
     if fold && { run event-parity tools/event-parity.sh "$PHP_IMAGE" "$DJANGO_IMAGE" "$COPY" "${control[@]}"

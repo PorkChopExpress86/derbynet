@@ -89,6 +89,8 @@ case "$1" in
       create) touch "$state/volume-$3" ;;
       rm) if [ -n "${STUB_STAYS_AFTER:-}" ] && grep -q "$STUB_STAYS_AFTER" "$STUB_LOG"
           then exit 1; fi
+          if [ "$(grep -c "volume rm -f tp-rehearsal-django" "$STUB_LOG")" = \
+            "${STUB_STAYS_AT:-no}" ]; then exit 1; fi
           for v in "${@:4}"; do
             if [ -e "$state/container-$v" ]; then exit 1; fi
             rm -f "$state/volume-$v"
@@ -319,6 +321,7 @@ LINES = re.compile(
             rf"    ({'|'.join(Kind)}): \d+",
             r"  photos: (\d+|-) copied, (\d+|-) missing",
             r"  links in the photo folders, which the import skips: \d+",
+            r"  photos beside the link to the database, left out here: \d+",
             "  parity check: (finished|FAILED, no result)",
             "  parity differences:",
             rf"    ({'|'.join(DIFFERENCES)}): (\d+|-)",
@@ -1290,13 +1293,19 @@ def a_fifo(event, outside):
     os.mkfifo(event / "racers" / "a.jpg")
 
 
-def imported_photos(event):
+def racers_twice(event, outside):
+    """`Racers` leads to `racers`, which holds a link."""
+    (event / "racers" / "a.jpg").symlink_to(outside / "a.jpg")
+    (event / "Racers").symlink_to("racers")
+
+
+def imported_photos(database):
     """What the importer takes for a racer's `a.jpg` and its cropped copy,
     and the number of them that it reports missing."""
     report = Report(source={})
     photos = Photos(
         *(report, "/nowhere"),
-        source_path=event / "derbynet.sqlite3",
+        source_path=database,
         legacy_dirs={},
         search_dirs={},
     )
@@ -1329,6 +1338,7 @@ LOWER = {name: [("a.jpg", "racers")] for name in OWN}
         (a_hard_link, OWN, 0),
         (files_without_a_write_bit, LOWER, 0),
         (a_fifo, {}, 0),
+        (racers_twice, {}, 1),
     ],
 )
 def test_the_copy_has_the_importer_s_photos_and_no_link(rehearsal, shape, found, links):
@@ -1356,28 +1366,42 @@ def test_the_copy_has_the_importer_s_photos_and_no_link(rehearsal, shape, found,
     assert others == []
     [data] = rehearsal.handed.glob("*-tp-rehearsal-django")
     expected = {"found": found, "missing": 2 - len(found)}
-    assert imported_photos(event) == expected
-    assert imported_photos(data / "event") == expected
+    assert imported_photos(event / "derbynet.sqlite3") == expected
+    assert imported_photos(data / "event" / "derbynet.sqlite3") == expected
 
 
-@pytest.mark.parametrize("path", ["2019/derbynet.sqlite3", "2019.sqlite3"])
-def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(rehearsal, path):
-    """With the -wal beside the file it leads to and not the -wal beside the
-    link, as an event's database and as a file. The photos beside that file
-    are looked for after the event folder's own, as the importer does."""
+def linked(rehearsal, path):
+    """A database at `path` that is a link, with all its rows in the -wal
+    beside the file it leads to, and photos there."""
     elsewhere = rehearsal.tmp_path / "elsewhere"
     for name in ("racers", "racers/0-cropped", "cars"):
         (elsewhere / name).mkdir(parents=True)
-    db = wal_database(elsewhere / "real.sqlite3", 7)
-    (elsewhere / "racers" / "a.jpg").write_text("beside the file")
-    (elsewhere / "racers" / "0-cropped" / "a.jpg").write_text("beside the file")
+        (elsewhere / name / "a.jpg").write_text("beside the file")
     link = rehearsal.folder / path
-    if link.parent != rehearsal.folder:
-        own = rehearsal.event("2019") / "racers" / "a.jpg"
-        own.write_text("own")
-        link.unlink()
+    link.unlink(missing_ok=True)
     link.symlink_to(elsewhere / "real.sqlite3")
     Path(f"{link}-wal").write_text("no rows of this database")
+    return link, elsewhere, wal_database(elsewhere / "real.sqlite3", 7)
+
+
+@pytest.mark.parametrize(
+    "path, left_out", [("2019/derbynet.sqlite3", 2), ("2019.sqlite3", 0)]
+)
+def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(
+    rehearsal, path, left_out
+):
+    """With the -wal beside the file it leads to and not the -wal beside the
+    link, as an event's database and as a file. Of the photos the copy has
+    those beside that file, as the importer does, and the run counts the
+    event folder's own, except in a folder that leads to a copied folder."""
+    event = rehearsal.event("2019") if left_out else None
+    link, elsewhere, db = linked(rehearsal, path)
+    if event:
+        for name in ("a.jpg", "a name of\ntwo lines.jpg"):
+            (event / "racers" / name).write_text("own")
+        (event / "Racers").symlink_to("racers")
+        (event / "cars").rmdir()
+        (event / "cars").symlink_to(elsewhere / "cars")
     before = {**tree(rehearsal.folder), **tree(elsewhere)}
 
     result = rehearsal()
@@ -1388,11 +1412,29 @@ def test_a_database_that_is_a_link_is_read_as_sqlite_reads_it(rehearsal, path):
     imported, parity = handed_databases(rehearsal)
     for database in (imported, *parity):
         assert len(read_source(database).tables["raceinfo"]) == 7
-    photo = imported.with_name("racers") / "a.jpg"
-    wins = "beside the file" if link.parent == rehearsal.folder else "own"
-    assert photo.read_text() == wins
-    cropped = imported.with_name("racers") / "0-cropped" / "a.jpg"
-    assert cropped.read_text() == "beside the file"
+    found = imported_photos(imported)
+    assert found == imported_photos(link)
+    assert found["found"]["a.jpg"] == [("a.jpg", "beside the file")]
+    said = f"  photos beside the link to the database, left out here: {left_out}"
+    shown = [line for line in public(result) if "beside the link" in line]
+    assert shown == ([said] if left_out else [])
+    listed = (rehearsal.private() / "database-1" / "left-out.txt").read_text()
+    assert len(listed.splitlines()) == left_out
+
+
+@not_as_root
+def test_photos_left_out_that_cannot_be_counted_fail_the_copy(rehearsal):
+    event = rehearsal.event("2019")
+    _, _, db = linked(rehearsal, "2019/derbynet.sqlite3")
+    (event / "racers" / "0-cropped").mkdir()
+
+    with locked(event / "racers" / "0-cropped"):
+        result = rehearsal()
+
+    db.close()
+    assert results(public(result)) == [
+        "database 1: FAILED: the event could not be copied"
+    ]
 
 
 def test_a_file_that_is_no_regular_file_fails_its_database(rehearsal):
@@ -1571,6 +1613,20 @@ def test_a_copy_or_volume_that_stays_ends_the_run(rehearsal):
     assert "  result: passed (differ in count only: heats 2)" in lines
     assert "database 2 of 2" not in lines
     assert "THE RUN STOPPED BEFORE ITS END: this is no result" in lines
+    assert lines[-2].startswith(SAID)
+
+
+def test_a_last_removal_that_fails_is_exit_1(rehearsal):
+    """A volume the run could not look for at its end, after every database
+    passed: the start removes, the event's end, and then the run's."""
+    rehearsal.event("2019")
+
+    result = rehearsal(STUB_STAYS_AT="3")
+
+    assert result.returncode == 1
+    lines = result.stdout.splitlines()
+    assert "  database 1: passed (differ in count only: heats 2)" in lines
+    assert "THE RUN STOPPED BEFORE ITS END: this is no result" not in lines
     assert lines[-2].startswith(SAID)
 
 
