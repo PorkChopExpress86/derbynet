@@ -270,7 +270,7 @@ def test_every_bounding_box_read_is_marked():
     assert found == [], (
         "wait for the box with a retrying wait_for_function (the scaled() "
         "helper in test_kiosk_thumbnails.py), or mark a read that is the point "
-        f"with `{MARK} <why>` (plan/AGENT-BRIEF.md, UI pages): {found}"
+        f"with `{MARK} <why>` (plan/ui-pages.md): {found}"
     )
 
 
@@ -373,8 +373,8 @@ def test_every_evaluate_read_is_marked():
     ]
     assert found == [], (
         "read the page through a retrying expect or wait_for_function, or mark "
-        f"a read that is the point with `{MARK} <why>` (plan/AGENT-BRIEF.md, "
-        f"UI pages): {found}"
+        f"a read that is the point with `{MARK} <why>` "
+        f"(plan/ui-pages.md): {found}"
     )
 
 

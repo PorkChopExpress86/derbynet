@@ -1,7 +1,7 @@
 """A browser test that cuts a page's timer names its slack in its docstring
 (#742 retro).
 
-plan/AGENT-BRIEF.md (UI pages) has a browser test's wall-clock bound,
+plan/ui-pages.md has a browser test's wall-clock bound,
 a stand-in page's timer raced against a check included, write its slack
 as a formula in the docstring. A test cuts a page's timer when a script it
 passes to `evaluate`, `add_init_script` or `wait_for_function` assigns a
@@ -286,7 +286,7 @@ def test_every_cut_timer_names_its_slack():
     assert found == [], (
         "write the test's slack as a formula in its docstring, with a "
         "should-pass mutation of the timer a bit less late than the slack "
-        f"(plan/AGENT-BRIEF.md, UI pages): {found}"
+        f"(plan/ui-pages.md): {found}"
     )
 
 
@@ -432,7 +432,7 @@ def test_every_stated_bound_names_its_slack():
     assert found == [], (
         "a timeout= the docstring states is the test's bound: write its slack "
         "as a formula in the docstring, with a should-pass mutation a bit "
-        f"less late than the slack (plan/AGENT-BRIEF.md, UI pages): {found}"
+        f"less late than the slack (plan/ui-pages.md): {found}"
     )
 
 

@@ -338,6 +338,14 @@ tree_state() {
     done
 }
 TREE_BEFORE=$(tree_state || true)
+# The commit this run reads, on a line that plan/bin/pr-evidence takes as a
+# log's header: #877's --no-load summary named none, so its count was refused
+# until pytest's own log was copied.  A tree with edits says how many files
+# differ, and is then at no commit.
+if [ -n "$TREE_BEFORE" ]; then
+  echo "head: $(sed -n '1s/^HEAD //p' <<<"$TREE_BEFORE")," \
+       "$(tail -n +2 <<<"$TREE_BEFORE" | wc -l) modified"
+fi
 READY="$OUT/postgres-ready"
 rm -f "$READY"
 # `9>&-`: no child keeps the lock, so it ends with this script.

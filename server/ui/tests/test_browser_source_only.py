@@ -4,7 +4,7 @@ opens no page, so it checks only the source (#317 retro).
 #317's first head added `test_kiosk_js_gives_a_request_up_after_15_s()`
 to `test_kiosk_results_by_racer.py`, which read kiosk.js's text. A test
 that reads only the source goes in a source check that
-`tools/source-checks.sh` runs (plan/AGENT-BRIEF.md, UI pages), since a
+`tools/source-checks.sh` runs (plan/AGENT-BRIEF.md, Evidence), since a
 browser file runs only under `-m browser` and its changes repeat under
 load. The review replaced it with a behaviour test on the page
 (`test_the_page_gives_a_poll_up_between_14_and_16_s`).

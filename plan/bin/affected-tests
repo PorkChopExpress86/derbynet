@@ -180,7 +180,7 @@ from typing import NamedTuple
 
 SERVER = 'server'
 
-PAGE_WIDE = (  # plan/AGENT-BRIEF.md, UI pages
+PAGE_WIDE = (  # plan/ui-pages.md
     'ui/tests/test_navigation.py',
     'ui/tests/test_every_view.py',
     'ui/tests/test_query_growth.py',

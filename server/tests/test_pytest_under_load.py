@@ -3283,6 +3283,48 @@ def test_no_load_runs_pytest_with_no_busy_loops(tmp_path, loops, options, counte
     assert ("Under load (2 loops): " in out) == (counted == 2), out
 
 
+@pytest.mark.parametrize("options", ["", "--no-load"])
+def test_the_run_names_the_commit_it_read(tmp_path, options):
+    """#877's --no-load summary named no commit, so plan/bin/pr-evidence
+    refused its count. The line stands at the first column, before pytest's
+    summary; a tree git cannot read gets none."""
+    repo = tmp_path / "repo"
+    tools = repo / "server" / "tools"
+    tools.mkdir(parents=True)
+    shutil.copy(SCRIPT, tools)
+    shutil.copy(LINE, tools)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").write_text("#!/bin/sh\necho 2 passed in 0.01s\n")
+    (bin_dir / "uv").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        "DERBYNET_LOAD_RUN_DIR": str(tmp_path / "run"),
+        "DERBYNET_LOAD_LOCK": str(tmp_path / "load.lock"),
+    }
+
+    def lines():
+        out = tmp_path / "out"
+        command = f"'{tools / SCRIPT.name}' --loops 0 {options} tests >'{out}'"
+        done = subprocess.run(
+            ["bash", "-c", command], capture_output=True, text=True, timeout=60, env=env
+        )
+        assert done.returncode == 0, out.read_text() + done.stderr
+        shutil.rmtree(tmp_path / "run")
+        return out.read_text().splitlines()
+
+    assert not [line for line in lines() if line.startswith("head")]
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    out = lines()
+    assert out.index(f"head: {head}, 0 modified") < out.index("2 passed in 0.01s")
+
+
 def test_the_run_prints_the_load_averages_at_its_start_and_end(tmp_path):
     """A flake ticket's acceptance box asks for the load averages beside the
     summary line (#661 retro): the script prints /proc/loadavg's three at
@@ -3915,6 +3957,10 @@ def test_a_tree_edited_during_the_run_fails_it_by_name(tmp_path, edit):
         env=env,
     )
     said = (tmp_path / "out").read_text()
+    # What plan/bin/pr-evidence takes as the log's header: the two files that
+    # differ before the run put it at no commit.
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    assert f"head: {head}, 2 modified" in said.splitlines(), said
     if edit is None:
         assert result.returncode == 0, said + result.stderr
         assert "the working tree changed" not in said

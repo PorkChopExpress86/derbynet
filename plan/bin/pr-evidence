@@ -223,8 +223,8 @@ names: a line at the first column that HEADER reads (the hand-off header,
 tools/detach.sh's `head S`, pytest's own `head: S`) or the push hook's
 `pre-push: the checks run in DIR, at S` (PUSH_HEADER). It is at none when that
 line says the run read edits (EDITS, as a mutant's pytest output says) or it
-has no such line, as `pytest -q`, `tools/source-checks.sh --quick` and
-pytest-under-load.sh's summary have none: an indented header is another
+has no such line, as `pytest -q` and `tools/source-checks.sh --quick` have
+none (pytest-under-load.sh prints `head: S, N modified`): an indented header is another
 run's, the load lock's holder or a mutant's run in a mutate.py round. When a
 log whose first line that is not blank is a header, indented, prints a quote,
 its refusal quotes that line: #774's hand-off script left a space before its

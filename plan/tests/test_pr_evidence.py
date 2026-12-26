@@ -2492,9 +2492,11 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
 
     def test_a_log_is_at_the_commit_its_first_header_names(self):
         """A header at the first column in each shape HEADER reads, the push
-        hook's line, detach.sh's and pytest's own; the first one counts."""
+        hook's line, detach.sh's, pytest's own and pytest-under-load.sh's; the
+        first one counts."""
         for first in (f'cwd /x/server HEAD {CURRENT} 0 modified', f'head {CURRENT}',
                       f'head: {CURRENT}', f'HEAD: {CURRENT[:8]}', f'# HEAD {CURRENT}',
+                      f'head: {CURRENT}, 0 modified',
                       f'pre-push: the checks run in /home/x/.cache/derbynet-pre-push-7, at {CURRENT[:8]}'):
             with self.subTest(first=first):
                 log = f'dev.sh: building t-dev\n{first}\n5 passed in 1.00s\n'
@@ -2510,6 +2512,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                     f'head: {CURRENT} with uncommitted changes\n5 passed\n',
                     f'cwd /x HEAD {CURRENT} + staged edits\n5 passed\n',
                     f'cwd /x HEAD {CURRENT} 3 modified\n5 passed\n',
+                    f'head: {CURRENT}, 2 modified\n5 passed\n',
                     f'Waiting for the load lock, held by:\n  head {CURRENT}\n5 passed\n',
                     f'KILLED  x.py\n    head: {CURRENT}\n5 passed\n',
                     f'[before run] cwd /x HEAD {CURRENT}\n5 passed\n',
