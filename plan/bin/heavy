@@ -15,7 +15,7 @@
 #   both   a flake ticket's repeats under load: alone. From the moment it
 #          waits, no turn starts, so the others drain
 #
-# No turn is needed for ruff, `uv sync`, a few pytest files with no browser and
+# No turn is needed for ruff, `uv sync`, up to 4 pytest files with no browser and
 # at most 4 workers, docstring_claims.py, pr-evidence, affected-tests or
 # `mutate.py --hand FILE --check`.
 #

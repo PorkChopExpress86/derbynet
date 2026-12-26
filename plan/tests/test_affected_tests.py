@@ -315,7 +315,7 @@ class PlanTools(unittest.TestCase):
                 'server/tests/test_tool_sweep.py': 'TOOL = "plan/bin/tool"\n'}
         out = run('plan/bin/tool', tree=tree)
         self.assertIn('tests/test_tool_sweep.py', section(out, 'plan/bin/tool'))
-        self.assertIn('tools/dev.sh uv run pytest -n auto tests/test_tool_sweep.py', commands(out))
+        self.assertIn('tools/dev.sh uv run pytest -n 4 tests/test_tool_sweep.py', commands(out))
         out = run('plan/bin/other', tree={**tree, 'plan/bin/other': ''})
         self.assertNotIn('test_tool_sweep', out)
 
@@ -1029,6 +1029,52 @@ class TestHelper(unittest.TestCase):
         self.assertNotIn('  tools/dev.sh uv run pytest -n auto\n', commands(out))
 
 
+class NoTurnForm(unittest.TestCase):
+    def plain_lines(self, count, extra=(), more=None):
+        """The pytest lines for a tool that `count` plain test files name."""
+        tree = {**TREE, 'plan/bin/tool': '', **(more or {}),
+                **{f'server/tests/test_sweep_{n}.py': 'TOOL = "plan/bin/tool"\n'
+                   for n in range(count)}}
+        out = run('plan/bin/tool', *extra, tree=tree)
+        return out, [line for line in commands(out).splitlines()
+                     if 'pytest -n' in line or 'pytest-postgres.sh -n' in line]
+
+    def test_up_to_four_plain_files_take_the_form_that_needs_no_turn(self):
+        """D182, at its bound of 4 and one past it."""
+        out, lines = self.plain_lines(4)
+        self.assertEqual(lines, ['  tools/dev.sh uv run pytest -n 4 ' + ' '.join(
+            f'tests/test_sweep_{n}.py' for n in range(4))])
+        self.assertIn('need no turn at plan/bin/heavy', out)
+        out, lines = self.plain_lines(5)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('pytest -n auto ', lines[0])
+        self.assertNotIn('need no turn at plan/bin/heavy', out)
+
+    def test_a_folder_or_a_browser_test_keeps_auto(self):
+        """D182: a folder holds any number of files, and a browser line
+        takes a turn whatever stands beside it."""
+        for extra in ('server/racing/engine/tests/golden.py',
+                      'server/ui/tests/test_screens_tool.py'):
+            with self.subTest(extra):
+                out, lines = self.plain_lines(1, [extra])
+                self.assertIn('pytest -n auto ', lines[0])
+                self.assertNotIn('need no turn at plan/bin/heavy', out)
+
+    def test_the_postgres_line_takes_the_same_workers(self):
+        """D182: the form holds on both databases."""
+        path = 'server/tests/test_sweep_0.py'
+        _, lines = self.plain_lines(0, [path], {
+            path: 'TOOL = "plan/bin/tool"\nROWS = connection.cursor()\n'})
+        self.assertEqual(lines, [
+            '  tools/dev.sh uv run pytest -n 4 tests/test_sweep_0.py',
+            '  tools/pytest-postgres.sh -n 4 tests/test_sweep_0.py'])
+
+    def test_heavy_gives_the_same_number_of_files(self):
+        """NO_TURN_FILES' comment says plan/bin/heavy's header does."""
+        header = ' '.join((REPO / 'plan/bin/heavy').read_text().split('\n# '))
+        self.assertIn('up to 4 pytest files with no browser and at most 4 workers', header)
+
+
 class TestData(unittest.TestCase):
     def test_a_helper_that_names_it_is_no_target(self):
         tree = {**TREE, 'server/ui/tests/sample.json': '{}',
@@ -1041,7 +1087,7 @@ class TestData(unittest.TestCase):
     def test_a_fixture_maps_to_the_test_that_names_it(self):
         out = run('server/racing/engine/tests/data/tables.json')
         self.assertIn('[test-data]', out)
-        self.assertIn('  tools/dev.sh uv run pytest -n auto racing/engine/tests', commands(out))
+        self.assertIn('  tools/dev.sh uv run pytest -n 4 racing/engine/tests', commands(out))
 
 
 class Model(unittest.TestCase):

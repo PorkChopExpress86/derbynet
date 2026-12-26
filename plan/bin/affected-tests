@@ -113,7 +113,11 @@ targets, then:
   D122). Each runs in the dev image through `tools/dev.sh`, so the host
   needs no uv and no Python (D146, #551): a load script's line with
   `--lock`, which shares the load lock with the host, and `--pg` for its
-  `--postgres`; `tools/pytest-postgres.sh` starts that wrapper itself.
+  `--postgres`; `tools/pytest-postgres.sh` starts that wrapper itself. With
+  no browser line and at most NO_TURN_FILES plain test files, no folder
+  among them, the pytest lines take `-n 4` in place of `-n auto`, the form
+  that needs no turn at plan/bin/heavy (D182): #886's four files waited over
+  40 min for one;
 - last, each commit on BASE past the merge base that touches a file the
   branch changes or a test it prints, or an area of pr-merge's rule the
   branch changes too (`master_moved()`): merge BASE before the hand-off run.
@@ -240,6 +244,9 @@ MEASURES = re.compile(
 # reruns a file that failed only on net::ERR_NETWORK_CHANGED (#499's step
 # lost 19 files to it).
 SCRIPT = 'tools/pytest-under-load.sh'
+# The most plain test files that run beside other work with no turn at
+# plan/bin/heavy, whose header gives the same number (D182).
+NO_TURN_FILES = 4
 # The dev wrapper every printed command runs through (D146, #551).
 DEV = 'tools/dev.sh'
 
@@ -3136,15 +3143,19 @@ def report(plan, tree):
                 f'{mark}<the node ids of the tests that call its helpers>')
         say('')
 
-    say('Run from server/ (start a run longer than a minute in the background):')
+    small = (not browser and 0 < len(plain) <= NO_TURN_FILES
+             and all(t.endswith('.py') for t in plain))
+    workers = '4' if small else 'auto'
+    say('Run from server/ (start a run longer than a minute in the background'
+        + ('; the pytest lines need no turn at plan/bin/heavy' if small else '') + '):')
     no_load = f'{load_run(script_of(plan), False)} --no-load'
     if plain:
-        say(f'  {DEV} uv run pytest -n auto {" ".join(plain)}')
+        say(f'  {DEV} uv run pytest -n {workers} {" ".join(plain)}')
     if browser:
         say(f'  {no_load} -n auto -m browser {" ".join(browser)}')
     if plan.postgres:
         if plain:
-            say(f'  tools/pytest-postgres.sh -n auto {" ".join(plain)}')
+            say(f'  tools/pytest-postgres.sh -n {workers} {" ".join(plain)}')
         if browser:
             say(f'  {load_run(script_of(plan), True)} --no-load --postgres -n auto -m browser '
                 f'{" ".join(browser)}')
