@@ -563,6 +563,10 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
         " first, as replay.php does (replay.php:249).",
         "D5, D9, D16: needs CONTROL_RACE, the replay login; PHP's page is"
         " anonymous, so the owner ran it in a browser kept logged out.",
+        "D107: HTTPS comes from the proxy container, on the port it"
+        " publishes, so over plain HTTP the link to https names that port,"
+        " DERBYNET_HTTPS_PORT, unless it is 443 (#873); PHP's link never names"
+        " a port (replay.php:245).",
         "D161: with replay-livestream-key set, the camera picker lists"
         " Livestream, a camera's RTMP livestream the media service takes and"
         " the page plays over WHEP through /livestream/whep (#736); PHP has"
@@ -627,6 +631,8 @@ ROUTE_DIVERGENCES: dict[str, tuple[str, ...]] = {
     "camera.php": (
         "D20: a 301 to /replay/camera/, the query string kept.",
         "D5, D9, D16: needs CONTROL_RACE, the replay login; PHP's page is anonymous.",
+        "D107: the link to https names the port the proxy container publishes,"
+        " as replay.php's (#873); PHP's never names one (camera.php:66).",
         "D9: this browser remembers the chosen camera.",
         "D76: the replay_ice_servers setting, as replay.php's.",
         "C54: a viewer's solicitation gets one offer, and a viewer that nags"

@@ -1,5 +1,7 @@
 from functools import cached_property
 
+from django.conf import settings
+
 from accounts.permissions import Perm, allows, role
 from accounts.services import roles_with_default_password
 from ui import navigation
@@ -49,6 +51,11 @@ class Shell:
     @cached_property
     def set_up(self) -> bool:
         return allows(self.request, Perm.SET_UP)
+
+    @property
+    def https_port(self) -> int:
+        """The port of a link to this server over https (#873)."""
+        return settings.HTTPS_PORT
 
     @property
     def version(self) -> str:

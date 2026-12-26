@@ -67,6 +67,8 @@ services:
       # `docker compose exec -u derbynet server python manage.py ...` uses
       # the same database as the server (#308).
       DERBYNET_POSTGRES_HOST: postgres
+      # The port Caddy publishes HTTPS on, below, for the pages' links to it.
+      DERBYNET_HTTPS_PORT: ${DERBYNET_HTTPS_PORT:-443}
       # A camera's RTMP livestream (#736): the media service below, which
       # only the server reaches, and the address and port the settings
       # page tells the camera's app to stream to. The address is

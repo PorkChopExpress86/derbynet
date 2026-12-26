@@ -548,9 +548,14 @@ def test_a_browser_without_media_recorder_is_told(login, event):
     )
 )
 @pytest.mark.parametrize("path", ["/replay/", "/replay/camera/"])
+@pytest.mark.parametrize(
+    ("https_port", "suffix"), [(None, ""), (8443, ":8443")], ids=["unset", "8443"]
+)
 def test_plain_http_away_from_localhost_links_to_https(
-    login, live_server, page_errors, path
+    settings, login, live_server, page_errors, path, https_port, suffix
 ):
+    if https_port:
+        settings.HTTPS_PORT = https_port
     page = login("anonymous")
     port = live_server.url.rsplit(":", 1)[1]
     page.goto(f"http://{PLAIN_HTTP_HOST}:{port}/login/?all")
@@ -561,10 +566,11 @@ def test_plain_http_away_from_localhost_links_to_https(
     page.goto(f"http://{PLAIN_HTTP_HOST}:{port}{path}")
     warning = page.locator("#no-camera-warning")
     expect(warning).to_contain_text("Access to cameras is blocked.")
-    # The host name alone, with no port, as replay.php and camera.php build
-    # it from window.location.hostname.
+    # The host name alone, as replay.php and camera.php build it from
+    # window.location.hostname (replay.php:245, camera.php:66), then the port
+    # .env names for HTTPS, if it names one (#873).
     expect(warning.get_by_role("link")).to_have_attribute(
-        "href", f"https://{PLAIN_HTTP_HOST}{path}"
+        "href", f"https://{PLAIN_HTTP_HOST}{suffix}{path}"
     )
 
 

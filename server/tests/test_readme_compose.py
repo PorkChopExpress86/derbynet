@@ -61,6 +61,14 @@ def test_the_readme_example_is_compose_yaml_without_build():
     assert body(example) == body(without_build(COMPOSE.read_text()))
 
 
+def test_the_server_gets_the_https_port_caddy_publishes():
+    """The pages link to https on that port (#873), so both take the same
+    value from .env, and the same default."""
+    server, caddy = COMPOSE.read_text().split("\n  caddy:\n", 1)
+    published = re.search(r'^      - "(\$\{.*\}):443"$', caddy, re.M)[1]
+    assert f"\n      DERBYNET_HTTPS_PORT: {published}\n" in server
+
+
 STAND_IN = """\
 # a header
 name: derbynet
