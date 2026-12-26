@@ -36,4 +36,4 @@ mattpocock skills the plugin marks `disable-model-invocation` (implement, retro,
 
 ## Reviews
 
-Standards sources for a review: `CONTRIBUTING.md` and `plan/AGENT-BRIEF.md`. A review finding counts as confirmed only after it is reproduced: run the test script, the suite, or the `verify` skill (`.claude/skills/verify/`; `bin/phone` serves a real phone) against a real server. Report any finding checked only by reading code as unverified.
+Standards sources for a review: `CONTRIBUTING.md`, `plan/AGENT-BRIEF.md`, `plan/ui-pages.md` for the page and browser-test diffs the brief names, and `plan/guide-walks.md` for a guide, a README step or a step an error line prints. A review finding counts as confirmed only after it is reproduced: run the test script, the suite, or the `verify` skill (`.claude/skills/verify/`; `bin/phone` serves a real phone) against a real server. Report any finding checked only by reading code as unverified.
