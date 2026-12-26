@@ -13,6 +13,7 @@
   per pixel per frame of the stream (D158).
 """
 
+from contextlib import nullcontext
 from itertools import pairwise
 
 import pytest
@@ -38,6 +39,8 @@ KEYFRAME_MS = 1000
 # The slowest a loaded machine decodes 1920x1080, and the slack past it.
 DECODE_FPS_LOADED = 5
 PLAYBACK_SLACK_MS = 5000
+# How much later than on an idle machine the ring may be due to drop a group.
+RING_SLACK_MS = 30000
 
 
 @pytest.fixture(scope="module")
@@ -72,14 +75,14 @@ def ring_holds(page, ms, timeout=30000):
 
 
 # Keeps, for each VideoEncoder the page makes, what went through it: in
-# `asked`, a list for each time it was set up, the time in us of each frame
-# it was given and whether that was asked to be a keyframe; in `chunks`, the
-# time in ms and the type of each chunk it gave, with the ring's oldest chunk
-# once the ring had that one; and in `ring`, the page's ring at the first.
+# `asked`, for each time it was set up, the size it was set up for and each
+# frame it was given: the frame's time and when it was given, in us, and
+# whether it was asked to be a keyframe; in `chunks`, the time in ms and the
+# type of each chunk it gave, with the ring's oldest chunk once the ring had
+# that one; and in `ring`, the page's ring at the first.
 RECORD_ENCODING = """(() => {
   window.__encoders = [];
-  window.__ring_encoder = () =>
-    window.__encoders.findLast((e) => e.ring && e.ring === g_recorder);
+  window.__ring_encoders = () => window.__encoders.filter((e) => e.ring === g_recorder);
   const Real = window.VideoEncoder;
   window.VideoEncoder = class extends Real {
     constructor(init) {
@@ -94,21 +97,75 @@ RECORD_ENCODING = """(() => {
       window.__encoders.push(seen);
     }
     configure(config) {
-      this.seen.asked.push([]);
+      this.seen.asked.push({size: [config.width, config.height], frames: []});
       super.configure(config);
     }
     encode(frame, options) {
-      this.seen.asked.at(-1).push(
-        {us: frame.timestamp, key: Boolean(options && options.keyFrame)});
+      this.seen.asked.at(-1).frames.push(
+        {us: frame.timestamp, given_us: Math.round(performance.now() * 1000),
+         key: Boolean(options && options.keyFrame)});
       super.encode(frame, options);
     }
   };
 })()"""
 
 
+def ring_record(page):
+    """What the page's ring asked its encoder for and what that gave, with
+    the bytes the ring holds, all read at once."""
+    encoders, held = page.evaluate(
+        "[window.__ring_encoders().map((e) => ({...e, ring: null})),"
+        " g_recorder.bytes_held()]"
+    )
+    assert len(encoders) == 1, len(encoders)
+    assert_set_up_for_new_sizes_and_stamped(encoders[0]["asked"])
+    return {**encoders[0], "bytes": held}
+
+
+def assert_set_up_for_new_sizes_and_stamped(asked):
+    """The ring sets its encoder up again only for another size, since each
+    time brings a keyframe, and stamps each frame with the time it came:
+    after the ring gave the encoder the frame before, and before it gave it
+    this one."""
+    sizes = [setup["size"] for setup in asked]
+    assert all(a != b for a, b in pairwise(sizes)), sizes
+    given_us = 0
+    for setup in asked:
+        for frame in setup["frames"]:
+            assert given_us <= frame["us"] <= frame["given_us"], (given_us, frame)
+            given_us = frame["given_us"]
+
+
+@pytest.mark.parametrize(
+    ("second_size", "times", "outcome"),
+    [
+        ([640, 360], [(1, 2), (2, 3), (3, 3)], nullcontext()),
+        ([640, 480], [(1, 2), (2, 3), (3, 3)], pytest.raises(AssertionError)),
+        ([640, 360], [(1, 2), (1, 3), (3, 3)], pytest.raises(AssertionError)),
+        ([640, 360], [(1, 2), (2, 3), (2, 4)], pytest.raises(AssertionError)),
+        ([640, 360], [(1, 2), (2, 3), (4, 3)], pytest.raises(AssertionError)),
+    ],
+    ids=["right", "same size", "stamped early", "early after a set-up", "late"],
+)
+def test_the_rings_set_ups_and_stamps_are_checked(
+    browser_name, second_size, times, outcome
+):
+    """`assert_set_up_for_new_sizes_and_stamped` on a ring that is right and
+    on one that is wrong in each way. It opens no page: `browser_name` is
+    there for the file's `chromium_only`."""
+    frames = [{"us": us, "given_us": given_us} for us, given_us in times]
+    with outcome:
+        assert_set_up_for_new_sizes_and_stamped(
+            [
+                {"size": [640, 480], "frames": frames[:2]},
+                {"size": second_size, "frames": frames[2:]},
+            ]
+        )
+
+
 def keep_busy(page):
-    """Keeps the page from running for 1200 ms of every 1920 ms, as a loaded
-    machine does, so its keyframes come late (#867)."""
+    """Keeps the page from running for 1200 ms at a time, over and over, as
+    a loaded machine does, so its keyframes come late (#867)."""
     page.evaluate(
         """() => { setInterval(() => {
           const until = performance.now() + 1200;
@@ -127,10 +184,10 @@ def assert_keyframes_asked_for_when_due(asked):
     the last one it asked for, and on no other. The page compares times it
     has not yet rounded to 1 us, so a frame that close to due may be either.
     """
-    assert any(asked), asked
-    for frames in asked:
+    assert any(setup["frames"] for setup in asked), asked
+    for setup in asked:
         asked_us = float("-inf")
-        for frame in frames:
+        for frame in setup["frames"]:
             past_due_us = frame["us"] - asked_us - KEYFRAME_MS * 1000
             if past_due_us > 1:
                 assert frame["key"], (frame, asked_us)
@@ -141,27 +198,25 @@ def assert_keyframes_asked_for_when_due(asked):
 
 
 @pytest.mark.parametrize(
-    ("us", "key", "taken"),
+    ("us", "key", "outcome"),
     [
-        (999_998, True, False),
-        (999_998, False, True),
-        (999_999, True, True),
-        (1_000_001, False, True),
-        (1_000_002, False, False),
-        (1_000_002, True, True),
+        (999_998, True, pytest.raises(AssertionError)),
+        (999_998, False, nullcontext()),
+        (999_999, True, nullcontext()),
+        (1_000_001, False, nullcontext()),
+        (1_000_002, False, pytest.raises(AssertionError)),
+        (1_000_002, True, nullcontext()),
     ],
+    ids=["early", "none early", "1 us early", "none 1 us late", "none late", "late"],
 )
-def test_a_keyframe_is_due_a_second_after_the_last(browser_name, us, key, taken):
+def test_a_keyframe_is_due_a_second_after_the_last(browser_name, us, key, outcome):
     """`assert_keyframes_asked_for_when_due` goes by the second to 1 us, and
     2 us before or after it refuses what the ring must not do. It opens no
     page: `browser_name` is there for the file's `chromium_only`."""
-    start = [{"us": 0, "key": True}, {"us": 500_000, "key": False}]
-    asked = [[*start, {"us": us, "key": key}]]
-    if taken:
-        assert_keyframes_asked_for_when_due(asked)
-    else:
-        with pytest.raises(AssertionError):
-            assert_keyframes_asked_for_when_due(asked)
+    frames = [{"us": 0, "key": True}, {"us": 500_000, "key": False}]
+    frames.append({"us": us, "key": key})
+    with outcome:
+        assert_keyframes_asked_for_when_due([{"frames": frames}])
 
 
 # Counts the decoded frames the page holds open: each frame a VideoDecoder
@@ -332,7 +387,7 @@ PLAY_A_CLIP_INSIDE_THE_RING = """([w, h]) => new Promise((done) => {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const chunks = window.__ring_encoder().chunks.slice();
+  const chunks = window.__ring_encoders()[0].chunks.slice();
   const now = performance.now();
   const end = chunks.findLast((c) => c.ms <= now - 1500).ms, start = end - 1000;
   let played = null;
@@ -394,8 +449,7 @@ def test_a_clip_inside_the_ring_plays_from_its_start_to_its_end(
         assert y == pytest.approx((height - h) / 2), y
     # one read: the clip is done, so its decoder is too
     assert page.evaluate("window.__decoders.every((d) => d.state == 'closed')")
-    # one read: each frame so far, and the ring asks for the next the same way
-    assert_keyframes_asked_for_when_due(page.evaluate("window.__ring_encoder().asked"))
+    assert_keyframes_asked_for_when_due(ring_record(page)["asked"])
 
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
@@ -408,7 +462,8 @@ def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event, busy):
     (#867). So it drops a group no sooner and no later than it should.
 
     The test waits until the ring is due to drop a group, by the chunks the
-    encoder gave."""
+    encoder gave: `LONGEST_MS + KEYFRAME_MS` after the ring's first frame on
+    an idle machine, and `RING_SLACK_MS` later at most."""
     page = login("RaceCoordinator")
     page.add_init_script(RECORD_ENCODING)
     open_at_1080p60(page)
@@ -416,17 +471,14 @@ def test_the_ring_holds_the_longest_clip_in_under_50_mb(login, event, busy):
         keep_busy(page)
     page.wait_for_function(
         """(ms) => {
-          const seen = window.__ring_encoder();
+          const [seen] = window.__ring_encoders();
           const keys = seen ? seen.chunks.filter((c) => c.key) : [];
           return keys.length > 1 && keys[1].ms <= seen.chunks.at(-1).ms - ms;
         }""",
         arg=LONGEST_MS,
-        timeout=60000,
+        timeout=LONGEST_MS + KEYFRAME_MS + RING_SLACK_MS,
     )
-    # one read: the ring's figures at one moment
-    held = page.evaluate(
-        "({bytes: g_recorder.bytes_held(), ...window.__ring_encoder(), ring: null})"
-    )
+    held = ring_record(page)
     chunks = held["chunks"]
     print(f"ring of {len(chunks)} chunks at 1920x1080, 60 fps: {held['bytes']} bytes")
     assert held["bytes"] < 50e6, held["bytes"]
