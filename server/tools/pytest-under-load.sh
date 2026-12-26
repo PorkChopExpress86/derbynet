@@ -441,6 +441,14 @@ if [ "$TREE_AFTER" != "$TREE_BEFORE" ]; then
        "it aside, and run it again."
   final=2
   DECISION="the tree changed"
+elif [ -n "$TREE_BEFORE" ]; then
+  # The commit this run read, on a line that plan/bin/pr-evidence takes as a
+  # log's header: #877's --no-load summary named none, so its count was
+  # refused until pytest's own log was copied.  A tree with edits says how
+  # many files differ, and is then at no commit.  It prints last, so a run
+  # whose tree changed, or one cut off, names none.
+  echo "head: $(sed -n '1s/^HEAD //p' <<<"$TREE_BEFORE")," \
+       "$(tail -n +2 <<<"$TREE_BEFORE" | wc -l) modified"
 fi
 if [ "$final" = "$status" ]; then
   echo "pytest exited $status; log: $OUT/pytest.log; junit: $OUT/junit.xml"

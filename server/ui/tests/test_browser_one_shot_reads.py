@@ -5,8 +5,8 @@
 has no assertion on a box to retry instead, so a read right after a click
 or a load can land before the layout settles. #237's review sent back
 such reads in `test_kiosk_thumbnails.py`; the fix waits with
-`wait_for_function` (its `scaled()` helper). plan/AGENT-BRIEF.md (UI
-pages) keeps a one-shot read only where one read is the point, and says so
+`wait_for_function` (its `scaled()` helper). plan/ui-pages.md
+keeps a one-shot read only where one read is the point, and says so
 in a comment: write `# one read:`, in either case, and the reason on the line
 or the line above.
 
@@ -270,7 +270,7 @@ def test_every_bounding_box_read_is_marked():
     assert found == [], (
         "wait for the box with a retrying wait_for_function (the scaled() "
         "helper in test_kiosk_thumbnails.py), or mark a read that is the point "
-        f"with `{MARK} <why>` (plan/AGENT-BRIEF.md, UI pages): {found}"
+        f"with `{MARK} <why>` (plan/ui-pages.md): {found}"
     )
 
 
@@ -373,8 +373,8 @@ def test_every_evaluate_read_is_marked():
     ]
     assert found == [], (
         "read the page through a retrying expect or wait_for_function, or mark "
-        f"a read that is the point with `{MARK} <why>` (plan/AGENT-BRIEF.md, "
-        f"UI pages): {found}"
+        f"a read that is the point with `{MARK} <why>` "
+        f"(plan/ui-pages.md): {found}"
     )
 
 

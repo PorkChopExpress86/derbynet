@@ -4,7 +4,7 @@ retro).
 Chromium's console error for a 404 names no URL, so a `page_errors.allow`
 pattern that matches it drops the 404 of every URL the page loads. #206's
 bad vote link test allowed `status of 404 \\(Not Found\\)$`, which
-plan/AGENT-BRIEF.md's rule for allowances forbids, until review sent it to
+plan/ui-pages.md's rule for allowances forbids, until review sent it to
 `allow_missing`, which matches the 404's URL. This fails each `allow` whose
 pattern, a string or a module constant, matches that console error.
 """

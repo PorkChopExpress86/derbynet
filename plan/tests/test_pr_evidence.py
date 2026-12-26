@@ -2492,9 +2492,11 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
 
     def test_a_log_is_at_the_commit_its_first_header_names(self):
         """A header at the first column in each shape HEADER reads, the push
-        hook's line, detach.sh's and pytest's own; the first one counts."""
+        hook's line, detach.sh's, pytest's own and pytest-under-load.sh's; the
+        first one counts."""
         for first in (f'cwd /x/server HEAD {CURRENT} 0 modified', f'head {CURRENT}',
                       f'head: {CURRENT}', f'HEAD: {CURRENT[:8]}', f'# HEAD {CURRENT}',
+                      f'head: {CURRENT}, 0 modified',
                       f'pre-push: the checks run in /home/x/.cache/derbynet-pre-push-7, at {CURRENT[:8]}'):
             with self.subTest(first=first):
                 log = f'dev.sh: building t-dev\n{first}\n5 passed in 1.00s\n'
@@ -2503,6 +2505,22 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(OLDER, f'head: {CURRENT}',
                                                                          '5 passed')])), 1)
 
+    def test_a_run_whose_tree_changed_is_vouched_for_by_no_other_run_s_header(self):
+        """pytest-under-load.sh names no commit for it, and the next run in
+        the same log does; a mutant's indented copy of the line is no run."""
+        script = (Path(__file__).resolve().parents[2] / 'server/tools/pytest-under-load.sh').read_text()
+        said = 'pytest-under-load.sh: the working tree changed during the run'
+        self.assertIn(f'echo "{said},"', script)
+        for header in (f'head: {CURRENT}, 0 modified',
+                       f'pre-push: the checks run in /x, at {CURRENT[:8]}'):
+            for log in (f'5 passed\n{said}, so its result\n6 passed\n{header}\n',
+                        f'{header}\n6 passed\n5 passed\n{said}, so its result\n'):
+                with self.subTest(log=log):
+                    self.assertIsNone(TOOL.log_head(log))
+                    self.assertEqual(len(self.unlogged('`5 passed`\n', [log])), 1)
+            quoted = f'{header}\n    {said}, so its result\n5 passed\n'
+            self.assertEqual(self.unlogged('`5 passed`\n', [quoted]), [])
+
     def test_a_log_with_no_header_edits_or_only_an_indented_header_is_at_no_commit(self):
         """The load lock's waiter indents its holder's head, and mutate.py its
         mutants' pytest output; a mutant's own pytest says the run read edits."""
@@ -2510,6 +2528,7 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
                     f'head: {CURRENT} with uncommitted changes\n5 passed\n',
                     f'cwd /x HEAD {CURRENT} + staged edits\n5 passed\n',
                     f'cwd /x HEAD {CURRENT} 3 modified\n5 passed\n',
+                    f'head: {CURRENT}, 2 modified\n5 passed\n',
                     f'Waiting for the load lock, held by:\n  head {CURRENT}\n5 passed\n',
                     f'KILLED  x.py\n    head: {CURRENT}\n5 passed\n',
                     f'[before run] cwd /x HEAD {CURRENT}\n5 passed\n',
