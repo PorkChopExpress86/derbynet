@@ -3286,8 +3286,9 @@ def test_no_load_runs_pytest_with_no_busy_loops(tmp_path, loops, options, counte
 @pytest.mark.parametrize("options", ["", "--no-load"])
 def test_the_run_names_the_commit_it_read(tmp_path, options):
     """#877's --no-load summary named no commit, so plan/bin/pr-evidence
-    refused its count. The line stands at the first column, before pytest's
-    summary; a tree git cannot read gets none."""
+    refused its count. The line stands at the first column, and gives the
+    commit the run read, not the one it was queued at; a tree git cannot read
+    gets none."""
     repo = tmp_path / "repo"
     tools = repo / "server" / "tools"
     tools.mkdir(parents=True)
@@ -3322,7 +3323,27 @@ def test_the_run_names_the_commit_it_read(tmp_path, options):
     subprocess.run([*git, "commit", "-qm", "base"], check=True)
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
     out = lines()
-    assert out.index(f"head: {head}, 0 modified") < out.index("2 passed in 0.01s")
+    assert "2 passed in 0.01s" in out
+    assert f"head: {head}, 0 modified" in out
+
+    lock = os.open(tmp_path / "load.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            queued = pool.submit(lines)
+            try:
+                wait_until(lambda: first_in_line(tmp_path / "out"), "the run waiting")
+                subprocess.run(
+                    [*git, "commit", "-qm", "later", "--allow-empty"], check=True
+                )
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            out = queued.result()
+    finally:
+        os.close(lock)
+    later = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    assert later != head
+    assert f"head: {later}, 0 modified" in out
 
 
 def test_the_run_prints_the_load_averages_at_its_start_and_end(tmp_path):
@@ -3957,10 +3978,11 @@ def test_a_tree_edited_during_the_run_fails_it_by_name(tmp_path, edit):
         env=env,
     )
     said = (tmp_path / "out").read_text()
-    # What plan/bin/pr-evidence takes as the log's header: the two files that
-    # differ before the run put it at no commit.
+    # What plan/bin/pr-evidence takes as the log's header: two files differ
+    # before the run, and a tree that changed is at no commit at all.
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    assert f"head: {head}, 2 modified" in said.splitlines(), said
+    named = [line for line in said.splitlines() if line.startswith("head")]
+    assert named == ([f"head: {head}, 2 modified"] if edit is None else []), said
     if edit is None:
         assert result.returncode == 0, said + result.stderr
         assert "the working tree changed" not in said
