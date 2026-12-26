@@ -924,22 +924,43 @@ SLOW_CAMERA = """(() => {
 })();"""
 
 
-# Animation frame callbacks run in the order they were asked for, so this
-# one, asked for before any replay, runs before the playback's in the frame
-# that ends the clip.
-SECOND_REPLAY_AS_THE_FIRST_ENDS = """() => {
-  requestAnimationFrame(function watch(now) {
+# Wraps the open ring's `playback`, so that this runs as a clip ends, just
+# before the page's own `on_done`. The first time it sends the second REPLAY,
+# with a post-roll of its own. `clip_ends` keeps what each end saw: the
+# page's state, the camera that is open, whether the clip had been on for its
+# whole length, and whether the page's `on_done` left the ring empty. The
+# length goes by the animation frames' own times, as the page's playback does,
+# so a busy page changes nothing; the 1 ms is for rounding between the clocks.
+SECOND_REPLAY_AS_THE_FIRST_ENDS = """(post_roll_ms) => {
+  const ring = g_recorder;
+  const playback = ring.playback;
+  window.clip_ends = [];
+  ring.playback = (canvas, options) => {
     const clip = g_last_clip;
-    if (!clip || clip.frames === undefined ||
-        now - clip.played_at < clip.last - clip.first) {
-      requestAnimationFrame(watch);
-      return;
-    }
-    const replay = document.getElementById('replay');
-    window.second_replay_came_while = replay.dataset.replayState;
-    handle_replay_message('START Wolves_Round1_Heat06');
-    handle_replay_message('REPLAY 1000 1 100');
-  });
+    let began = Infinity;
+    return playback(canvas, {
+      ...options,
+      on_precanvas: (...args) => {
+        began = document.timeline.currentTime;
+        options.on_precanvas(...args);
+      },
+      on_done: (...args) => {
+        const end = {
+          state: document.getElementById('replay').dataset.replayState,
+          camera: document.getElementById('recording-stream-size').textContent,
+          shown_whole:
+            document.timeline.currentTime - began >= clip.last - clip.first - 1,
+        };
+        if (clip_ends.push(end) == 1) {
+          g_replay_config.post_roll_ms = post_roll_ms;
+          handle_replay_message('START Wolves_Round1_Heat06');
+          handle_replay_message('REPLAY 1000 1 100');
+        }
+        options.on_done(...args);
+        end.ring_empty = ring.oldest() === null;
+      },
+    });
+  };
 }"""
 
 
@@ -949,10 +970,22 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
 ):
     """A heat that finishes as the replay that stopped a test ends plays
     too: the operator's choice opens again after the last clip, not under
-    it. The page sends the second REPLAY itself, in the animation frame
-    that ends the first clip: sent from here 1250 ms into a 1500 ms clip,
-    it came after a clip that load had made shorter, to a camera closed for
-    the choice (#664, CI load run 47753020044)."""
+    it. The page sends the second REPLAY itself, as the first clip ends:
+    sent from here 1250 ms into a 1500 ms clip, it came after a clip that
+    load had made shorter, to a camera closed for the choice (#664, CI load
+    run 47753020044); sent once the clip's length had passed, it came well
+    before the end of a clip that a busy page showed late (#890).
+
+    The ring starts again empty there, so the second clip holds only what
+    its own post-roll records, and a page busy for all of a 500 ms one
+    recorded nothing (#890). The second post-roll is 3000 ms: the longest
+    stall #890's probe saw on a loaded page, plus the longest the ring took
+    to keep a frame once it started again, plus over 500 ms of slack. The
+    wait for the clip's end is 60 s, four times the longest that probe saw a
+    clip with a 3000 ms post-roll take to show, so three quarters of it is
+    slack. The wait for that clip to start is 60 s too: it covers the showing
+    of the first clip, which is shorter, and the post-roll. The probe and
+    what it printed are in #890's pull request."""
     RaceSettings.objects.filter(event=event).update(
         replay_num_showings=1,
         replay_rate=100,
@@ -965,18 +998,22 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
     find_button(page).click()
     expect(stream_info(page)).to_have_text("1920x1080, 30 fps")
     page.wait_for_function("g_recorder.frames_captured() > 10")
-    page.evaluate(SECOND_REPLAY_AS_THE_FIRST_ENDS)
+    page.evaluate(SECOND_REPLAY_AS_THE_FIRST_ENDS, 3000)
     page.evaluate("handle_replay_message('REPLAY 1000 1 100')")
     page.wait_for_function(
-        "g_last_clip.root == 'Wolves_Round1_Heat06' && g_last_clip.frames !== undefined"
+        "g_last_clip.root == 'Wolves_Round1_Heat06'"
+        " && g_last_clip.frames !== undefined",
+        timeout=60000,
     )
-    # one read: the second REPLAY has come, so what it came to is fixed
-    assert page.evaluate("second_replay_came_while") == "playing"
     expect(page.locator("#replay")).to_have_attribute(
-        "data-replay-state", "setup", timeout=10000
+        "data-replay-state", "setup", timeout=60000
     )
     # one read: the second clip is over, so its count is fixed
     assert page.evaluate("g_last_clip.frames") > 0
+    # one read: both clips are over, so what each end saw is fixed
+    ends = page.evaluate("clip_ends")
+    seen = {"state": "playing", "camera": "1920x1080, 30 fps"}
+    assert ends == [{**seen, "shown_whole": True, "ring_empty": True}] * 2, ends
     expect(stream_info(page)).to_have_text("640x480, 30 fps")
 
 
