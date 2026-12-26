@@ -11,10 +11,20 @@ command moves nothing; only the error names it.
 
     tools/dev.sh uv run python -m tools.guide_commands
     tools/dev.sh uv run python -m tools.guide_commands stage NAME
+    tools/dev.sh uv run python -m tools.guide_commands next GUIDE LINE COMMAND
+    tools/dev.sh uv run python -m tools.guide_commands go GUIDE LINE TEXT
 
 The first is the check: it exits 1 and names each command with no entry and
 each entry with no command. The second prints the commands registered to
 stage NAME, in guide order, as NUL-separated `guide:line`, text.
+
+`next` and `go` keep a script that walks a guide in the page's own order
+(plan/guide-walks.md). LINE is the reader's place, the line they have read
+down to, 0 at the top. `next` prints the line of COMMAND when it is the first
+command below LINE, and exits 1 naming the one that is there when it is not.
+`go` prints the first line below LINE that holds TEXT outside the fenced
+blocks, for a reader whom the page sends past a part, and exits 1 when none
+does. The printed line is the reader's new place.
 
 Fences are the ones the docs build finds (`ui.docs.build.fenced_blocks`), so
 this check keeps no copy of that rule. A command is one non-blank line that is
@@ -250,6 +260,32 @@ def stage_commands(
     return [command for command in found if command.key in names]
 
 
+def next_command(found: list[Command], guide: str, place: int, text: str) -> int:
+    """The line of `text`, the guide's first command below line `place`."""
+    below = [c for c in found if c.guide == guide and c.line > place]
+    if not below:
+        raise ValueError(f"docs/{guide} has no command below line {place}")
+    if below[0].text != text:
+        raise ValueError(
+            f"the next command below line {place} is {below[0].named()}, not `{text}`"
+        )
+    return below[0].line
+
+
+def next_text(page: str, guide: str, place: int, text: str) -> int:
+    """The first line below line `place` that holds `text` outside the fenced
+    blocks, whose first lines are the ones after their opening fences."""
+    fenced = {
+        line
+        for _, first, code in fenced_blocks(page)
+        for line in range(first, first + code.count("\n") + 1)
+    }
+    for number, line in enumerate(normalize(page).split("\n"), 1):
+        if number > place and number not in fenced and text in line:
+            return number
+    raise ValueError(f"docs/{guide} says nowhere below line {place}: {text}")
+
+
 def main(argv: list[str], registry: Path = REGISTRY, folder: Path = SOURCE) -> int:
     try:
         entries = parse_registry(registry.read_text())
@@ -264,6 +300,22 @@ def main(argv: list[str], registry: Path = REGISTRY, folder: Path = SOURCE) -> i
             return 1
         for command in run:
             sys.stdout.write(f"{command.guide}:{command.line}\0{command.text}\0")
+        return 0
+    if argv[:1] in (["next"], ["go"]) and len(argv) == 4 and argv[2].isdecimal():
+        kind, guide, place, text = argv
+        try:
+            if not text:
+                raise ValueError(f"{kind} needs a text to look for")
+            if not (folder / guide).is_file():
+                raise ValueError(f"docs/ holds no guide {guide}")
+            if kind == "next":
+                print(next_command(found, guide, int(place), text))
+            else:
+                page = (folder / guide).read_text()
+                print(next_text(page, guide, int(place), text))
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
         return 0
     if argv:
         print(__doc__, file=sys.stderr)

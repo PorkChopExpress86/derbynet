@@ -450,6 +450,92 @@ def test_a_stage_gets_its_commands_in_guide_order_and_no_others():
     assert gc.stage_commands(commands, entries, "u") == []
 
 
+WALK = "\n".join(  # `ls` stands in prose, in a text block and as a command
+    ["# A", "Run ls now.", "```sh", "cd /tmp &&", "pwd", "```", "```text", "then ls"]
+    + ["```", "then ls", "```sh", "ls", "rm x", "```", ""]
+)
+
+
+def walk(tmp_path, capsys, *args: str) -> tuple[int, str, str]:
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "g.md").write_text(WALK)
+    (tmp_path / "docs" / "h.md").write_text(fence("sh", "", "", "", "other"))
+    registry = tmp_path / "commands.tsv"
+    registry.write_text("")
+    code = gc.main(list(args), registry, tmp_path / "docs")
+    out = capsys.readouterr()
+    return code, out.out.strip(), out.err.strip()
+
+
+def test_next_moves_the_reader_through_a_guide_in_its_own_order(tmp_path, capsys):
+    """Each printed line is the place the following call starts from."""
+    place, seen = "0", []
+    for text in ("cd /tmp &&\npwd", "ls", "rm x"):
+        code, place, error = walk(tmp_path, capsys, "next", "g.md", place, text)
+        assert code == 0, error
+        assert error == ""
+        seen.append(place)
+    assert seen == ["4", "12", "13"]
+    code, out, error = walk(tmp_path, capsys, "next", "g.md", place, "rm x")
+    assert code == 1
+    assert out == ""
+    assert error == "docs/g.md has no command below line 13"
+
+
+def test_next_names_the_command_that_stands_there(tmp_path, capsys):
+    """The fault #826's walk hid: the page's next command is another one."""
+    code, out, error = walk(tmp_path, capsys, "next", "g.md", "4", "rm x")
+    assert code == 1
+    assert out == ""
+    assert error == (
+        "the next command below line 4 is docs/g.md:12: `ls` (under 'A'), not `rm x`"
+    )
+
+
+def test_go_finds_prose_below_the_place_and_no_line_of_a_block(tmp_path, capsys):
+    for place, line in (("0", "2"), ("1", "2"), ("2", "10"), ("9", "10")):
+        code, out, error = walk(tmp_path, capsys, "go", "g.md", place, "ls")
+        assert code == 0, error
+        assert out == line, place
+    code, out, error = walk(tmp_path, capsys, "go", "g.md", "10", "ls")
+    assert code == 1
+    assert out == ""
+    assert error == "docs/g.md says nowhere below line 10: ls"
+
+
+@pytest.mark.parametrize("kind", ["next", "go"])
+def test_a_walk_refuses_no_text_and_an_unknown_guide(tmp_path, capsys, kind):
+    code, _, error = walk(tmp_path, capsys, kind, "g.md", "0", "")
+    assert code == 1
+    assert error == f"{kind} needs a text to look for"
+    code, _, error = walk(tmp_path, capsys, kind, "gone.md", "0", "ls")
+    assert code == 1
+    assert error == "docs/ holds no guide gone.md"
+
+
+def test_next_reads_the_named_guide_alone(tmp_path, capsys):
+    """h.md comes after g.md, whose commands stand above line 5 and below it."""
+    code, out, error = walk(tmp_path, capsys, "next", "h.md", "0", "other")
+    assert code == 0, error
+    assert out == "5"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("next", "g.md", "-1", "ls"),
+        ("next", "g.md", "4"),
+        ("next", "g.md", "4", "ls", "ls"),
+        ("nxt", "g.md", "4", "ls"),
+    ],
+)
+def test_a_walk_with_wrong_arguments_prints_the_usage(tmp_path, capsys, args):
+    code, out, error = walk(tmp_path, capsys, *args)
+    assert code == 2
+    assert out == ""
+    assert "guide_commands next GUIDE LINE COMMAND" in error
+
+
 def run_tool(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "tools.guide_commands", *args],

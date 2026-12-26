@@ -222,6 +222,8 @@ jobs:
         with:
           name: ui-screenshots${{ matrix.database == 'postgres' && '-postgres' || '' }}
           path: ${{ runner.temp }}/screenshots
+          # GitHub's 90 days had kept 133 GB of them by 2026-12-25 (D182).
+          retention-days: 14
           if-no-files-found: warn
 
   pytest:
