@@ -24,7 +24,8 @@ Reads every issue labeled django-migration, then checks each body for:
   "## Still open" section names what is left
 - ready-for-agent on an open ticket that a merged PR is "Part of", unless a
   "## Still open" section names what is left
-- in a --file draft, a `~/.cache/derbynet-drafts/` path this machine lacks
+- in a --file draft, a `~/.cache/derbynet-drafts/` path this machine lacks,
+  or a conflict mark that plan/bin/issue-draft left
 - ready-for-agent on an open ticket with an open dependency that has no
   "## Still open" section
 - blocked on an open ticket whose dependencies are all closed or have a
@@ -48,13 +49,17 @@ those `--labels` name. A draft whose file changed after the lint read it is
 not written, nor a new one whose title an open issue has, so a rerun never
 makes the issue twice, nor any draft when GitHub, asked about each draft's
 number (`gh api repos/OWNER/NAME/issues/N`), names one a pull request or no
-issue. It exits 0 when every draft was written; other issues' findings are
+issue. An edit needs PATH.was, the live body the draft holds already, which
+`plan/bin/issue-draft N PATH` saves: a draft with none is not written, nor one
+whose issue GitHub now holds with another body, and the difference is printed.
+Another session edited #854 and #855 while triage's drafts of them waited, and
+only a hand comparison kept those edits (triage retro, 2026-12-26). It exits 0 when every draft was written; other issues' findings are
 printed, not counted. #550's lead linted six follow-up drafts, a fix round
 edited two, and the lead filed them 25 min later: #607 and #609 went up with
 three mid-sentence colons and a path only #550's branch had, and plan-checks
 failed on every PR until the lead edited them (#550 retro).
 """
-import glob, json, os, re, subprocess, sys
+import difflib, glob, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # -I leaves this script's folder off sys.path.
@@ -150,6 +155,37 @@ def not_an_issue(n):
     if 'pull_request' in json.loads(done.stdout):
         return f'#{n} is a pull request'
     return None
+
+
+def text_of(body):
+    """`body` with the line ends and the last newline GitHub and `gh --jq`
+    change left out."""
+    return (body or '').replace('\r\n', '\n').rstrip('\n')
+
+
+def edited_since(n, path, body):
+    """Why draft `body` of issue n must not replace what GitHub holds now, or
+    None. A live body equal to the draft is an earlier run's own write."""
+    draft = f'`plan/bin/issue-draft {n} {path}`'
+    try:
+        # newline='' keeps a lone CR, which the live body has too.
+        with open(path + '.was', encoding='utf-8', newline='') as f:
+            was = text_of(f.read())
+    except FileNotFoundError:
+        return (f'no {path}.was, so nothing says which body the draft started from. Move the '
+                f'draft away, run {draft}, and put its changes into the new one')
+    except (OSError, UnicodeError) as error:
+        return f'{path}.was cannot be read: {error}'
+    done = subprocess.run([GH, 'api', f'repos/{repo}/issues/{n}'], capture_output=True, text=True)
+    if done.returncode:
+        return f'gh api repos/{repo}/issues/{n} failed: {done.stderr.strip()}'
+    live = text_of(json.loads(done.stdout)['body'])
+    if live in (was, text_of(body)):
+        return None
+    diff = difflib.unified_diff(was.split('\n'), live.split('\n'), f'{path}.was',
+                                f'#{n} on GitHub', lineterm='')
+    return (f'its body on GitHub is no longer {path}.was, which the draft started from. '
+            f'{draft} merges this change into the draft:\n' + '\n'.join(diff))
 
 
 if write:
@@ -389,6 +425,17 @@ def load_database(n, text):
                 'database it should run on), since a flake repeats on the database it failed on')
 
 
+def conflict_marks(n, text):
+    """Each mark of a merge by plan/bin/issue-draft left in draft n."""
+    for ln, line in enumerate(text.splitlines(), 1):
+        if re.match(r'(<{7}|>{7}) |={7}$', line):
+            findings.append(f'#{n}:{ln}: conflict mark: {line[:60]}')
+
+
+for n, body in drafts.items():
+    conflict_marks(n, body)
+
+
 def kind(issue):
     names = {l['name'] for l in issue['labels']}
     return 'spec' if 'kind:spec' in names else 'ticket' if 'kind:ticket' in names else 'epic'
@@ -584,6 +631,10 @@ for n, body in sorted(drafts.items()):
               f'edit it with --file {same_title[0]}=PATH, or give another title')
         unwritten += 1
         continue
+    if n and (why := edited_since(n, paths[n], body)):
+        print(f'not written, #{n}: {why}')
+        unwritten += 1
+        continue
     if n == 0:
         argv = ['issue', 'create', '--repo', repo, '--title', title, '--body-file', '-']
         for name in ['django-migration', *new_labels]:
@@ -602,5 +653,8 @@ for n, body in sorted(drafts.items()):
     if n == 0:
         print(f'created #{url.rsplit("/", 1)[-1]} from {paths[0]}: {url}', flush=True)
     else:
-        print(f'wrote #{n}: {url}', flush=True)
+        # Its .was is from before this write, so a merge from it would bring back
+        # what another session takes out of the new body.
+        print(f'wrote #{n}: {url}; before its next edit, remove {paths[n]} and {paths[n]}.was',
+              flush=True)
 sys.exit(1 if unwritten else 0)

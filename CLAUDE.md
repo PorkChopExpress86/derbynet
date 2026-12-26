@@ -20,7 +20,7 @@ The PHP server under `website/` is frozen: fix every defect in the Django port (
 - Tests that pass on SQLite can fail on Postgres, which CI also runs. Check with `server/tools/pytest-postgres.sh`.
 - Give each concurrent run its own `DERBYNET_TEST_PREFIX`, and remove that prefix's containers, images, and volumes afterwards. Every `docker run` names its volumes with the prefix, or passes `--rm` (D115). `server/tools/remove-prefix.sh P` removes what `server/tools/dev.sh` made under P, and only that.
 - Export `DERBYNET_TEST_PREFIX` before `git commit` and `git push` too: the hooks build an image under it, so run `server/tools/remove-prefix.sh P` afterwards.
-- Write plan issue bodies with `server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file N=PATH --write` (`--file 0=PATH --write --title TITLE --labels L,...` for a new one); steps in `plan/README.md`.
+- Write plan issue bodies with `plan/bin/issue-draft N PATH`, an edit of PATH, and `server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file N=PATH --write` (`--file 0=PATH --write --title TITLE --labels L,...` for a new one); steps in `plan/README.md`.
 - In a PR body write "Refs #N", never "does not close #N": GitHub closes the issue on any closing keyword beside its number, negated or not.
 - Wait for and merge PRs with `plan/bin/pr-wait` and `plan/bin/pr-merge`, which pin the merge to the head SHA that passed.
 
@@ -29,6 +29,8 @@ The PHP server under `website/` is frozen: fix every defect in the Django port (
 Briefing an agent on a ticket: `plan/AGENT-BRIEF.md`.
 
 Working every ready ticket in a loop: `plan/implement-all-tickets.md`.
+
+Preparing filed tickets for that loop, before any `/triage`: `plan/triage.md`.
 
 mattpocock skills the plugin marks `disable-model-invocation` (implement, retro, ask-matt, triage, to-spec, to-tickets, …) have Claude-callable copies in `~/.claude/skills/`, made by `~/.claude/mattpocock-unflag.py`; rerun it after a plugin update. Where a copy is missing, read the skill's `SKILL.md` under `~/.claude/plugins/cache/mattpocock/mattpocock-skills/*/skills/` and follow it.
 
