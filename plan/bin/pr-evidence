@@ -539,6 +539,9 @@ HEADER = re.compile(
     re.IGNORECASE,
 )
 BEFORE_RUN = "[before run]"
+# What server/tools/pytest-under-load.sh prints for a run whose files changed
+# while it ran, and whose result belongs to no commit.
+TREE_CHANGED = re.compile(r"^pytest-under-load\.sh: the working tree changed during the run", re.MULTILINE)
 # The line the pre-push hook prints before its checks, in a detached copy of
 # the pushed commit (.githooks/pre-push).
 PUSH_HEADER = re.compile(r"^pre-push: the checks run in .+, at (?P<sha>[0-9a-f]{8})\s*$")
@@ -1046,16 +1049,19 @@ def line_marked(lines: list[str], openers: dict[int, int], headers: dict[int, He
 def log_header(log: str) -> tuple[str, bool] | None:
     """The sha of a log's first line at the first column that HEADER or
     PUSH_HEADER reads, and whether that line says the run read edits
-    (EDITS); None when it has no such line."""
+    (EDITS); None when it has no such line. A log with TREE_CHANGED in it is
+    read as one with edits: that run named no commit, and a later run's
+    `head:` line in the same log would vouch for it."""
+    changed = bool(TREE_CHANGED.search(log))
     for line in log.splitlines():
         if line[:1].isspace():
             continue
         header = HEADER.match(line)
         if header:
-            return header["sha"].casefold(), bool(EDITS.search(line, header.end()))
+            return header["sha"].casefold(), changed or bool(EDITS.search(line, header.end()))
         push = PUSH_HEADER.match(line)
         if push:
-            return push["sha"], False
+            return push["sha"], changed
     return None
 
 

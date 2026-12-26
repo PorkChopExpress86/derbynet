@@ -1,6 +1,6 @@
 # UI pages and browser tests
 
-The rules for a page, a template, a stylesheet, a page's script or a browser test. The implementer reads them before the first edit, and the reviewer holds the diff to them, beside `plan/AGENT-BRIEF.md`.
+The rules for each diff that `plan/AGENT-BRIEF.md`, UI pages, names. The implementer reads them before the first edit, and the reviewer holds the diff to them, beside the brief.
 
 - htmx inheritance is off (`server/ui/templates/ui/base.html`), so each element that makes a request names its own `hx-target`, `hx-swap`, `hx-sync` and `hx-include`. `server/ui/tests/test_htmx.py` checks the page-wide htmx rules.
 - A value the page sends back to the server, such as an Undo link's query or a hidden field, is client input. The service checks it as it checks a new request, and the same request sent twice changes nothing the second time. #44's Undo stored a forged `runs=0` and restored a step twice. `hx-sync="...:drop"` drops a request only while another is in flight, so a repeat sent after the reply needs a service-side guard, such as #49's import token. `server/ui/tests/test_undo_links.py` replays and alters each Undo link a view offers; a new Undo adds its scenario there. A list the page keeps and posts back whole, such as #54's chosen cars, gets a test that makes one item invalid between load and post: #54's vote page kept a car the award could no longer take, and every later vote failed.

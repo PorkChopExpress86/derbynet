@@ -2505,6 +2505,22 @@ class QuotedResults(IssueStandIn, unittest.TestCase):
         self.assertEqual(len(self.unlogged('`5 passed`\n', [log_at(OLDER, f'head: {CURRENT}',
                                                                          '5 passed')])), 1)
 
+    def test_a_run_whose_tree_changed_is_vouched_for_by_no_other_run_s_header(self):
+        """pytest-under-load.sh names no commit for it, and the next run in
+        the same log does; a mutant's indented copy of the line is no run."""
+        script = (Path(__file__).resolve().parents[2] / 'server/tools/pytest-under-load.sh').read_text()
+        said = 'pytest-under-load.sh: the working tree changed during the run'
+        self.assertIn(f'echo "{said},"', script)
+        for header in (f'head: {CURRENT}, 0 modified',
+                       f'pre-push: the checks run in /x, at {CURRENT[:8]}'):
+            for log in (f'5 passed\n{said}, so its result\n6 passed\n{header}\n',
+                        f'{header}\n6 passed\n5 passed\n{said}, so its result\n'):
+                with self.subTest(log=log):
+                    self.assertIsNone(TOOL.log_head(log))
+                    self.assertEqual(len(self.unlogged('`5 passed`\n', [log])), 1)
+            quoted = f'{header}\n    {said}, so its result\n5 passed\n'
+            self.assertEqual(self.unlogged('`5 passed`\n', [quoted]), [])
+
     def test_a_log_with_no_header_edits_or_only_an_indented_header_is_at_no_commit(self):
         """The load lock's waiter indents its holder's head, and mutate.py its
         mutants' pytest output; a mutant's own pytest says the run read edits."""
