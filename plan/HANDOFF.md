@@ -30,7 +30,7 @@ The shell suites in `testing/` run against Django one by one as their endpoints 
 
 ## How the work is run
 
-These are the owner's standing rules. They are also stored as Claude memory files on the old machine (see the setup section).
+These are the owner's standing rules.
 
 - **Fork only.** All issues and PRs go to `PorkChopExpress86/derbynet`. Contacting upstream `jeffpiazza/derbynet` needs the owner's explicit approval.
 - **The PHP server is frozen.** No fixes under `website/` (D12). Defects are fixed only in Django, and #64 tracks them.
