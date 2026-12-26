@@ -15,10 +15,12 @@ LIMIT=500
 fail() { echo "untriaged: $*" >&2; exit 2; }
 issues=$("$GH" issue list --repo "$REPO" --state open --limit "$LIMIT" \
   --json number,title,labels) || fail "gh issue list failed"
-[ "$(jq length <<<"$issues")" -lt "$LIMIT" ] ||
-  fail "gh issue list returned $LIMIT issues, its --limit, so it may leave out the oldest"
-jq -r '
-  [ sort_by(.number)[] | [.labels[].name] as $labels
+jq -r --argjson limit "$LIMIT" '
+  if length >= $limit then
+    "untriaged: gh issue list returned \(length) issues, its --limit, so it may leave out the oldest\n"
+    | halt_error(2)
+  else . end
+  | [ sort_by(.number)[] | [.labels[].name] as $labels
     | select($labels - ["ready-for-agent", "blocked", "waiting-on-owner", "needs-info",
                         "kind:epic", "parity-gate"] == $labels)
     | "#\(.number) \(.title) [\($labels | join(", "))]" ]

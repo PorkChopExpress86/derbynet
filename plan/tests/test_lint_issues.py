@@ -83,10 +83,11 @@ elif sys.argv[1] == 'api':
         print(json.dumps({{'number': n, 'pull_request': {{}}}}))
     elif n in [i['number'] for i in issues] or 700 <= n < 700 + len(made):
         # The body as GitHub holds it now: an earlier `issue edit`'s, or
-        # GH_LIVE_BODY, another session's edit.
+        # GH_LIVE_BODY, another session's edit, as JSON.
         body = [i['body'] for i in issues if i['number'] == n] or ['']
         body += [w['body'] for w in wrote if w['argv'][1:3] == ['edit', str(n)]]
-        print(json.dumps({{'number': n, 'body': os.environ.get('GH_LIVE_BODY', body[-1])}}))
+        live = os.environ.get('GH_LIVE_BODY')
+        print(json.dumps({{'number': n, 'body': json.loads(live) if live else body[-1]}}))
     else:
         print('{{"message":"Not Found","status":"404"}}', end='')
         sys.exit('gh: Not Found (HTTP 404)')
@@ -182,11 +183,11 @@ class Write(Lint):
         """The other session edited #854 and #855 while triage's drafts of
         them waited for the owner; only a hand comparison caught it."""
         draft = self.draft_of_seven(TICKET + '\n\nSee #2.')
-        self.env['GH_LIVE_BODY'] = TICKET + '\n\nTheir line.'
+        self.env['GH_LIVE_BODY'] = json.dumps(TICKET + '\n\nTheir line.')
         done = self.write_seven(draft)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn(f'not written, #7: its body on GitHub is not {draft}.was, which the '
-                      'draft started from', done.stdout)
+        self.assertIn(f'not written, #7: its body on GitHub is no longer {draft}.was, which '
+                      'the draft started from', done.stdout)
         self.assertIn('\n+Their line.\n', done.stdout)
         self.assertIn(f'plan/bin/issue-draft 7 {draft}', done.stdout)
         self.assertEqual(self.writes(), [])
@@ -210,10 +211,37 @@ class Write(Lint):
         """GitHub's web editor saves CRLF, and `gh --jq .body` ends the file
         with a newline the body lacks."""
         draft = self.draft_of_seven(TICKET + '\n\nSee #2.', was=TICKET + '\n')
-        self.env['GH_LIVE_BODY'] = TICKET.replace('\n', '\r\n')
+        self.env['GH_LIVE_BODY'] = json.dumps(TICKET.replace('\n', '\r\n'))
         done = self.write_seven(draft)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(len(self.writes()), 1)
+
+    def test_a_live_body_with_none_or_a_lone_cr_is_the_start_it_was_saved_as(self):
+        for live, was in ((None, '\n'), ('', '\n'), ('One\rtwo.', 'One\rtwo.\n')):
+            with self.subTest(live):
+                (self.tmp / 'writes.jsonl').unlink(missing_ok=True)
+                self.env['GH_LIVE_BODY'] = json.dumps(live)
+                draft = self.draft_of_seven()
+                (self.tmp / 'seven.md.was').write_text(was, newline='')
+                done = self.write_seven(draft)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(len(self.writes()), 1)
+
+    def test_a_saved_start_that_cannot_be_read_holds_its_draft_back(self):
+        draft = self.draft_of_seven()
+        (self.tmp / 'seven.md.was').write_bytes(b'\xff')
+        done = self.write_seven(draft)
+        self.assertEqual((done.returncode, done.stderr), (1, ''))
+        self.assertIn(f'not written, #7: {draft}.was cannot be read: ', done.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_conflict_mark_left_in_a_draft_is_a_finding(self):
+        for mark in ('<<<<<<< seven.md', '>>>>>>> #7 on GitHub'):
+            with self.subTest(mark):
+                done = self.write_seven(self.draft_of_seven(TICKET + f'\n\n{mark}'))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f'#7:33: conflict mark: {mark}', done.stdout)
+                self.assertEqual(self.writes(), [])
 
     def test_a_conflict_holds_back_its_own_draft_alone(self):
         """#2's draft has no saved start; #7's is written."""

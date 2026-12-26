@@ -13,6 +13,7 @@ from pathlib import Path
 import k_patterns  # noqa: F401  a -k that matches no test is refused
 
 BIN = Path(__file__).resolve().parent.parent / 'bin'
+BODY = 'a\n\n\nb\n\n\nc\n'
 
 
 def issue(number, *labels):
@@ -90,15 +91,47 @@ class IssueDraft(FakeGh):
         self.assertEqual(sorted(p.name for p in self.draft.parent.iterdir()),
                          ['7.md', '7.md.was'])
 
-    def test_an_existing_draft_is_kept_and_the_live_change_printed(self):
-        self.run_tool('issue-draft', '7', self.draft, out='Live.\n')
-        self.draft.write_text('Mine.\n')
-        done = self.run_tool('issue-draft', '7', self.draft, out='Live.\nTheirs.\n')
+    def edited(self, mine, theirs):
+        """A second run, after the draft and the issue each changed."""
+        self.run_tool('issue-draft', '7', self.draft, out=BODY)
+        self.draft.write_text(mine)
+        done = self.run_tool('issue-draft', '7', self.draft, out=theirs)
+        self.assertEqual(sorted(p.name for p in self.draft.parent.iterdir()),
+                         ['7.md', '7.md.was'])
+        return done
+
+    def test_a_change_on_github_is_merged_into_the_draft_and_printed(self):
+        """Review: a second run took the live body as read and left the
+        draft without it, so --write then removed it."""
+        done = self.edited('Mine.\n' + BODY, BODY + 'Theirs.\n')
         self.assertEqual((done.returncode, done.stderr), (0, ''))
         self.assertIn('\n+Theirs.\n', done.stdout)
-        self.assertIn(f"kept {self.draft}; {self.was} is #7's body on GitHub now", done.stdout)
         self.assertEqual((self.draft.read_text(), self.was.read_text()),
-                         ('Mine.\n', 'Live.\nTheirs.\n'))
+                         ('Mine.\n' + BODY + 'Theirs.\n', BODY + 'Theirs.\n'))
+
+    def test_two_changes_of_one_line_are_both_marked(self):
+        done = self.edited(BODY.replace('b', 'mine'), BODY.replace('b', 'theirs'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('changed the same lines', done.stderr)
+        self.assertIn(f'<<<<<<< {self.draft}\nmine\n=======\ntheirs\n>>>>>>> #7 on GitHub\n',
+                      self.draft.read_text())
+
+    def test_after_a_write_it_moves_the_start_on(self):
+        """GitHub holds what --write put there, which is the draft."""
+        done = self.edited('New.\n', 'New.\r\n')
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertEqual((self.draft.read_text(), self.was.read_text()), ('New.\n', 'New.\n'))
+
+    def test_a_draft_with_no_saved_start_is_left_alone(self):
+        """Review: old drafts of #52 and five others lay in the drafts
+        folder, each behind GitHub."""
+        self.draft.parent.mkdir()
+        self.draft.write_text('Old.\n')
+        done = self.run_tool('issue-draft', '7', self.draft, out='Live.\n')
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+        self.assertIn('Move it away', done.stderr)
+        self.assertEqual(self.draft.read_text(), 'Old.\n')
+        self.assertFalse(self.was.exists())
 
     def test_a_gh_failure_leaves_both_files_as_they_were(self):
         self.run_tool('issue-draft', '7', self.draft, out='Live.\n')

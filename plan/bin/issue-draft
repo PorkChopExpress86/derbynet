@@ -1,13 +1,18 @@
 #!/bin/bash
-# Starts a draft of an issue's body: PATH, to edit, and PATH.was, the live
-# body it started from. `plan/lint-issues.py --file N=PATH --write` compares
-# PATH.was with GitHub and writes nothing over another session's edit.
+# Starts a draft of an issue's body, or brings one up to date with GitHub.
+# PATH is the draft to edit, and PATH.was the live body it holds already.
+# `plan/lint-issues.py --file N=PATH --write` compares PATH.was with GitHub
+# and writes nothing over another session's edit.
 #
 # Usage: plan/bin/issue-draft N PATH
 #
-# A PATH that exists is kept, and PATH.was alone is saved again, for a draft
-# written elsewhere or one whose issue changed meanwhile. It then prints what
-# changed on GitHub since the last PATH.was, to merge into PATH.
+# With no PATH it saves both. With both, it merges what changed on GitHub
+# since PATH.was into PATH and prints that change. Where the draft changed the
+# same lines, it marks both sides in PATH as git does and exits 1; the lint
+# holds back a draft with a mark left. PATH.was moves on only with that merge,
+# so no edit counts as read that the draft does not hold.
+# A PATH with no PATH.was exits 2 with both left alone, since nothing says
+# which body it started from (review of the triage retro, 2026-12-26).
 set -euo pipefail
 usage='usage: plan/bin/issue-draft N PATH'
 N=${1:?$usage}
@@ -15,20 +20,34 @@ DRAFT=${2:?$usage}
 [[ $N =~ ^[1-9][0-9]*$ && $# -eq 2 ]] || { echo "$usage" >&2; exit 2; }
 GH=${GH:-gh}
 REPO=${REPO:-PorkChopExpress86/derbynet}
+if [ -e "$DRAFT" ] && [ ! -e "$DRAFT.was" ]; then
+  echo "issue-draft: $DRAFT has no $DRAFT.was, so nothing says which body it started" \
+       "from. Move it away, run this again, and put its changes into the new $DRAFT" >&2
+  exit 2
+fi
 mkdir -p "$(dirname "$DRAFT")"
-# Beside its place, so a gh that fails leaves the last PATH.was as it was.
-new=$(mktemp "$DRAFT.was.XXXXXX")
-trap 'rm -f "$new"' EXIT
-"$GH" issue view "$N" --repo "$REPO" --json body --jq .body >"$new"
-if [ -e "$DRAFT.was" ]; then
-  diff -u --label "$DRAFT.was" --label "#$N on GitHub" "$DRAFT.was" "$new" || [ $? -eq 1 ]
-fi
-if [ -e "$DRAFT" ]; then
-  echo "kept $DRAFT; $DRAFT.was is #$N's body on GitHub now"
-else
-  cp "$new" "$DRAFT"
-  chmod 644 "$DRAFT"
+# Both are made beside their places, so a step that fails changes neither.
+work=$(mktemp -d "$DRAFT.new.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+"$GH" issue view "$N" --repo "$REPO" --json body --jq .body >"$work/gh"
+# GitHub's web editor ends lines with CRLF.
+sed 's/\r$//' "$work/gh" >"$work/live"
+if [ ! -e "$DRAFT" ]; then
+  cp "$work/live" "$DRAFT.was"
+  mv "$work/live" "$DRAFT"
   echo "wrote $DRAFT and $DRAFT.was"
+  exit 0
 fi
-chmod 644 "$new"
-mv "$new" "$DRAFT.was"
+diff -u --label "$DRAFT.was" --label "#$N on GitHub" "$DRAFT.was" "$work/live" || [ $? -eq 1 ]
+conflicts=0
+git merge-file -p -L "$DRAFT" -L "$DRAFT.was" -L "#$N on GitHub" \
+  "$DRAFT" "$DRAFT.was" "$work/live" >"$work/merged" || conflicts=$?
+# It exits with the number of conflicts, up to 127, and above that on an error.
+[ "$conflicts" -le 127 ] || { echo "issue-draft: git merge-file failed" >&2; exit 2; }
+mv "$work/merged" "$DRAFT"
+mv "$work/live" "$DRAFT.was"
+if [ "$conflicts" -ne 0 ]; then
+  echo "issue-draft: $DRAFT and GitHub changed the same lines. Settle each <<<<<<< mark in it" >&2
+  exit 1
+fi
+echo "$DRAFT holds #$N's body on GitHub and the draft's own changes"

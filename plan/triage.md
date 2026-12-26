@@ -6,7 +6,7 @@ A triage session ends when `plan/bin/untriaged` prints `none untriaged` or the o
 
 ## Each ticket
 
-1. **Save it.** `plan/bin/untriaged` lists what is left, and `plan/bin/issue N` prints one with its comments. Start the draft with `plan/bin/issue-draft N ~/.cache/derbynet-drafts/triage-DATE/N.md`, which keeps the live body beside it.
+1. **Save it.** `plan/bin/untriaged` lists what is left, and `plan/bin/issue N` prints one with its comments. Start the draft with `plan/bin/issue-draft N ~/.cache/derbynet-drafts/triage-DATE/N.md`, which keeps the live body beside it. A batch written by a script fills the drafts in after that.
 2. **Force the claim.** Make the failure happen, in a throwaway worktree with a `DERBYNET_TEST_PREFIX` of its own. The filer's cause is a guess until you do: #846, #857 and #909 each named a wrong one, and #911 had two limits at fault where it named one. Then look past the case it names for the same fault elsewhere, as #853 and #878 were wider than filed.
 3. **Weigh it.** Say how often it has been seen, and whether outside a test. A fix that costs more than the fault is one to close as not planned, with the numbers in the comment, as #885 and #900 were.
 4. **Try the fix** as a sketch against the forced case. A flake ticket follows the flake rules in `plan/README.md`, "Edit an issue body".
@@ -19,6 +19,6 @@ A triage session ends when `plan/bin/untriaged` prints `none untriaged` or the o
 server/tools/dev.sh --gh python3 -I plan/lint-issues.py --file "N=$HOME/.cache/derbynet-drafts/triage-DATE/N.md" --write
 ```
 
-One run takes a `--file` for each ticket. It holds back a ticket whose body someone edited since step 1, and prints that edit: merge it, and tell the owner if it changes what they approved. Read the comments again too, which the lint does not compare: #854's new ones proved the draft's cause wrong.
+One run takes a `--file` for each ticket. It holds back a ticket whose body someone edited since step 1, and prints that edit: run `plan/bin/issue-draft` again to merge it, and tell the owner if it changes what they approved. Read the comments again too, which the lint does not compare: #854's new ones proved the draft's cause wrong.
 
-Then add the state label with `gh issue edit N --repo PorkChopExpress86/derbynet --add-label LABEL`. The batch is done when the lint with no `--file` gives 0 findings, `plan/bin/untriaged` lists none of its tickets, and its worktrees and prefixes are removed.
+Then add the state label with `gh issue edit N --repo PorkChopExpress86/derbynet --add-label LABEL`, and `django-migration` where it is missing, since the lint reads only issues that carry it. The batch is done when the lint with no `--file` gives 0 findings, `plan/bin/untriaged` lists none of its tickets, and its worktrees and prefixes are removed.
