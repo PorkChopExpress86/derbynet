@@ -3,8 +3,8 @@ retro): its text occurs once, the tests it names run and none is
 deselected, and no other run holds or has changed the file."""
 
 import os
+import re
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -64,6 +64,9 @@ def test_waits():
     time.sleep(60)
 """
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+# `git commit` would start maintenance, which works in the project after the
+# commit has returned: its prune can take a work tree git is still adding (#864).
+GIT += ["-c", "maintenance.auto=false"]
 # The project has no ini file, so no Django settings.
 TOOL_UNSET = ("DJANGO_SETTINGS_MODULE",)
 DEV_TOOLS = "DERBYNET_DEV_TOOLS"
@@ -1086,6 +1089,18 @@ def commit(project, module, tests=""):
     subprocess.run([*GIT, "commit", "-qam", "change"], cwd=project, check=True)
 
 
+def test_a_commit_starts_no_background_maintenance(project, tmp_path_factory):
+    trace = tmp_path_factory.mktemp("trace") / "trace"
+    subprocess.run(
+        [*GIT, "commit", "-q", "--allow-empty", "-m", "empty"],
+        cwd=project,
+        env={**os.environ, "GIT_TRACE2": str(trace)},
+        check=True,
+    )
+    # Each git process traces its command's name, a child of the commit too.
+    assert re.findall(r"cmd_name (\S+)", trace.read_text()) == ["commit"]
+
+
 def test_listed_runs_each_mutant_and_names_each_survivor(project):
     """`pick(1, 1)` and `pick(0, 1)` leave `0 < b` made true alive: no case
     has b at 0 or below."""
@@ -1560,34 +1575,34 @@ def waiting_copies(project, tool, count):
 
 
 def half_made(project):
-    """The folder of a work tree with a `gitdir`, and a `commondir` that is
-    there and empty. A listing exits with 128 then."""
-    ghost = project / ".git" / "worktrees" / "ghost"
-    ghost.mkdir(parents=True)
-    (ghost / "gitdir").write_text(f"{project}/ghost/.git\n")
-    (ghost / "commondir").touch()
-    return ghost
-
-
-def test_waiting_copies_lists_again_while_git_makes_a_work_tree(
-    project, tmp_path_factory
-):
-    """The work tree is half made until the loop asks whether the tool still
-    runs. No real tool runs here."""
-    copy = tmp_path_factory.mktemp("copies") / "tree"
+    """A work tree whose `commondir` is there and empty, and that file. A
+    listing exits with 128 while it is empty. The rest is as git makes it, so
+    a prune leaves it."""
+    copy = project / "ghost"
     subprocess.run(
         ["git", "worktree", "add", "-q", "--detach", copy], cwd=project, check=True
     )
+    commondir = project / ".git" / "worktrees" / "ghost" / "commondir"
+    commondir.write_text("")
+    subprocess.run(
+        ["git", "worktree", "prune", "--expire=now"], cwd=project, check=True
+    )
+    return copy, commondir
+
+
+def test_waiting_copies_lists_again_while_git_makes_a_work_tree(project):
+    """The work tree is half made until the loop asks whether the tool still
+    runs. No real tool runs here."""
+    copy, commondir = half_made(project)
     (copy / "started").write_text("1")
-    ghost = half_made(project)
     asked = []
 
     def poll():
-        asked.append(ghost.exists())
-        shutil.rmtree(ghost, ignore_errors=True)
+        asked.append(commondir.read_text())
+        commondir.write_text("../..\n")
 
     assert waiting_copies(project, SimpleNamespace(poll=poll), 1) == [copy]
-    assert asked == [True]
+    assert asked == [""]
 
 
 def test_a_work_tree_that_stays_half_made_fails_with_gits_message(project, monkeypatch):
