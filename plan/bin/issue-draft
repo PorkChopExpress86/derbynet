@@ -11,6 +11,7 @@
 # same lines, it marks both sides in PATH as git does and exits 1; the lint
 # holds back a draft with a mark left. PATH.was moves on only with that merge,
 # so no edit counts as read that the draft does not hold.
+# After a write, remove both and start again: PATH.was is from before it.
 # A PATH with no PATH.was exits 2 with both left alone, since nothing says
 # which body it started from (review of the triage retro, 2026-12-26).
 set -euo pipefail
@@ -24,6 +25,14 @@ if [ -e "$DRAFT" ] && [ ! -e "$DRAFT.was" ]; then
   echo "issue-draft: $DRAFT has no $DRAFT.was, so nothing says which body it started" \
        "from. Move it away, run this again, and put its changes into the new $DRAFT" >&2
   exit 2
+fi
+if [ -e "$DRAFT" ] && [ ! -f "$DRAFT.was" -o ! -r "$DRAFT.was" ]; then
+  echo "issue-draft: $DRAFT.was cannot be read" >&2
+  exit 2
+fi
+if [ -e "$DRAFT" ] && grep -qE '^((<{7}|>{7}) |={7}$)' "$DRAFT"; then
+  echo "issue-draft: $DRAFT holds a merge not settled. Settle each conflict mark first" >&2
+  exit 1
 fi
 mkdir -p "$(dirname "$DRAFT")"
 # Both are made beside their places, so a step that fails changes neither.
@@ -47,7 +56,7 @@ git merge-file -p -L "$DRAFT" -L "$DRAFT.was" -L "#$N on GitHub" \
 mv "$work/merged" "$DRAFT"
 mv "$work/live" "$DRAFT.was"
 if [ "$conflicts" -ne 0 ]; then
-  echo "issue-draft: $DRAFT and GitHub changed the same lines. Settle each <<<<<<< mark in it" >&2
+  echo "issue-draft: $DRAFT and GitHub changed the same lines. Settle each conflict mark in it" >&2
   exit 1
 fi
 echo "$DRAFT holds #$N's body on GitHub and the draft's own changes"

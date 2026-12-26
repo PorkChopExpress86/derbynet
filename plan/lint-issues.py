@@ -428,7 +428,7 @@ def load_database(n, text):
 def conflict_marks(n, text):
     """Each mark of a merge by plan/bin/issue-draft left in draft n."""
     for ln, line in enumerate(text.splitlines(), 1):
-        if re.match(r'(<{7}|>{7}) ', line):
+        if re.match(r'(<{7}|>{7}) |={7}$', line):
             findings.append(f'#{n}:{ln}: conflict mark: {line[:60]}')
 
 
@@ -653,5 +653,8 @@ for n, body in sorted(drafts.items()):
     if n == 0:
         print(f'created #{url.rsplit("/", 1)[-1]} from {paths[0]}: {url}', flush=True)
     else:
-        print(f'wrote #{n}: {url}', flush=True)
+        # Its .was is from before this write, so a merge from it would bring back
+        # what another session takes out of the new body.
+        print(f'wrote #{n}: {url}; before its next edit, remove {paths[n]} and {paths[n]}.was',
+              flush=True)
 sys.exit(1 if unwritten else 0)

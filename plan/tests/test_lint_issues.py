@@ -236,7 +236,7 @@ class Write(Lint):
         self.assertEqual(self.writes(), [])
 
     def test_a_conflict_mark_left_in_a_draft_is_a_finding(self):
-        for mark in ('<<<<<<< seven.md', '>>>>>>> #7 on GitHub'):
+        for mark in ('<<<<<<< seven.md', '=======', '>>>>>>> #7 on GitHub'):
             with self.subTest(mark):
                 done = self.write_seven(self.draft_of_seven(TICKET + f'\n\n{mark}'))
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -272,6 +272,7 @@ class Write(Lint):
         done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
                                '--write'], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f'before its next edit, remove {draft} and {draft}.was', done.stdout)
         self.assertEqual(self.writes(), [{
             'argv': ['issue', 'edit', '7', '--repo', 'PorkChopExpress86/derbynet',
                      '--body-file', '-'],

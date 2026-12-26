@@ -116,6 +116,26 @@ class IssueDraft(FakeGh):
         self.assertIn(f'<<<<<<< {self.draft}\nmine\n=======\ntheirs\n>>>>>>> #7 on GitHub\n',
                       self.draft.read_text())
 
+    def test_a_mark_left_in_the_draft_stops_the_next_run_before_gh(self):
+        """Review: a second run said the draft held both sides' changes."""
+        self.edited(BODY.replace('b', 'mine'), BODY.replace('b', 'theirs'))
+        (self.tmp / 'argv').unlink()
+        marked = self.draft.read_text()
+        done = self.run_tool('issue-draft', '7', self.draft, out='Later.\n')
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertIn('Settle each conflict mark', done.stderr)
+        self.assertEqual(self.draft.read_text(), marked)
+        self.assertFalse((self.tmp / 'argv').exists())
+
+    def test_a_start_that_cannot_be_compared_exits_2_and_changes_nothing(self):
+        self.draft.parent.mkdir()
+        self.draft.write_text('Mine.\n')
+        self.was.mkdir()
+        done = self.run_tool('issue-draft', '7', self.draft, out='Live.\n')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(f'{self.was} cannot be read', done.stderr)
+        self.assertEqual(self.draft.read_text(), 'Mine.\n')
+
     def test_after_a_write_it_moves_the_start_on(self):
         """GitHub holds what --write put there, which is the draft."""
         done = self.edited('New.\n', 'New.\r\n')

@@ -6,7 +6,7 @@ A triage session ends when `plan/bin/untriaged` prints `none untriaged` or the o
 
 ## Each ticket
 
-1. **Save it.** `plan/bin/untriaged` lists what is left, and `plan/bin/issue N` prints one with its comments. Start the draft with `plan/bin/issue-draft N ~/.cache/derbynet-drafts/triage-DATE/N.md`, which keeps the live body beside it. A batch written by a script fills the drafts in after that.
+1. **Save it.** `plan/bin/untriaged` lists what is left, and `plan/bin/issue N` prints one with its comments. Start the draft with `plan/bin/issue-draft N ~/.cache/derbynet-drafts/triage-DATE/N.md`, which keeps the live body beside it. A script that writes drafts runs once, straight after it; from then on edit the drafts, since writing one again drops what `issue-draft` merged into it.
 2. **Force the claim.** Make the failure happen, in a throwaway worktree with a `DERBYNET_TEST_PREFIX` of its own. The filer's cause is a guess until you do: #846, #857 and #909 each named a wrong one, and #911 had two limits at fault where it named one. Then look past the case it names for the same fault elsewhere, as #853 and #878 were wider than filed.
 3. **Weigh it.** Say how often it has been seen, and whether outside a test. A fix that costs more than the fault is one to close as not planned, with the numbers in the comment, as #885 and #900 were.
 4. **Try the fix** as a sketch against the forced case. A flake ticket follows the flake rules in `plan/README.md`, "Edit an issue body".
