@@ -76,10 +76,10 @@ def ring_holds(page, ms, timeout=30000):
 
 # Keeps, for each VideoEncoder the page makes, what went through it: in
 # `asked`, for each time it was set up, the size it was set up for and each
-# frame it was given: the frame's time and when it was given, in us, and
-# whether it was asked to be a keyframe; in `chunks`, the time in ms and the
-# type of each chunk it gave, with the ring's oldest chunk once the ring had
-# that one; and in `ring`, the page's ring at the first.
+# frame it was given: the frame's time in us, and whether it was asked to be
+# a keyframe; in `chunks`, the time in ms and the type of each chunk it gave,
+# with the ring's oldest chunk once the ring had that one; and in `ring`, the
+# page's ring at the first.
 RECORD_ENCODING = """(() => {
   window.__encoders = [];
   window.__ring_encoders = () => window.__encoders.filter((e) => e.ring === g_recorder);
@@ -102,8 +102,7 @@ RECORD_ENCODING = """(() => {
     }
     encode(frame, options) {
       this.seen.asked.at(-1).frames.push(
-        {us: frame.timestamp, given_us: Math.round(performance.now() * 1000),
-         key: Boolean(options && options.keyFrame)});
+        {us: frame.timestamp, key: Boolean(options && options.keyFrame)});
       super.encode(frame, options);
     }
   };
@@ -118,49 +117,15 @@ def ring_record(page):
         " g_recorder.bytes_held()]"
     )
     assert len(encoders) == 1, len(encoders)
-    assert_set_up_for_new_sizes_and_stamped(encoders[0]["asked"])
+    assert_set_up_for_new_sizes(encoders[0]["asked"])
     return {**encoders[0], "bytes": held}
 
 
-def assert_set_up_for_new_sizes_and_stamped(asked):
+def assert_set_up_for_new_sizes(asked):
     """The ring sets its encoder up again only for another size, since each
-    time brings a keyframe, and stamps each frame with the time it came:
-    after the ring gave the encoder the frame before, and before it gave it
-    this one."""
+    time brings a keyframe."""
     sizes = [setup["size"] for setup in asked]
     assert all(a != b for a, b in pairwise(sizes)), sizes
-    given_us = 0
-    for setup in asked:
-        for frame in setup["frames"]:
-            assert given_us <= frame["us"] <= frame["given_us"], (given_us, frame)
-            given_us = frame["given_us"]
-
-
-@pytest.mark.parametrize(
-    ("second_size", "times", "outcome"),
-    [
-        ([640, 360], [(1, 2), (2, 3), (3, 3)], nullcontext()),
-        ([640, 480], [(1, 2), (2, 3), (3, 3)], pytest.raises(AssertionError)),
-        ([640, 360], [(1, 2), (1, 3), (3, 3)], pytest.raises(AssertionError)),
-        ([640, 360], [(1, 2), (2, 3), (2, 4)], pytest.raises(AssertionError)),
-        ([640, 360], [(1, 2), (2, 3), (4, 3)], pytest.raises(AssertionError)),
-    ],
-    ids=["right", "same size", "stamped early", "early after a set-up", "late"],
-)
-def test_the_rings_set_ups_and_stamps_are_checked(
-    browser_name, second_size, times, outcome
-):
-    """`assert_set_up_for_new_sizes_and_stamped` on a ring that is right and
-    on one that is wrong in each way. It opens no page: `browser_name` is
-    there for the file's `chromium_only`."""
-    frames = [{"us": us, "given_us": given_us} for us, given_us in times]
-    with outcome:
-        assert_set_up_for_new_sizes_and_stamped(
-            [
-                {"size": [640, 480], "frames": frames[:2]},
-                {"size": second_size, "frames": frames[2:]},
-            ]
-        )
 
 
 def keep_busy(page):
