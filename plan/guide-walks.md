@@ -7,17 +7,17 @@ How to try a change to a guide in `docs/`, a README step, or a step that an erro
 Run the page as its reader does:
 
 - **As written.** Run each command from the page's own text, in each shell the text says runs it, with each value the page allows, not only the defaults. #58's CI held an nginx block written by hand, not the README's, and tried only the default Postgres password; one holding `@` broke the database URL.
-- **As the reader.** Use the image, the user and the browser the page is for. #872's command needed a `sqlite3` shell that the server image lacks, which the dev image hid. Take a browser step in a browser started without automation: Playwright takes a download itself, so it never shows "Insecure download blocked" (#877).
-- **In the page's order.** From `server/`, `tools/dev.sh uv run python -m tools.guide_commands next GUIDE LINE COMMAND` prints the command's line when it is the next one below the reader's place, and fails when it is not; `go GUIDE LINE TEXT` moves the place where the page sends the reader past a part. End OK only when the walk ran as many commands as the page's path holds. #826's walk looked commands up in its own order, and hid that following the page lost a racer.
+- **As the reader.** Use the image, the user and the browser the page is for, and give a `docker run` the variables the page shows. #872's command needed a `sqlite3` shell that the server image lacks, which the dev image hid. Take a browser step in a browser started without automation: Playwright takes a download itself, so it never shows "Insecure download blocked" (#877).
+- **In the page's order.** From `server/`, `tools/dev.sh uv run python -m tools.guide_commands next GUIDE LINE COMMAND` prints the command's line when it is the next one below the reader's place, and fails when it is not; `go GUIDE LINE TEXT` moves the place where the page sends the reader past a part, and names each command it passes over: the log gives the reason for each. End OK only when every command of the page was run or passed over with a reason. The tool reads the guides in `docs/`; walk a README by hand, in its own order. #826's walk looked commands up in its own order, and hid that following the page lost a racer.
 - **With a stop line's own inputs.** Take the step it prints with the inputs of the case that prints it. #600's told the owner of a folder past id 2147483647 to set `DERBYNET_UID` to those same ids, which are refused too.
 
 ## Each command again
 
-Every command that changes something also gets these runs, each with its output:
+Every command also gets these runs, each with its output:
 
 - **A second time**, and the second time one commit later for a block that builds. #822's checklist built the old source and ended `BUILD SUCCESSFUL`.
 - **From the wrong folder**, and in a new terminal where no variable is set. A command that deletes names its compose project itself (#828).
-- **Stopped halfway**, such as by a full disk or a refused `sudo`. #855's first fix ran `chmod` after `tar`, and left a backup open to every user when `tar` stopped.
+- **Stopped halfway**, for one that changes something, such as by a full disk or a refused `sudo`. #855's first fix ran `chmod` after `tar`, and left a backup open to every user when `tar` stopped.
 - **With its check made to fail.** See a clean-up check fail with something left (#828), and a command whose output is piped fail when its left side does: #827's printed the hash of nothing in a wrong folder.
 - **Pasted as a block.** No line follows a `sudo` line, since Debian 12's `sudo` swallows the rest of a paste: join them with `&&` (#826).
 
@@ -34,5 +34,5 @@ A step that stops, moves, copies or deletes the reader's data gets a list, in th
 ## What the PR holds
 
 - The body pastes each run's output. Output pasted as before or after evidence is a verbatim run of the committed file, whose log names its head; after an edit to the file, run it again rather than note the difference (#345).
-- Each new or changed command in a fenced shell block of `docs/*.md` has its row in `server/docs/guide-commands.tsv`: a stage of `server/docker/ci/guide-commands.sh` that runs it as written, a live workflow step that holds it, or the reason no check can run it. `server/tests/test_guide_commands.py` fails a command with none, and CI runs the stages (#414). A README step gets a check that runs it from the README's own text.
+- Each new or changed command in a fenced shell block of `docs/*.md` has its row in `server/docs/guide-commands.tsv`: a stage of `server/docker/ci/guide-commands.sh` that runs it as written, a live workflow step that holds it, or the reason no check can run it. `server/tests/test_guide_commands.py` fails a command with none, and CI runs the stages (#414). The docs build refuses a fence line it does not take as a fence (`server/ui/docs/build.py`). A README step gets a check that runs it from the README's own text, with each value the README allows.
 - `plan/bin/pr-evidence` checks neither the PHP claims nor the situations, so the Standards reviewer checks each claim's `file:line` and each situation's run.

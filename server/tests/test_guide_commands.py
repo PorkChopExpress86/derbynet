@@ -6,7 +6,7 @@ whose command left the guide; the error names the guide, the line and the
 command.
 
 #58, #59 and #61 each shipped a guide command that failed as written, and each
-time a reviewer found it (AGENT-BRIEF.md's Evidence rules).
+time a reviewer found it (plan/guide-walks.md).
 """
 
 import itertools
@@ -511,6 +511,18 @@ def test_a_walk_refuses_no_text_and_an_unknown_guide(tmp_path, capsys, kind):
     code, _, error = walk(tmp_path, capsys, kind, "gone.md", "0", "ls")
     assert code == 1
     assert error == "docs/ holds no guide gone.md"
+    code, _, error = walk(tmp_path, capsys, kind, "../docs/g.md", "0", "ls")
+    assert code == 1
+    assert error == "docs/ holds no guide ../docs/g.md"
+
+
+def test_go_names_each_command_it_passes_over(tmp_path, capsys):
+    """Those of the guide between the place and the line, neither end's."""
+    over = "passed over docs/g.md:4: `cd /tmp &&\npwd` (under 'A')"
+    for place, error in (("0", ""), ("3", over), ("4", "")):
+        code, _, err = walk(tmp_path, capsys, "go", "g.md", place, "ls")
+        assert code == 0, err
+        assert err == error, place
 
 
 def test_next_reads_the_named_guide_alone(tmp_path, capsys):

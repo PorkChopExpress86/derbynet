@@ -5,7 +5,7 @@ You are the **lead**. Keep your context small enough to run many tickets: each t
 Steps 2 and 6 rank findings this way:
 
 - **high**: wrong behavior, a difference from PHP that no divergence records, lost data, a locking or permission gap, or a missing spec requirement.
-- **medium**: a breach of CONTRIBUTING.md or plan/AGENT-BRIEF.md, a missing test, or a mistake a check could have caught.
+- **medium**: a breach of CONTRIBUTING.md, plan/AGENT-BRIEF.md or plan/guide-walks.md, a missing test, or a mistake a check could have caught.
 - **low**: a smell or a style judgement.
 
 ## Pick a ticket

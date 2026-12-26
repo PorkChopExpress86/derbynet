@@ -24,7 +24,11 @@ down to, 0 at the top. `next` prints the line of COMMAND when it is the first
 command below LINE, and exits 1 naming the one that is there when it is not.
 `go` prints the first line below LINE that holds TEXT outside the fenced
 blocks, for a reader whom the page sends past a part, and exits 1 when none
-does. The printed line is the reader's new place.
+does. It names on stderr each command it passes over. Give a heading with its
+marks (`### Check the import`), since the page may name it earlier, and a
+smaller LINE where the page sends the reader up. The printed line is the
+reader's new place. GUIDE is a file name in `docs/`; a command over several
+lines is given as `stage` prints it.
 
 Fences are the ones the docs build finds (`ui.docs.build.fenced_blocks`), so
 this check keeps no copy of that rule. A command is one non-blank line that is
@@ -306,13 +310,17 @@ def main(argv: list[str], registry: Path = REGISTRY, folder: Path = SOURCE) -> i
         try:
             if not text:
                 raise ValueError(f"{kind} needs a text to look for")
-            if not (folder / guide).is_file():
+            if guide not in {path.name for path in folder.glob("*.md")}:
                 raise ValueError(f"docs/ holds no guide {guide}")
             if kind == "next":
                 print(next_command(found, guide, int(place), text))
             else:
                 page = (folder / guide).read_text()
-                print(next_text(page, guide, int(place), text))
+                line = next_text(page, guide, int(place), text)
+                for command in found:
+                    if command.guide == guide and int(place) < command.line < line:
+                        print(f"passed over {command.named()}", file=sys.stderr)
+                print(line)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 1
