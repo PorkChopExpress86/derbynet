@@ -32,7 +32,7 @@ Working every ready ticket in a loop: `plan/implement-all-tickets.md`.
 
 Preparing filed tickets for that loop, before any `/triage`: `plan/triage.md`.
 
-mattpocock skills the plugin marks `disable-model-invocation` (implement, retro, ask-matt, triage, to-spec, to-tickets, …) have Claude-callable copies in `~/.claude/skills/`, made by `~/.claude/mattpocock-unflag.py`; rerun it after a plugin update. Where a copy is missing, read the skill's `SKILL.md` under `~/.claude/plugins/cache/mattpocock/mattpocock-skills/*/skills/` and follow it.
+The Skill tool refuses the mattpocock skills the plugin marks `disable-model-invocation` (implement, retro, ask-matt, triage, to-spec, to-tickets, …), and the owner keeps them so (2026-12-20). To use one, read its `SKILL.md` under `~/.claude/plugins/cache/mattpocock/mattpocock-skills/*/skills/` and follow it.
 
 ## Reviews
 
