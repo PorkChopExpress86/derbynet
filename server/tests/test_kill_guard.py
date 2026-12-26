@@ -96,6 +96,13 @@ def test_a_token_of_another_run_is_refused(unsent, tmp_path):
         outside_process.stop(pid, tmp_path)
 
 
+def test_the_token_is_the_whole_value_of_its_variable(guard):
+    entry = f"{guard.MARK}={guard.State.token}".encode()
+    assert guard.holds_mark(b"A=1\0" + entry + b"\0B=2\0")
+    assert not guard.holds_mark(b"A=1\0" + entry + b"0\0B=2\0")
+    assert not guard.holds_mark(b"A_" + entry + b"\0")
+
+
 @pytest.mark.parametrize(
     "earlier", [{}, {kill_guard.MARK: "another run's"}], ids=["none", "inherited"]
 )
@@ -560,6 +567,246 @@ def test_a_group_with_a_process_of_the_run_s_that_shows_no_environment_is_refuse
             os.killpg(pgid, signal.SIGTERM)
 
 
+def refusal(target, pid, call="kill"):
+    """What the message of a refused SIGTERM to `target` says from `pid` on.
+    `mutate.py` reads the message by its start, a line at a time."""
+    with pytest.raises(KillRefused) as refused:
+        getattr(os, call)(target, signal.SIGTERM)
+    message = str(refused.value)
+    assert message.startswith(f"kill_guard refused os.{call}({target}, SIGTERM) at ")
+    assert "\n" not in message
+    return message[message.index(f"(pid {pid}, ") :]
+
+
+def no_environment(pid):
+    """What a message is to say of the environment of `pid`, which has ended:
+    it is empty, or cannot be read, as the kernel has it."""
+    try:
+        assert Path(f"/proc/{pid}/environ").read_bytes() == b""
+    except OSError as error:
+        return f"could not be read ({error})"
+    return "empty"
+
+
+def test_a_refusal_of_a_live_stranger_says_that_its_environment_was_read(
+    unsent, outside
+):
+    until(lambda: state(outside) == "S")
+    parent = kill_guard.stat(outside)[1]
+    assert refusal(outside, outside) == (
+        f"(pid {outside}, comm 'sleep'); read after the refusal: state S,"
+        f" parent {parent}, threads 1, environment read, without the run's token"
+    )
+
+
+@pytest.mark.parametrize(
+    "command, threads",
+    [(["true"], 1), ([sys.executable, "-c", HALF_ENDED], 2)],
+    ids=["ended and not reaped", "alive"],
+)
+def test_a_refusal_of_a_zombie_says_its_state(unsent, command, threads):
+    """The group's leader is gone, so the message is of the process in it. The
+    one that lives has lost its main thread only."""
+    with leaderless(*command) as (pgid, other):
+        comm, parent, _ = kill_guard.stat(other)
+        assert refusal(pgid, other, "killpg") == (
+            f"(pid {other}, comm {comm!r}); read after the refusal: state Z,"
+            f" parent {parent}, threads {threads},"
+            f" environment {no_environment(other)}"
+        )
+
+
+def after_the_check(patched, step):
+    """Has a refusal take `step` once the guard has decided and before it
+    reads the process for its message."""
+    find = kill_guard.call_site
+
+    def call_site():
+        step()
+        return find()
+
+    patched.setattr(kill_guard, "call_site", call_site)
+
+
+def ends(pid, folder):
+    """Ends the sleeper `pid` started in `folder`, until init has reaped it."""
+    outside_process.stop(pid, folder)
+    until(lambda: not Path(f"/proc/{pid}").exists())
+
+
+def test_a_refusal_of_a_process_that_ends_before_it_is_read_says_so(
+    unsent, outside, tmp_path
+):
+    after_the_check(unsent, lambda: ends(outside, tmp_path))
+    assert refusal(outside, outside) == (
+        f"(pid {outside}, comm '?'); read after the refusal: it had ended"
+    )
+
+
+def late_sleeper(folder, wait, *environment):
+    """A command that reads as a sleeper does at its start, when the kernel
+    has named it `sleep` and not set up its environment, until the shell's
+    `wait` ends: its comm is `sleep` and its environ empty. Then it is a
+    sleeper with `environment`."""
+    script = folder / "sleep"
+    script.write_text(
+        f"#!/bin/sh\n{wait}\nexport {shlex.join(environment)}\nexec /bin/sleep 120\n"
+    )
+    script.chmod(0o755)
+    return f"env -i {shlex.quote(str(script))}"
+
+
+def test_a_process_that_was_starting_at_the_check_stays_refused(unsent, tmp_path):
+    """Its environment is empty until the message is due, and holds the run's
+    token when it is read. A pipe holds it at its start, and no clock."""
+    os.mkfifo(tmp_path / "go")
+    token = f"{kill_guard.MARK}={kill_guard.State.token}"
+    slow = late_sleeper(tmp_path, "read line < go", token)
+    start = f"echo $$ > outside.pid; exec {slow}"
+    subprocess.run(["setsid", "-f", "sh", "-c", start], cwd=tmp_path, check=True)
+    pid = until(lambda: pid_in(tmp_path / "outside.pid"))
+    until(lambda: comm_of(pid) == "sleep")
+    try:
+        assert Path(f"/proc/{pid}/environ").read_bytes() == b""
+
+        def starts():
+            (tmp_path / "go").write_text("\n")
+            until(lambda: outside_process.settled(pid))
+
+        after_the_check(unsent, starts)
+        said = refusal(pid, pid)
+        assert said.startswith(f"(pid {pid}, comm 'sleep'); read after the refusal: ")
+        assert said.endswith(", environment read, with the run's token")
+        assert alive(pid)
+    finally:
+        outside_process.stop(pid, tmp_path)
+
+
+def test_a_refusal_of_every_process_reads_none(unsent):
+    assert refusal(-1, -1) == (
+        "(pid -1, comm '?'); read after the refusal: nothing, for it is no one process"
+    )
+
+
+def raises(error):
+    def stand_in(path):
+        raise error
+
+    return stand_in
+
+
+def reads(patched, name, stand_in):
+    """Has `stand_in` give what a refusal reads of the /proc file `name`."""
+    real = Path.read_bytes
+
+    def read_bytes(path):
+        return (stand_in if path.name == name else real)(path)
+
+    after_the_check(patched, lambda: patched.setattr(Path, "read_bytes", read_bytes))
+
+
+@pytest.mark.parametrize(
+    "read, said",
+    [
+        (raises(FileNotFoundError(errno.ENOENT, "gone")), "it had ended"),
+        (raises(ProcessLookupError(errno.ESRCH, "gone")), "it had ended"),
+        (
+            raises(PermissionError(errno.EACCES, "a stand-in")),
+            "its state could not be read ([Errno 13] a stand-in)",
+        ),
+        (
+            lambda path: b"no such line",
+            "its state could not be read (list index out of range)",
+        ),
+    ],
+    ids=["no file", "ended as it is read", "denied", "another format"],
+)
+def test_a_state_that_cannot_be_read_leaves_the_refusal_as_it_is(
+    unsent, outside, read, said
+):
+    reads(unsent, "stat", read)
+    assert refusal(outside, outside) == (
+        f"(pid {outside}, comm '?'); read after the refusal: {said}"
+    )
+
+
+@pytest.mark.parametrize(
+    "read, said",
+    [
+        (lambda path: b"", "empty"),
+        (
+            raises(PermissionError(errno.EACCES, "a stand-in")),
+            "could not be read ([Errno 13] a stand-in)",
+        ),
+        (
+            raises(RuntimeError("a signal handler's\ntwo lines")),
+            "could not be read (a signal handler's two lines)",
+        ),
+    ],
+    ids=["empty", "denied", "any other error"],
+)
+def test_a_refusal_says_what_became_of_the_read_of_the_environment(
+    unsent, outside, read, said
+):
+    reads(unsent, "environ", read)
+    assert refusal(outside, outside).endswith(f", threads 1, environment {said}")
+
+
+def test_a_process_that_ends_between_the_two_reads_shows_its_state_and_the_error(
+    unsent, outside, tmp_path
+):
+    real = Path.read_bytes
+
+    def ends_first(path):
+        ends(outside, tmp_path)
+        return real(path)
+
+    reads(unsent, "environ", ends_first)
+    assert refusal(outside, outside).endswith(
+        ", threads 1, environment could not be read"
+        f" ([Errno 2] No such file or directory: '/proc/{outside}/environ')"
+    )
+
+
+@pytest.mark.parametrize(
+    "name, comm",
+    [
+        (b"a) Z 1 (b", "a) Z 1 (b"),
+        (b"a\nb", "a\nb"),
+    ],
+    ids=["brackets and spaces", "a line break"],
+)
+def test_a_name_of_any_kind_is_told_from_the_state(guard, tmp_path, name, comm):
+    """The kernel writes the name between brackets as the program has it, a
+    line break too, and the message is one line."""
+    script = os.fsencode(tmp_path) + b"/" + name
+    Path(os.fsdecode(script)).write_text("#!/bin/sh\nread line\n")
+    os.chmod(script, 0o755)
+    held = subprocess.Popen([script], stdin=subprocess.PIPE)
+    try:
+        until(lambda: guard.seen(held.pid)[1].startswith("state S, "))
+        with pytest.raises(KillRefused) as refused:
+            guard.refuse("a call", held.pid, "why")
+        message = str(refused.value)
+        assert message.endswith(
+            f"(pid {held.pid}, comm {comm!r}); read after the refusal: state S,"
+            f" parent {os.getpid()}, threads 1,"
+            " environment read, with the run's token"
+        )
+        assert len(message.splitlines()) == 1
+    finally:
+        held.communicate(timeout=10)
+
+
+def test_a_name_that_is_not_utf_8_is_shown_as_far_as_it_is(unsent, outside):
+    """The name is put into what is read, and no process has it."""
+    line = Path(f"/proc/{outside}/stat").read_bytes()
+    reads(unsent, "stat", lambda path: line.replace(b"(sleep)", b"(\xff) R)"))
+    said = refusal(outside, outside)
+    assert said.startswith(f"(pid {outside}, comm '\ufffd) R'); read after")
+    assert ", threads 1, environment read, " in said
+
+
 def inner_python(tmp_path, body, *args, **popen):
     """A Python that loads the guard from this folder, in a process of its
     own, and runs `body`."""
@@ -743,17 +990,8 @@ def looks(tmp_path, monkeypatch):
 
 
 def slow_to_show(folder, *environment):
-    """A command that reads as a sleeper does at its start, when the kernel
-    has named it `sleep` and not set up its environment, until `looks` saw it
-    so: its comm is `sleep` and its environ empty. Then it is a sleeper with
-    `environment`."""
-    script = folder / "sleep"
-    script.write_text(
-        f"#!/bin/sh\n{until_seen(folder, 'sleep')}\n"
-        f"export {shlex.join(environment)}\nexec /bin/sleep 120\n"
-    )
-    script.chmod(0o755)
-    return f"env -i {shlex.quote(str(script))}"
+    """A `late_sleeper` that waits until `looks` saw it so."""
+    return late_sleeper(folder, until_seen(folder, "sleep"), *environment)
 
 
 def started_by(monkeypatch, folder, command, **start):
