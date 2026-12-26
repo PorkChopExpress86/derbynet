@@ -48,13 +48,17 @@ those `--labels` name. A draft whose file changed after the lint read it is
 not written, nor a new one whose title an open issue has, so a rerun never
 makes the issue twice, nor any draft when GitHub, asked about each draft's
 number (`gh api repos/OWNER/NAME/issues/N`), names one a pull request or no
-issue. It exits 0 when every draft was written; other issues' findings are
+issue. An edit needs PATH.was, the live body the draft started from, which
+`plan/bin/issue-draft N PATH` saves: a draft with none is not written, nor one
+whose issue GitHub now holds with another body, and the difference is printed.
+Another session edited #854 and #855 while triage's drafts of them waited, and
+only a hand comparison kept those edits (triage retro, 2026-12-26). It exits 0 when every draft was written; other issues' findings are
 printed, not counted. #550's lead linted six follow-up drafts, a fix round
 edited two, and the lead filed them 25 min later: #607 and #609 went up with
 three mid-sentence colons and a path only #550's branch had, and plan-checks
 failed on every PR until the lead edited them (#550 retro).
 """
-import glob, json, os, re, subprocess, sys
+import difflib, glob, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # -I leaves this script's folder off sys.path.
@@ -150,6 +154,33 @@ def not_an_issue(n):
     if 'pull_request' in json.loads(done.stdout):
         return f'#{n} is a pull request'
     return None
+
+
+def text_of(body):
+    """`body` with the line ends and the last newline GitHub and `gh --jq`
+    change left out."""
+    return (body or '').replace('\r\n', '\n').rstrip('\n')
+
+
+def edited_since(n, path, body):
+    """Why draft `body` of issue n must not replace what GitHub holds now, or
+    None. A live body equal to the draft is an earlier run's own write."""
+    how = f'`plan/bin/issue-draft {n} {path}` saves it and keeps the draft'
+    try:
+        with open(path + '.was', encoding='utf-8') as f:
+            was = text_of(f.read())
+    except FileNotFoundError:
+        return f'no {path}.was, the live body the draft started from; {how}'
+    done = subprocess.run([GH, 'api', f'repos/{repo}/issues/{n}'], capture_output=True, text=True)
+    if done.returncode:
+        return f'gh api repos/{repo}/issues/{n} failed: {done.stderr.strip()}'
+    live = text_of(json.loads(done.stdout)['body'])
+    if live in (was, text_of(body)):
+        return None
+    diff = difflib.unified_diff(was.split('\n'), live.split('\n'), f'{path}.was',
+                                f'#{n} on GitHub', lineterm='')
+    return (f'its body on GitHub is not {path}.was, which the draft started from. Merge '
+            f'this into the draft; then {how}:\n' + '\n'.join(diff))
 
 
 if write:
@@ -582,6 +613,10 @@ for n, body in sorted(drafts.items()):
     if n == 0 and same_title:
         print(f'not written, #0: open issue #{same_title[0]} has the title {title!r}; '
               f'edit it with --file {same_title[0]}=PATH, or give another title')
+        unwritten += 1
+        continue
+    if n and (why := edited_since(n, paths[n], body)):
+        print(f'not written, #{n}: {why}')
         unwritten += 1
         continue
     if n == 0:

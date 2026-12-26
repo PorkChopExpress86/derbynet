@@ -1,0 +1,25 @@
+#!/bin/bash
+# Lists the open issues that triage has not read: those with none of the
+# state labels ready-for-agent, blocked, waiting-on-owner and needs-info.
+# Epics and the parity gate's own issue take no state, and are left out.
+#
+# Usage: plan/bin/untriaged
+#
+# Prints `#N TITLE [LABELS]`, oldest first, or `none untriaged`. Exits 0
+# either way, and 2 when gh fails or its list reaches the limit, since gh
+# drops the oldest past it with no warning (#613).
+set -euo pipefail
+GH=${GH:-gh}
+REPO=${REPO:-PorkChopExpress86/derbynet}
+LIMIT=500
+fail() { echo "untriaged: $*" >&2; exit 2; }
+issues=$("$GH" issue list --repo "$REPO" --state open --limit "$LIMIT" \
+  --json number,title,labels) || fail "gh issue list failed"
+[ "$(jq length <<<"$issues")" -lt "$LIMIT" ] ||
+  fail "gh issue list returned $LIMIT issues, its --limit, so it may leave out the oldest"
+jq -r '
+  [ sort_by(.number)[] | [.labels[].name] as $labels
+    | select($labels - ["ready-for-agent", "blocked", "waiting-on-owner", "needs-info",
+                        "kind:epic", "parity-gate"] == $labels)
+    | "#\(.number) \(.title) [\($labels | join(", "))]" ]
+  | if . == [] then "none untriaged" else .[] end' <<<"$issues"

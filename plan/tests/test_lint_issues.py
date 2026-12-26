@@ -62,8 +62,8 @@ FAKE_GH = '''import json, os, sys
 issues = {issues!r}
 # Issues an earlier `issue create` made, as GitHub keeps them: #700 on.
 log = os.environ.get('GH_WRITES', '')
-made = [w['argv'] for w in map(json.loads, open(log)) if w['argv'][1] == 'create'] \\
-    if os.path.exists(log) else []
+wrote = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
+made = [w['argv'] for w in wrote if w['argv'][1] == 'create']
 # The list GH_FULL names (`KIND:JSON_FIELDS`) returns its --limit less
 # GH_FULL_SHORT_BY items, as gh does once the repo holds more (#613).
 if sys.argv[2:3] == ['list'] and os.environ.get('GH_FULL') == \\
@@ -82,7 +82,11 @@ elif sys.argv[1] == 'api':
     if n in (5, 612):
         print(json.dumps({{'number': n, 'pull_request': {{}}}}))
     elif n in [i['number'] for i in issues] or 700 <= n < 700 + len(made):
-        print(json.dumps({{'number': n}}))
+        # The body as GitHub holds it now: an earlier `issue edit`'s, or
+        # GH_LIVE_BODY, another session's edit.
+        body = [i['body'] for i in issues if i['number'] == n] or ['']
+        body += [w['body'] for w in wrote if w['argv'][1:3] == ['edit', str(n)]]
+        print(json.dumps({{'number': n, 'body': os.environ.get('GH_LIVE_BODY', body[-1])}}))
     else:
         print('{{"message":"Not Found","status":"404"}}', end='')
         sys.exit('gh: Not Found (HTTP 404)')
@@ -162,6 +166,66 @@ class Write(Lint):
         log = self.tmp / 'writes.jsonl'
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
+    def draft_of_seven(self, body=TICKET, was=TICKET):
+        """A draft of #7 beside the live body it started from."""
+        draft = self.tmp / 'seven.md'
+        draft.write_text(body)
+        if was is not None:
+            (self.tmp / 'seven.md.was').write_text(was)
+        return draft
+
+    def write_seven(self, draft):
+        return subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
+                               '--write'], capture_output=True, text=True, env=self.env)
+
+    def test_an_edit_made_on_github_since_the_draft_started_is_not_overwritten(self):
+        """The other session edited #854 and #855 while triage's drafts of
+        them waited for the owner; only a hand comparison caught it."""
+        draft = self.draft_of_seven(TICKET + '\n\nSee #2.')
+        self.env['GH_LIVE_BODY'] = TICKET + '\n\nTheir line.'
+        done = self.write_seven(draft)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'not written, #7: its body on GitHub is not {draft}.was, which the '
+                      'draft started from', done.stdout)
+        self.assertIn('\n+Their line.\n', done.stdout)
+        self.assertIn(f'plan/bin/issue-draft 7 {draft}', done.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_draft_with_no_saved_start_is_not_written(self):
+        draft = self.draft_of_seven(was=None)
+        done = self.write_seven(draft)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'not written, #7: no {draft}.was', done.stdout)
+        self.assertIn(f'plan/bin/issue-draft 7 {draft}', done.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_rerun_of_a_write_that_went_through_is_no_conflict(self):
+        """gh may fail after GitHub made the edit, so a rerun is safe."""
+        draft = self.draft_of_seven(TICKET + '\n\nSee #2.')
+        for _ in range(2):
+            done = self.write_seven(draft)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_line_ends_and_a_last_newline_are_no_edit(self):
+        """GitHub's web editor saves CRLF, and `gh --jq .body` ends the file
+        with a newline the body lacks."""
+        draft = self.draft_of_seven(TICKET + '\n\nSee #2.', was=TICKET + '\n')
+        self.env['GH_LIVE_BODY'] = TICKET.replace('\n', '\r\n')
+        done = self.write_seven(draft)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_a_conflict_holds_back_its_own_draft_alone(self):
+        """#2's draft has no saved start; #7's is written."""
+        two = self.tmp / 'two.md'
+        two.write_text('Roadmap.')
+        done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'2={two}', '--file',
+                               f'7={self.draft_of_seven()}', '--write'],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('not written, #2: no ', done.stdout)
+        self.assertEqual([w['argv'][:3] for w in self.writes()], [['issue', 'edit', '7']])
+
     def test_a_clean_new_draft_is_created_with_its_title_and_labels(self):
         done = self.lint(TICKET, '--write', '--title', 'A follow-up',
                          '--labels', 'kind:ticket,ready-for-agent')
@@ -176,8 +240,7 @@ class Write(Lint):
             'body': TICKET}])
 
     def test_a_clean_draft_of_an_issue_edits_it(self):
-        draft = self.tmp / 'seven.md'
-        draft.write_text(TICKET + '\n\nSee #2.')
+        draft = self.draft_of_seven(TICKET + '\n\nSee #2.')
         done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
                                '--write'], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -209,8 +272,7 @@ class Write(Lint):
         gh.write_text(f'#!{sys.executable}\n' + FAKE_GH.format(issues=issues))
         gh.chmod(0o755)
         self.env['GH'] = str(gh)
-        draft = self.tmp / 'seven.md'
-        draft.write_text(TICKET)
+        draft = self.draft_of_seven()
         done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
                                '--write'], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -258,8 +320,7 @@ class Write(Lint):
 
     def test_an_edit_gh_fails_after_says_a_rerun_is_safe(self):
         self.env['GH_WRITE_FAILS'] = '1'
-        draft = self.tmp / 'seven.md'
-        draft.write_text(TICKET)
+        draft = self.draft_of_seven()
         done = subprocess.run([sys.executable, '-I', str(LINT), '--file', f'7={draft}',
                                '--write'], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -272,8 +333,7 @@ class Write(Lint):
         self.assertEqual(len(self.writes()), 1)
 
     def test_an_edit_beside_a_refused_new_draft_is_written(self):
-        seven = self.tmp / 'seven.md'
-        seven.write_text(TICKET)
+        seven = self.draft_of_seven()
         self.lint(TICKET, '--write', '--title', 'T')
         done = self.lint(TICKET, '--write', '--title', 'T', '--file', f'7={seven}')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
