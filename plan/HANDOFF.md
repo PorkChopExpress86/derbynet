@@ -30,7 +30,7 @@ The shell suites in `testing/` run against Django one by one as their endpoints 
 
 ## How the work is run
 
-These are the owner's standing rules. They are also stored as Claude memory files on the old machine (see the setup section).
+These are the owner's standing rules.
 
 - **Fork only.** All issues and PRs go to `PorkChopExpress86/derbynet`. Contacting upstream `jeffpiazza/derbynet` needs the owner's explicit approval.
 - **The PHP server is frozen.** No fixes under `website/` (D12). Defects are fixed only in Django, and #64 tracks them.
@@ -56,9 +56,8 @@ The repo carries the code and the plan. The items below live outside it and must
 ### Claude Code configuration (in `~/.claude/`, not in this repo)
 
 - `~/.claude/CLAUDE.md` holds a root-command rule: run root commands as `sudo -A <command>`, which asks for the password in a desktop popup, so none goes into chat.
-- Project memory lives in `~/.claude/projects/<project-path>/memory/`. It holds three notes: the git identity and push command, merge approval for each PR, and that a review finding counts as confirmed only once reproduced. All three are restated in this file. Copy the folder, or let them be relearned.
+- Project memory lives in `~/.claude/projects/<project-path>/memory/`. `MEMORY.md` there indexes it, and most notes are traps met on this machine and known flakes. Copy the folder, or let them be relearned.
 - The plugin `mattpocock-skills` is enabled in `~/.claude/settings.json`.
-- Optional: a notes vault at `/mnt/c/Users/Blake/vault/ClaudeMemory` is referenced from `~/.claude/CLAUDE.md`.
 
 ### Local state that does not need to move
 
