@@ -45,8 +45,9 @@ function set_send_parameters(sender) {
   if (!params.encodings || !params.encodings.length) return Promise.resolve();
   var codec = params.codecs && params.codecs.length ? params.codecs[0].mimeType : '';
   params.degradationPreference = 'maintain-framerate';
+  var bitrate = send_bitrate(size, codec);
   params.encodings.forEach(function (encoding) {
-    encoding.maxBitrate = send_bitrate(size, codec);
+    if (Number.isFinite(bitrate) && bitrate > 0) encoding.maxBitrate = bitrate;
   });
   return sender.setParameters(params);
 }
