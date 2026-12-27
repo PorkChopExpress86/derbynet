@@ -158,6 +158,201 @@ def test_each_page_set_from_the_picker_shows_in_the_thumbnail(
         scaled(page, "tv")
 
 
+def _renderer_rss_kb(page) -> int:
+    """Resident memory in kB of this page's WebKit renderer processes."""
+    import os
+
+    from ui.tests.browser.renderer_guard import renderers
+
+    before = getattr(page.renderer_guard, "before", set())
+    return sum(rss for pid, rss in renderers(os.getpid()).items() if pid not in before)
+
+
+def test_webkit_picker_memory_stays_level(
+    login, event, page_errors, thumbnail_aborts, browser_name
+):
+    """Acceptance (#893): in WebKit, the renderer's memory after 45 openings
+    of the page picker is at most 150 MB above that after 15."""
+    if browser_name != "webkit":
+        pytest.skip("WebKit renderer memory only")
+    page_errors.allow(ABORTED_POLL)
+    race_and_award(event)
+    steady_kiosk(event, "tv", name="Main")
+    page = open_dashboard(login("RaceCoordinator"))
+
+    rss_15 = 0
+    for i in range(1, 46):
+        tap(page, card(page, "tv").locator('[data-action="page"]'))
+        picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+        if i == 1:
+            expect(picker.locator("[data-page-choice] iframe")).to_have_count(
+                len(PAGES)
+            )
+        sheet(page, "kiosks").locator("[data-close]").click()
+        expect(sheet(page, "kiosks")).to_be_hidden()
+        if i == 15:
+            rss_15 = _renderer_rss_kb(page)
+
+    rss_45 = _renderer_rss_kb(page)
+    print(
+        f"WebKit RSS: after 15={rss_15 // 1000} MB, "
+        f"after 45={rss_45 // 1000} MB, "
+        f"delta={(rss_45 - rss_15) // 1000} MB"
+    )
+    assert rss_45 - rss_15 <= 150_000, (
+        f"WebKit renderer grew by {(rss_45 - rss_15) // 1000} MB "
+        f"(after 15: {rss_15 // 1000} MB, after 45: {rss_45 // 1000} MB)"
+    )
+
+
+def test_picker_thumbnails_update_after_race_change(
+    login, event, page_errors, thumbnail_aborts
+):
+    """Acceptance (#893): after a change in the race, the page picker's
+    reused thumbnail iframes show the updated state when it opens next,
+    and opening another sheet in between keeps the same iframes."""
+    page_errors.allow(ABORTED_POLL)
+    lane1, _ = race_and_award(event)
+    steady_kiosk(event, "tv", name="Main")
+    page = open_dashboard(login("RaceCoordinator"))
+
+    tap(page, card(page, "tv").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    now_racing = picker.locator('[data-page-choice="now-racing"]')
+    expect(
+        now_racing.locator("iframe").content_frame.locator(
+            '[data-lane="1"] [data-name]'
+        )
+    ).to_have_text(lane1["name"])
+    reused_frame = now_racing.locator("iframe").element_handle()
+    sheet(page, "kiosks").locator("[data-close]").click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    # Open a different sheet in between to ensure #kiosks-sheet-body swaps
+    # do not discard the persistent picker iframes.
+    tap(page, card(page, "tv").locator('[data-action="name"]'))
+    ready(page, sheet(page, "kiosks").locator("[data-name-sheet]"))
+    sheet(page, "kiosks").locator("[data-close]").click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    Racer.objects.filter(pk=lane1["racerid"]).update(
+        first_name="Updated", last_name="Racer"
+    )
+    run = polls.running(event)
+    updated_name = polls.current_racers(run, run.settings.name_style)[0]["name"]
+    assert updated_name != lane1["name"]
+
+    tap(page, card(page, "tv").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    expect(picker.locator('[data-page-choice="standings"]')).not_to_have_attribute(
+        "aria-current", "true"
+    )
+    with htmx_post(page, "/kiosks/page/"):
+        picker.locator('[data-page-choice="standings"]').click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    tap(page, card(page, "tv").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    expect(picker.locator('[data-page-choice="standings"]')).to_have_attribute(
+        "aria-current", "true"
+    )
+    expect(
+        now_racing.locator("iframe").content_frame.locator(
+            '[data-lane="1"] [data-name]'
+        )
+    ).to_have_text(updated_name)
+    # one read: verify the exact same <iframe> DOM node and document body were kept.
+    assert reused_frame.evaluate("el => el.isConnected")
+    reused_frame.evaluate("el => { el.contentDocument.body._kept = true; }")
+    sheet(page, "kiosks").locator("[data-close]").click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    # Reopening without a race change leaves unchanged frames untouched, and
+    # picking another page clears aria-current from the previous active page.
+    tap(page, card(page, "tv").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    # one read: unchanged iframe document body was not rewritten.
+    assert reused_frame.evaluate("el => el.contentDocument.body._kept === true")
+    with htmx_post(page, "/kiosks/page/"):
+        picker.locator('[data-page-choice="flag"]').click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    tap(page, card(page, "tv").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    expect(picker.locator('[data-page-choice="flag"]')).to_have_attribute(
+        "aria-current", "true"
+    )
+    expect(picker.locator('[data-page-choice="standings"]')).not_to_have_attribute(
+        "aria-current", re.compile(".*")
+    )
+
+
+def test_scenes_picker_reuses_iframes_and_updates(
+    login, event, page_errors, thumbnail_aborts
+):
+    """Acceptance (#893): the scenes page picker reuses its 15 thumbnail
+    iframes across openings, updates them after a race change, and keeps
+    them when another scene sheet opens in between."""
+    from kiosks.models import Scene, SceneKiosk
+
+    page_errors.allow(ABORTED_POLL)
+    lane1, _ = race_and_award(event)
+    scene = Scene.objects.create(event=event, name="Racing", sort_order=1)
+    SceneKiosk.objects.create(
+        event=event, scene=scene, kiosk_name="Main", page="kiosks/standings.kiosk"
+    )
+    page = login("RaceCoordinator")
+    page.goto(f"/kiosks/scenes/?scene={scene.pk}")
+
+    entry = page.locator('[data-entry="Main"]')
+    tap(page, entry.locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "scenes").locator("[data-page-sheet]"))
+    expect(sheet(page, "scenes").locator("h2")).to_have_text("Page for Main")
+    assert len(PAGES) == 15
+    expect(picker.locator("[data-page-choice] iframe")).to_have_count(len(PAGES))
+    expect(picker.locator('[data-page-choice="standings"]')).to_have_attribute(
+        "aria-current", "true"
+    )
+    now_racing = picker.locator('[data-page-choice="now-racing"]')
+    expect(
+        now_racing.locator("iframe").content_frame.locator(
+            '[data-lane="1"] [data-name]'
+        )
+    ).to_have_text(lane1["name"])
+    reused_frame = now_racing.locator("iframe").element_handle()
+    sheet(page, "scenes").locator("[data-close]").click()
+    expect(sheet(page, "scenes")).to_be_hidden()
+
+    tap(page, page.locator('[data-action="add-name"]'))
+    ready(page, sheet(page, "scenes").locator("[data-add-name-sheet]"))
+    sheet(page, "scenes").locator("[data-close]").click()
+    expect(sheet(page, "scenes")).to_be_hidden()
+
+    Racer.objects.filter(pk=lane1["racerid"]).update(
+        first_name="Scene", last_name="Updated"
+    )
+    run = polls.running(event)
+    updated_name = polls.current_racers(run, run.settings.name_style)[0]["name"]
+
+    tap(page, entry.locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "scenes").locator("[data-page-sheet]"))
+    expect(sheet(page, "scenes").locator("h2")).to_have_text("Page for Main")
+    assert len(PAGES) == 15
+    expect(picker.locator("[data-page-choice] iframe")).to_have_count(len(PAGES))
+    expect(
+        now_racing.locator("iframe").content_frame.locator(
+            '[data-lane="1"] [data-name]'
+        )
+    ).to_have_text(updated_name)
+    # one read: verify the exact same <iframe> DOM node was reused across openings.
+    assert reused_frame.evaluate("el => el.isConnected")
+
+
 def test_the_dashboard_at_each_size(login, event):
     """A card per page during a heat with an award revealed, for the D75
     screenshots: each thumbnail is scaled inside its card, and none makes a

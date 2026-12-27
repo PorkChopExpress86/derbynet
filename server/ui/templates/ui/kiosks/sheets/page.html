@@ -1,5 +1,5 @@
 {% load ui %}{# The page picker (#46): tap a page and the kiosk shows it. Each page has a thumbnail of that page as this kiosk would show it, with no parameters (#237). #}
-<div x-data x-init="kioskSheet.show('Page for {{ label|escapejs }}')" data-page-sheet>
+<div x-data x-init="kioskSheet.show('Page for {{ label|escapejs }}')" data-page-sheet data-sheet-title="Page for {{ label|escapejs }}">
   <form hx-post="{% url 'kiosks-page' %}" hx-target="#kiosks-sheet-body" hx-swap="innerHTML" hx-include="this" hx-sync="#kiosk-board:replace">
     <input type="hidden" name="address" value="{{ kiosk.address }}">
     <p class="mb-3 text-sm text-ink-muted">The kiosk shows the page you tap at its next check-in. A page given by hand turns the scene off.</p>

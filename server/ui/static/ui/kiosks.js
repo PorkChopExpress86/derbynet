@@ -7,8 +7,10 @@
 function kioskSheetOf(name, store) {
   return {
     open(title, ev) {
+      document.getElementById(`${name}-page-picker`).hidden = true;
       const body = document.getElementById(`${name}-sheet-body`);
-      if (body) body.innerHTML = '<p class="py-6 text-center text-ink-muted">Loading…</p>';
+      body.hidden = false;
+      body.innerHTML = '<p class="py-6 text-center text-ink-muted">Loading…</p>';
       Alpine.store(store).title = title;
       Alpine.store('ui').open(name, ev);
     },
@@ -150,11 +152,77 @@ document.addEventListener('alpine:init', () => {
   }));
 });
 
+// Keep each sheet's 15 page-picker iframes alive across openings so WebKit
+// reuses their frame state rather than leaking on every open (#893).
+const pickerFrameHtml = new WeakMap();
+
+function reusePagePicker(existing, incoming) {
+  for (const src of incoming.querySelectorAll('input[type="hidden"]')) {
+    existing.querySelector(`input[type="hidden"][name="${CSS.escape(src.name)}"]`).value = src.value;
+  }
+  for (const src of incoming.querySelectorAll('[data-page-choice]')) {
+    const key = src.getAttribute('data-page-choice');
+    const dst = existing.querySelector(`[data-page-choice="${CSS.escape(key)}"]`);
+    dst.className = src.className;
+    if (src.hasAttribute('aria-current')) {
+      dst.setAttribute('aria-current', src.getAttribute('aria-current'));
+    } else {
+      dst.removeAttribute('aria-current');
+    }
+    const srcFrame = src.querySelector('iframe');
+    const dstFrame = dst.querySelector('iframe');
+    if (dstFrame) {
+      const html = srcFrame.getAttribute('srcdoc') || '';
+      const prev = pickerFrameHtml.has(dstFrame)
+        ? pickerFrameHtml.get(dstFrame)
+        : dstFrame.getAttribute('srcdoc');
+      if (html === prev) continue;
+      pickerFrameHtml.set(dstFrame, html);
+      const doc = dstFrame.contentDocument;
+      doc.open();
+      doc.write(html);
+      doc.close();
+    }
+  }
+}
+
+document.addEventListener('htmx:beforeSwap', (e) => {
+  const target = e.detail.target;
+  const pickers = {
+    'kiosks-sheet-body': { pickerId: 'kiosks-page-picker', sheet: window.kioskSheet },
+    'scenes-sheet-body': { pickerId: 'scenes-page-picker', sheet: window.sceneSheet },
+  };
+  const spec = pickers[target.id];
+  if (!spec) return;
+  const picker = document.getElementById(spec.pickerId);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = e.detail.serverResponse;
+  const incoming = tpl.content.querySelector('[data-page-sheet]');
+  if (!incoming) return;
+
+  e.detail.shouldSwap = false;
+  const existing = picker.querySelector('[data-page-sheet]');
+  if (!existing) {
+    picker.appendChild(tpl.content);
+    htmx.process(picker);
+  } else {
+    reusePagePicker(existing, incoming);
+  }
+  spec.sheet.show(incoming.dataset.sheetTitle);
+  target.hidden = true;
+  target.innerHTML = '';
+  picker.hidden = false;
+});
+
 // A sheet's body arrives after the sheet opens, so move the focus to its
 // first field once it does.
 document.addEventListener('htmx:afterSwap', (e) => {
-  const id = e.detail.target && e.detail.target.id;
+  const id = e.detail.target.id;
   if (id === 'kiosks-sheet-body' || id === 'scenes-sheet-body') {
+    document.getElementById(
+      id === 'kiosks-sheet-body' ? 'kiosks-page-picker' : 'scenes-page-picker'
+    ).hidden = true;
+    e.detail.target.hidden = false;
     const first = e.detail.target.querySelector('[data-autofocus]');
     if (first) first.focus();
   }
