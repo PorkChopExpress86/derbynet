@@ -349,8 +349,14 @@ def test_a_config_dir_it_cannot_write_keeps_the_key_it_holds(tmp_path):
 
 def test_static_root_comes_from_the_environment(load_settings, tmp_path):
     assert load_settings()["STATIC_ROOT"] is None
+    assert "STORAGES" not in load_settings()
     root = str(tmp_path / "static")
-    assert load_settings(DERBYNET_STATIC_ROOT=root)["STATIC_ROOT"] == root
+    loaded = load_settings(DERBYNET_STATIC_ROOT=root)
+    assert loaded["STATIC_ROOT"] == root
+    assert (
+        loaded["STORAGES"]["staticfiles"]["BACKEND"]
+        == "derbynet.staticfiles.VersionedStaticFilesStorage"
+    )
 
 
 @pytest.mark.parametrize(

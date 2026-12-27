@@ -1570,6 +1570,8 @@ def run_readme_develop(
     *also: str,
     started: bool = False,
     script: Path = CHECKS,
+    silence: float = 55,
+    outer: float = 600,
     **env: str,
 ) -> subprocess.CompletedProcess | subprocess.Popen:
     """checks.sh readme-develop with a docker that keeps the README's
@@ -1587,10 +1589,8 @@ def run_readme_develop(
     also holds the headings from before each edit in another place.
     Each docker call's folder, project name, port and arguments go to
     docker.log.  With `started`, the run goes on in the background, in a
-    process group of its own."""
-    # A cleanup that waits out its own limit for `up`, which here ends at
-    # once, runs into this one, in seconds.
-    limit = 55
+    process group of its own.  Otherwise it ends if no watched file grows for
+    `silence` seconds or after `outer` seconds overall (#911)."""
     project, bin_dir = tmp_path / "project", tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     log = tmp_path / "docker.log"
@@ -1621,7 +1621,7 @@ case "$*" in
     [ -z "${{REWORDED:-}}" ] ||
         sed -i s/Set-up.checks/Checks/ server/ui/templates/ui/setup/page.html
     page=server/ui/templates/ui/setup/page.html
-    while [ -e "$P/container" ] && [ "$SECONDS" -lt {limit - 5} ]; do
+    while [ -e "$P/container" ] && [ "$SECONDS" -lt {int(outer)} ]; do
         if [ ! -e "$P/reloaded" ] && ! cmp -s "$page" "$P/page.html"; then
             echo "reloading page.html"; echo '"GET / HTTP/1.1" 200'
             touch "$P/reloaded"
@@ -1653,7 +1653,24 @@ case "$*" in
   "run --rm "*" --entrypoint bash "*)
     [ -e "$P/container" ] || exit 125
     while [ "$#" -gt 0 ] && [ "$1" != -c ]; do shift; done
-    shift; exec bash -c "$@" ;;
+    shift
+    if [ "$#" -eq 7 ]; then
+        # develop_loads passes: script, bash, url, loads ($4), holds ($5), lacks, secs
+        stage=""
+        case "$4:$5" in
+            "40:Set-up checks, edited<") stage="page.html edited" ;;
+            "40:Set-up checks<") stage="page.html back" ;;
+            "40:Create or open an event, edited<") stage="state.py edited" ;;
+            "40:Create or open an event<") stage="state.py back" ;;
+        esac
+        if [ "$4" = 1 ] && [ -n "${{NEVER:-}}${{ELSEWHERE:-}}" ]; then
+            set -- "$1" "$2" "$3" "$4" "$5" "$6" {int(outer)}
+        elif [ -n "$stage" ] && [ -n "${{NEVER:-}}" ] \
+            && [ "$stage" != "$NEVER" ] && [ -z "${{ELSEWHERE:-}}" ]; then
+            set -- "$1" "$2" "$3" "$4" "$5" "$6" {int(outer)}
+        fi
+    fi
+    exec bash -c "$@" ;;
 esac
 """
     )
@@ -1710,7 +1727,7 @@ touch {project}/quiet
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "RUNNER_TEMP": str(tmp_path),
         "DERBYNET_TEST_PREFIX": "t833a",
-        "DEVELOP_SECONDS": "60",
+        "DEVELOP_SECONDS": str(int(outer)),
         **env,
     }
     command = [str(script), "readme-develop", *also]
@@ -1719,8 +1736,37 @@ touch {project}/quiet
             return subprocess.Popen(
                 command, stdout=out, stderr=out, env=env, start_new_session=True
             )
-    return subprocess.run(
-        command, capture_output=True, text=True, env=env, timeout=limit
+    out_path = tmp_path / "stdout.log"
+    err_path = tmp_path / "stderr.log"
+    watched = (log, tmp_path / "loads", out_path, err_path)
+    with out_path.open("w") as out_f, err_path.open("w") as err_f:
+        proc = subprocess.Popen(
+            command, stdout=out_f, stderr=err_f, env=env, start_new_session=True
+        )
+        start = last_progress = time.monotonic()
+        last_sizes = tuple(f.stat().st_size if f.exists() else 0 for f in watched)
+        while proc.poll() is None:
+            now = time.monotonic()
+            sizes = tuple(f.stat().st_size if f.exists() else 0 for f in watched)
+            if sizes != last_sizes:
+                last_sizes = sizes
+                last_progress = now
+            elif now - last_progress >= silence or now - start >= outer:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=5)
+                limit_hit = silence if now - last_progress >= silence else outer
+                raise subprocess.TimeoutExpired(
+                    command,
+                    limit_hit,
+                    output=out_path.read_text(),
+                    stderr=err_path.read_text(),
+                )
+            time.sleep(0.1)
+    return subprocess.CompletedProcess(
+        command, proc.returncode, out_path.read_text(), err_path.read_text()
     )
 
 
@@ -1827,7 +1873,6 @@ def test_readme_develop_waits_until_docker_names_the_port(tmp_path):
         GITHUB_ACTIONS="",
         ADDRESS="http://localhost:4321/",
         PORT_FAILS="1",
-        DEVELOP_SECONDS="30",
     )
     assert (tmp_path / "asked").exists()
     assert done.returncode == 0, done.stderr
@@ -1850,7 +1895,7 @@ def test_readme_develop_fails_when_an_edit_never_shows(tmp_path, stale, workers)
         done.stderr,
         re.M,
     ), done.stderr
-    assert re.search("^[0-3] of 40 loads in a row, after 1", done.stdout, re.M)
+    assert re.search(r"^[0-3] of 40 loads in a row, after \d+ s$", done.stdout, re.M)
     assert done.stderr.startswith("a build step\nreloading page.html\nFAILED: ")
 
 
@@ -1870,7 +1915,7 @@ def test_readme_develop_fails_when_a_file_put_back_never_shows(
         done.stderr,
         re.M,
     ), done.stderr
-    assert re.search("^[0-3] of 40 loads in a row, after 1", done.stdout, re.M)
+    assert re.search(r"^[0-3] of 40 loads in a row, after \d+ s$", done.stdout, re.M)
 
 
 def test_readme_develop_fails_on_a_page_that_shows_the_edit_and_the_old_text(tmp_path):
@@ -2094,6 +2139,32 @@ def test_the_run_after_a_killed_readme_develop_refuses_what_it_left(tmp_path):
     ), done.stderr
     assert readme_calls(tmp_path) == calls
     assert left_by(tmp_path) == ["container", "volume", "network"]
+
+
+@pytest.mark.parametrize(
+    ("body", "limits"),
+    [
+        ("/bin/sleep 60", {"silence": 1, "outer": 10}),
+        (
+            "for _ in $(seq 100); do echo tick; /bin/sleep 0.1; done",
+            {"silence": 5, "outer": 1},
+        ),
+    ],
+    ids=["silent", "noisy"],
+)
+def test_run_readme_develop_ends_a_hung_check_and_leaves_no_process(
+    tmp_path, body, limits
+):
+    """A check that falls silent or keeps printing past the outer limit is
+    ended and leaves no child process behind (#911)."""
+    script = tmp_path / "hang.sh"
+    child_pid = tmp_path / "child.pid"
+    script.write_text(f"#!/bin/bash\n/bin/sleep 60 &\necho $! > {child_pid}\n{body}\n")
+    script.chmod(0o755)
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_readme_develop(tmp_path, script=script, **limits)
+    pid = int(child_pid.read_text())
+    wait_until(lambda: not Path(f"/proc/{pid}").exists(), "child exit")
 
 
 # The tools checks.sh may run on the host.  D146 names docker, bash, git
