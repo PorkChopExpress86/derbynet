@@ -32,6 +32,7 @@ from playwright.sync_api import expect
 
 from core.models import RaceSettings
 from ui.tests.browser.test_replay import (
+    TIMER_EARLY_MS,
     fast_replays,
     open_replay,
     proceed,
@@ -903,9 +904,9 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
     the post-roll plus 2 s after the finish.
 
     Slack: the window's ends are sums of the clip's own times, so they are
-    asserted exactly. Recording stops at the page's timer, which fires no
-    sooner than it is due, and the bound gives it `slack_ms` (1000 ms) late,
-    as test_replay.py's
+    asserted exactly. Recording stops at the page's timer, which can fire up
+    to `TIMER_EARLY_MS` (1 ms) early, and the bound gives it `slack_ms`
+    (1000 ms) late, as test_replay.py's
     `test_race_starts_times_out_and_the_late_replay_is_ignored` gives its
     timer."""
     pre_roll_ms, post_roll_ms, slack_ms = 1000, 1000, 1000
@@ -944,7 +945,11 @@ def test_a_livestream_heat_replays_its_window_the_delay_later(
     assert clip["start"] == clip["race_start"] - pre_roll_ms + delay_ms, clip
     assert clip["end"] == clip["finish"] + post_roll_ms + delay_ms, clip
     stopped = clip["stopped_at"] - clip["finish"]
-    assert post_roll_ms + delay_ms <= stopped < post_roll_ms + delay_ms + slack_ms
+    assert (
+        post_roll_ms + delay_ms - TIMER_EARLY_MS
+        <= stopped
+        < post_roll_ms + delay_ms + slack_ms
+    )
     assert clip["frames"] > 0, clip
 
 
@@ -1010,8 +1015,8 @@ def test_the_race_starts_timeout_from_a_livestream_waits_the_delay_too(
 
     `LONGEST_HEAT_MS` is cut to 2000 ms, so the replay comes
     `2000 + 500 + 2000 = 4500 ms` after the RACE_STARTS call. Slack: the
-    page's timer fires no sooner than it is due, and the bound gives it
-    `slack_ms` (1000 ms) late, as test_replay.py's
+    page's timer can fire up to `TIMER_EARLY_MS` (1 ms) early, and the bound
+    gives it `slack_ms` (1000 ms) late, as test_replay.py's
     `test_race_starts_times_out_and_the_late_replay_is_ignored` gives its
     own. The 3000 ms longest clip cuts the start,
     which without the cut would be the 2000 ms pre-roll before RACE_STARTS
@@ -1044,7 +1049,11 @@ def test_the_race_starts_timeout_from_a_livestream_waits_the_delay_too(
     )
     assert clip["root"] == "Wolves_Round1_Heat02"
     waited = clip["finish"] - before
-    assert 2000 + 500 + delay_ms <= waited < 2000 + 500 + delay_ms + slack_ms
+    assert (
+        2000 + 500 + delay_ms - TIMER_EARLY_MS
+        <= waited
+        < 2000 + 500 + delay_ms + slack_ms
+    )
     assert clip["end"] == clip["finish"] + 500 + delay_ms, clip
     assert clip["start"] == clip["end"] - 3000, clip
     assert clip["start"] > clip["race_start"] - 2000 + delay_ms, clip
