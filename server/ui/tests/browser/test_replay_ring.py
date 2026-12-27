@@ -13,6 +13,7 @@
   per pixel per frame of the stream (D158).
 """
 
+import time
 from contextlib import nullcontext
 from itertools import pairwise
 
@@ -36,9 +37,9 @@ pytestmark = pytest.mark.chromium_only(
 FAKE_CAMERA = "--use-fake-device-for-media-stream=device-count=2"
 LONGEST_MS = 12000
 KEYFRAME_MS = 1000
-# The slowest a loaded machine decodes 1920x1080, and the slack past it.
-DECODE_FPS_LOADED = 5
-PLAYBACK_SLACK_MS = 5000
+# How long playback may go without decoding a frame, and its outer limit.
+DECODE_STALL_S = 30
+PLAYBACK_TIMEOUT_S = 300
 # How much later than on an idle machine the ring may be due to drop a group.
 RING_SLACK_MS = 30000
 
@@ -76,10 +77,11 @@ def ring_holds(page, ms, timeout=30000):
 
 # Keeps, for each VideoEncoder the page makes, what went through it: in
 # `asked`, for each time it was set up, the size it was set up for and each
-# frame it was given: the frame's time in us, and whether it was asked to be
-# a keyframe; in `chunks`, the time in ms and the type of each chunk it gave,
-# with the ring's oldest chunk once the ring had that one; and in `ring`, the
-# page's ring at the first.
+# frame it was given: the frame's time in us, whether it was asked to be
+# a keyframe, and the performance.now() time it was given; in `chunks`, the
+# time in ms, the type, and the performance.now() time of each chunk it
+# gave, with the ring's oldest chunk once the ring had that one; and in
+# `ring`, the page's ring at the first.
 RECORD_ENCODING = """(() => {
   window.__encoders = [];
   window.__ring_encoders = () => window.__encoders.filter((e) => e.ring === g_recorder);
@@ -91,6 +93,7 @@ RECORD_ENCODING = """(() => {
         init.output(chunk, metadata);
         seen.ring = seen.ring || g_recorder;
         seen.chunks.push({ms: chunk.timestamp / 1000, key: chunk.type == 'key',
+                          at: performance.now(),
                           oldest: g_recorder && g_recorder.oldest()});
       }});
       this.seen = seen;
@@ -102,7 +105,8 @@ RECORD_ENCODING = """(() => {
     }
     encode(frame, options) {
       this.seen.asked.at(-1).frames.push(
-        {us: frame.timestamp, key: Boolean(options && options.keyFrame)});
+        {us: frame.timestamp, key: Boolean(options && options.keyFrame),
+         at: performance.now()});
       super.encode(frame, options);
     }
   };
@@ -232,29 +236,27 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     the clip is as long as the heat the page counted, the pre-roll and the
     post-roll together, up to the longest clip.
 
-    The clip shows the finish, and RACE_STARTS unless the longest clip cut
-    it off, however many frames a loaded machine skips (#845). So its first
-    frame comes less than the 1 s pre-roll after its start, and its last
-    less than the 1 s post-roll before its end. There a busy page stops its
-    ring before it reads the frames that waited, and a slow encoder still
-    holds the last ones when the clip plays. The test named above holds
-    both to 250 ms. The page must not stop its ring before the end, with
-    1 ms of slack for its timer.
+    The clip shows the frames the encoder had given when playback started
+    (`g_last_clip.played_at`) between the clip's `start` and `end`, so its
+    first frame, last frame and frame count match those chunks, however many
+    frames a loaded machine skips or holds in its encoder (#915). Each frame's
+    timestamp is less than 1000 ms before the moment the encoder was given
+    it (#912). The page must not stop its ring before the end, with 1 ms of
+    slack for its timer.
 
     Its playback decodes at most DECODE_AHEAD frames ahead of the one it
     shows, so the page holds DECODE_AHEAD decoded frames at most, and
     none once the replay is done (#665).
 
     The ring holds 1250 ms before RACE_STARTS is sent, the pre-roll and
-    the poll's 250 ms. The replay is done once its one showing at 100% has
-    played and its frames are decoded, whichever takes longer: the clip's
-    `end - start` ms, or its frames and the keyframe group before them
-    (`frames + 60`) at `DECODE_FPS_LOADED`: a loaded machine decodes
-    1920x1080 at whatever its load leaves, so it is half the slowest rate
-    measured under load (#665's PR body gives the runs). The bound is the
-    longer plus `PLAYBACK_SLACK_MS`."""
+    the poll's 250 ms. Playback runs until `g_last_clip.ring === null`,
+    failing if no frame is decoded for `DECODE_STALL_S` (30 s, over ten
+    times the longest decode gap seen under load in #915) or if more frames
+    are decoded than the encoder gave, with an outer limit of
+    `PLAYBACK_TIMEOUT_S` (300 s)."""
     fast_replays(event)
     page = login("RaceCoordinator")
+    page.add_init_script(RECORD_ENCODING)
     page.add_init_script(COUNT_DECODED_FRAMES)
     open_at_1080p60(page)
     ring_holds(page, 1250)
@@ -299,15 +301,43 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     assert clip["start"] == max(clip["race_start"] - 1000, clip["end"] - LONGEST_MS)
     playing_ms = clip["end"] - clip["start"]
     assert playing_ms == pytest.approx(min(heard_ms + 2000, LONGEST_MS)), clip
-    assert 0 <= clip["first"] - clip["start"] < 1000, clip
-    assert 0 <= clip["end"] - clip["last"] < 1000, clip
+    record = ring_record(page)
+    frames = [f for setup in record["asked"] for f in setup["frames"]]
+    assert frames, record["asked"]
+    assert all(f["at"] - f["us"] / 1000 < 1000 for f in frames), frames[-3:]
+    chunks = record["chunks"]
+    expected = [
+        c["ms"]
+        for c in chunks
+        if c["at"] <= clip["played_at"] and clip["start"] <= c["ms"] <= clip["end"]
+    ]
+    assert expected, (clip, chunks[-3:])
+    assert clip["frames"] == len(expected), (clip, len(expected))
+    assert clip["first"] == expected[0], (clip, expected[:3])
+    assert clip["last"] == expected[-1], (clip, expected[-3:])
     assert seen["stops"] and min(seen["stops"]) > clip["end"] - 1, (seen, clip)
 
-    decoding_ms = (clip["frames"] + 60) / DECODE_FPS_LOADED * 1000
-    page.wait_for_function(
-        "g_last_clip.ring === null",
-        timeout=max(playing_ms, decoding_ms) + PLAYBACK_SLACK_MS,
-    )
+    deadline = time.monotonic() + PLAYBACK_TIMEOUT_S
+    last_total = -1
+    while time.monotonic() < deadline:
+        wait_ms = min(DECODE_STALL_S, max(0.001, deadline - time.monotonic())) * 1000
+        page.wait_for_function(
+            "([prev, limit]) => g_last_clip.ring === null"
+            " || window.__decoded.total > prev"
+            " || window.__decoded.total > limit",
+            arg=[last_total, len(chunks)],
+            timeout=wait_ms,
+        )
+        # one read: wait_for_function just saw done, a decoded frame, or overflow
+        state = page.evaluate(
+            "({done: g_last_clip.ring === null, total: window.__decoded.total})"
+        )
+        if state["done"]:
+            break
+        assert state["total"] <= len(chunks), (state, len(chunks))
+        last_total = state["total"]
+    else:
+        raise AssertionError(f"playback did not finish within {PLAYBACK_TIMEOUT_S} s")
     # one read: the replay is done, so no decoder is left to add a frame
     decoded = page.evaluate("window.__decoded")
     # one read: the ring's constant
