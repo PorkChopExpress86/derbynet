@@ -174,7 +174,7 @@
   };
 
   function interval(poll) {
-    return streamOpen && poll.notices ? Math.max(poll.ms, STRETCH_MS) : poll.ms;
+    return streamOpen && poll.notices ? STRETCH_MS : poll.ms;
   }
 
   function queue(poll, ms) {
@@ -192,10 +192,6 @@
     if (Kiosk.paused) {
       queue(poll, interval(poll));
       return;
-    }
-    if (poll.mode === 'after') {
-      clearTimeout(poll.timer);
-      poll.stretched = false;
     }
     poll.busy = true;
     var finish = function (ms) {
