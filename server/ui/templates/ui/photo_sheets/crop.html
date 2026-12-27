@@ -5,6 +5,8 @@
       <img x-ref="image" src="{{ work_url }}" alt="{{ alt }}" class="block max-w-full" data-crop-image>
     </div>
     <input type="hidden" name="left" x-ref="left"><input type="hidden" name="top" x-ref="top"><input type="hidden" name="right" x-ref="right"><input type="hidden" name="bottom" x-ref="bottom"><input type="hidden" name="original_width" x-ref="width"><input type="hidden" name="original_height" x-ref="height">
+    <p x-show="!ready && !failed" class="text-sm text-ink-muted" data-crop-loading>Loading the crop box…</p>
+    <template x-if="failed"><p role="alert" class="text-sm font-medium text-danger-ink" data-crop-error>The crop box did not load. Close this and try again.</p></template>
     <div class="flex gap-2">
       <button type="button" hx-post="{{ rotate_left_url }}" hx-target="#{{ body }}" hx-swap="innerHTML" class="min-h-11 flex-1 rounded-xl border border-line px-3 font-semibold" data-action="rotate-left">Turn left</button>
       <button type="button" hx-post="{{ rotate_right_url }}" hx-target="#{{ body }}" hx-swap="innerHTML" class="min-h-11 flex-1 rounded-xl border border-line px-3 font-semibold" data-action="rotate-right">Turn right</button>

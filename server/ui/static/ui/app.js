@@ -30,13 +30,16 @@ window.derbynet = {
       const existing = document.querySelector(`script[src="${src}"]`);
       if (existing) {
         if (existing.dataset.loaded) resolve();
-        else existing.addEventListener('load', resolve);
+        else {
+          existing.addEventListener('load', resolve, { once: true });
+          existing.addEventListener('error', reject, { once: true });
+        }
         return;
       }
       const script = document.createElement('script');
       script.src = src;
       script.addEventListener('load', () => { script.dataset.loaded = '1'; resolve(); });
-      script.addEventListener('error', reject);
+      script.addEventListener('error', (err) => { script.remove(); reject(err); });
       document.head.append(script);
     });
   },

@@ -18,11 +18,23 @@ window.photoSheets = {
   },
 
   loadStyle(href) {
-    if (document.querySelector(`link[href="${href}"]`)) return;
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = href;
-    document.head.append(link);
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`link[rel="stylesheet"][href="${href}"]`);
+      if (existing) {
+        if (existing.dataset.loaded) resolve();
+        else {
+          existing.addEventListener('load', resolve, { once: true });
+          existing.addEventListener('error', reject, { once: true });
+        }
+        return;
+      }
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      link.addEventListener('load', () => { link.dataset.loaded = '1'; resolve(); });
+      link.addEventListener('error', (err) => { link.remove(); reject(err); });
+      document.head.append(link);
+    });
   },
 
   // A sheet body names itself when it arrives, and opens the page's sheet
@@ -94,11 +106,18 @@ document.addEventListener('alpine:init', () => {
     busy: false,
     preview: '',
     summary: '',
+    pickId: 0,
 
     init() {
-      this.$watch('$store.ui.sheet', (sheet) => { if (sheet === null) this.stop(); });
+      this.$watch('$store.ui.sheet', (sheet) => {
+        if (sheet === null) {
+          this.pickId += 1;
+          this.stop();
+        }
+      });
     },
     destroy() {
+      this.pickId += 1;
       this.stop();
       URL.revokeObjectURL(this.preview);
     },
@@ -116,15 +135,23 @@ document.addEventListener('alpine:init', () => {
       this.ready = true;
     },
 
+    async take(source, name, original) {
+      const id = ++this.pickId;
+      this.ready = false;
+      try {
+        const scaled = await photoSheets.downscale(source, name);
+        if (id !== this.pickId || !this.$refs.upload || !this.$refs.upload.isConnected) return;
+        await this.use(scaled, original);
+      } catch (e) {
+        if (id !== this.pickId) return;
+        derbynet.toast('That photo could not be read. Try another one.');
+      }
+    },
+
     async picked(ev) {
       const file = ev.target.files && ev.target.files[0];
       if (!file) return;
-      this.ready = false;
-      try {
-        await this.use(await photoSheets.downscale(file, file.name), file.size);
-      } catch (e) {
-        derbynet.toast('That photo could not be read. Try another one.');
-      }
+      await this.take(file, file.name, file.size);
     },
 
     async start() {
@@ -156,7 +183,7 @@ document.addEventListener('alpine:init', () => {
 
     async capture() {
       if (!this.live) return;
-      await this.use(await photoSheets.downscale(this.$refs.video, 'camera'), 0);
+      await this.take(this.$refs.video, 'camera', 0);
     },
   }));
 
@@ -164,11 +191,14 @@ document.addEventListener('alpine:init', () => {
   // fields as it moves, in pixels of the work render the sheet shows.
   Alpine.data('photoCrop', () => ({
     ready: false,
+    failed: false,
     cropper: null,
 
     init() {
-      photoSheets.loadStyle(photoSheets.asset('cropperCss'));
-      derbynet.loadScript(photoSheets.asset('cropperJs')).then(() => {
+      Promise.all([
+        photoSheets.loadStyle(photoSheets.asset('cropperCss')),
+        derbynet.loadScript(photoSheets.asset('cropperJs')),
+      ]).then(() => {
         const image = this.$refs.image;
         const begin = () => {
           // The sheet may have moved on while Cropper.js loaded.
@@ -190,6 +220,9 @@ document.addEventListener('alpine:init', () => {
         };
         if (image.complete && image.naturalWidth) begin();
         else image.addEventListener('load', begin, { once: true });
+      }).catch(() => {
+        if (!this.$refs.image || !this.$refs.image.isConnected) return;
+        this.failed = true;
       });
     },
     destroy() {

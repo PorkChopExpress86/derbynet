@@ -732,3 +732,270 @@ def test_screenshots_and_accessibility(login, event, folders):
     photos_loaded(page)
     shoot(page, "photos-crop-sheet", full_page=False)
     assert_accessible(page)
+
+
+# ----- #866: crop box loading and failure recovery ----------------------------------
+
+
+def test_crop_stays_disabled_until_cropper_css_loads(login, event, folders):
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    [photo] = placeholders(folders / "racers", [("Scouts1", "Racer")])
+    Racer.objects.filter(pk=racer.pk).update(headshot=photo.name)
+    page = open_photos(login("RaceCrew"))
+
+    held = []
+    holding = True
+
+    def hold_css(route):
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/cropper*.css*", hold_css)
+    card(page, racer).get_by_role(
+        "button", name="Crop the photo of Scouts1 Racer"
+    ).click()
+    crop_sheet = sheet(page).locator("[data-crop-sheet]")
+    expect(crop_sheet).to_be_visible()
+    expect(crop_sheet.locator("[data-crop-loading]")).to_have_text(
+        "Loading the crop box…"
+    )
+    expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_disabled()
+    expect(crop_sheet.locator(".cropper-crop-box")).to_have_count(0)
+    assert_accessible(page)
+
+    holding = False
+    for route in held:
+        route.continue_()
+    page.unroute("**/cropper*.css*", hold_css)
+    expect(crop_sheet.locator(".cropper-crop-box")).to_be_visible()
+    expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
+    expect(crop_sheet.locator("[data-crop-loading]")).to_be_hidden()
+
+
+@pytest.mark.parametrize("pattern", ["**/cropper*.css*", "**/cropper*.js*"])
+def test_crop_sheet_recovers_after_cropper_asset_fails(
+    login, event, folders, page_errors, pattern
+):
+    for err in (
+        FAILED_UPLOAD,
+        r"^static 503: .*/cropper-1\.6\.2\.min\.(css|js)$",
+        r"^request failed: .*/cropper-1\.6\.2\.min\.(css|js) ",
+    ):
+        page_errors.allow(err)
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    [photo] = placeholders(folders / "racers", [("Scouts1", "Racer")])
+    Racer.objects.filter(pk=racer.pk).update(headshot=photo.name)
+    page = open_photos(login("RaceCrew"))
+
+    failed_once = False
+
+    def fail_first(route):
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            route.fulfill(status=503, body="")
+            return
+        route.continue_()
+
+    page.route(pattern, fail_first)
+    card(page, racer).get_by_role(
+        "button", name="Crop the photo of Scouts1 Racer"
+    ).click()
+    crop_sheet = sheet(page).locator("[data-crop-sheet]")
+    alert = crop_sheet.get_by_role("alert")
+    expect(alert).to_have_text("The crop box did not load. Close this and try again.")
+    expect(crop_sheet.locator("[data-crop-loading]")).to_be_hidden()
+    expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_disabled()
+    expect(crop_sheet.get_by_role("button", name="Turn left")).to_be_enabled()
+    expect(crop_sheet.get_by_role("button", name="Turn right")).to_be_enabled()
+    expect(crop_sheet.get_by_role("button", name="Done")).to_be_enabled()
+    expect(crop_sheet.get_by_role("button", name="Delete photo…")).to_be_enabled()
+    assert_accessible(page)
+
+    crop_sheet.get_by_role("button", name="Done").click()
+    expect(sheet(page)).to_be_hidden()
+
+    card(page, racer).get_by_role(
+        "button", name="Crop the photo of Scouts1 Racer"
+    ).click()
+    expect(crop_sheet.locator(".cropper-crop-box")).to_be_visible()
+    expect(crop_sheet.get_by_role("button", name="Crop", exact=True)).to_be_enabled()
+    expect(crop_sheet.get_by_role("alert")).to_have_count(0)
+
+
+# ----- #897: last picked or captured photo wins -------------------------------------
+
+
+DOWNSCALE_HOLD_INIT = """(() => {
+  window.__heldDownscales = {};
+  const install = () => {
+    if (!window.photoSheets || window.__downscaleWrapped) return;
+    window.__downscaleWrapped = true;
+    const orig = window.photoSheets.downscale.bind(window.photoSheets);
+    window.photoSheets.downscale = function (source, name) {
+      if (name === 'slow.jpg') {
+        return new Promise((resolve, reject) => {
+          window.__heldDownscales[name] = {
+            release: () => orig(source, name).then(resolve, reject).then(
+              () => new Promise((r) => setTimeout(r, 0))
+            ),
+            fail: () => {
+              reject(new Error('The photo could not be read.'));
+              return new Promise((r) => setTimeout(r, 0));
+            },
+          };
+        });
+      }
+      return orig(source, name);
+    };
+  };
+  document.addEventListener('DOMContentLoaded', install);
+})();"""
+
+
+def _save_capture_and_assert_headshot(page, capture, racer, expected_name):
+    capture.get_by_label("Autocrop to the face").uncheck()
+    capture.get_by_role("button", name="Save photo").click()
+    crop_sheet = sheet(page).locator('[data-crop-sheet="head"]')
+    expect(crop_sheet).to_be_visible()
+    crop_sheet.get_by_role("button", name="Done").click()
+    expect(sheet(page)).to_be_hidden()
+    racer.refresh_from_db()
+    assert racer.headshot == expected_name
+
+
+def test_later_photo_pick_wins_over_slow_earlier_pick(login, event, folders, tmp_path):
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    slow = jpeg(tmp_path / "slow.jpg", (200, 30, 30))
+    fast = jpeg(tmp_path / "fast.jpg", (30, 120, 200))
+    page = login("RaceCrew")
+    page.add_init_script(DOWNSCALE_HOLD_INIT)
+    open_photos(page)
+
+    card(page, racer).get_by_role(
+        "button", name="Take a photo of Scouts1 Racer"
+    ).click()
+    capture = sheet(page).locator('[data-photo-sheet="head"]')
+    expect(capture).to_be_visible()
+
+    capture.locator("[data-pick]").set_input_files(str(slow))
+    page.wait_for_function("() => Boolean(window.__heldDownscales['slow.jpg'])")
+    capture.locator("[data-pick]").set_input_files(str(fast))
+    expect(capture.locator("[data-preview]")).to_be_visible()
+    expect(capture.locator("[data-preview]")).to_contain_text("fast.jpg")
+    expect(capture.get_by_role("button", name="Save photo")).to_be_enabled()
+
+    page.evaluate("() => window.__heldDownscales['slow.jpg'].release()")
+    expect(capture.locator("[data-preview]")).to_contain_text("fast.jpg")
+
+    _save_capture_and_assert_headshot(page, capture, racer, "fast.jpg")
+
+
+@pytest.mark.chromium_only(reason="canvas.captureStream is not supported in WebKit")
+def test_camera_capture_wins_over_slow_earlier_pick(login, event, folders, tmp_path):
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    slow = jpeg(tmp_path / "slow.jpg", (200, 30, 30))
+    page = login("RaceCrew")
+    page.add_init_script(DOWNSCALE_HOLD_INIT)
+    page.add_init_script("""(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 240;
+      const ctx = canvas.getContext('2d');
+      let n = 0;
+      setInterval(() => {
+        ctx.fillStyle = `hsl(${n++ % 360} 80% 50%)`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }, 33);
+      Object.defineProperty(window, 'isSecureContext', { value: true });
+      const fakeDevices = {
+        getUserMedia: async () => canvas.captureStream(30),
+        enumerateDevices: async () => [
+          { kind: 'videoinput', deviceId: 'cam1', label: 'Fake Camera' },
+        ],
+      };
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: fakeDevices,
+        configurable: true,
+      });
+    })();""")
+    open_photos(page)
+
+    card(page, racer).get_by_role(
+        "button", name="Take a photo of Scouts1 Racer"
+    ).click()
+    capture = sheet(page).locator('[data-photo-sheet="head"]')
+    expect(capture).to_be_visible()
+    capture.get_by_role("button", name="Use the live camera").click()
+    expect(capture.get_by_role("button", name="Capture")).to_be_enabled()
+
+    capture.locator("[data-pick]").set_input_files(str(slow))
+    page.wait_for_function("() => Boolean(window.__heldDownscales['slow.jpg'])")
+    capture.get_by_role("button", name="Capture").click()
+    expect(capture.locator("[data-preview]")).to_be_visible()
+    expect(capture.locator("[data-preview]")).to_contain_text("camera.jpg")
+
+    page.evaluate("() => window.__heldDownscales['slow.jpg'].release()")
+    expect(capture.locator("[data-preview]")).to_contain_text("camera.jpg")
+
+    _save_capture_and_assert_headshot(page, capture, racer, "camera.jpg")
+
+
+@pytest.mark.parametrize("how", ["superseded", "closed"])
+def test_dropped_unreadable_photo_shows_no_toast(login, event, folders, tmp_path, how):
+    racer = add_racers(event, "Scouts", 1, 101)[0]
+    slow = jpeg(tmp_path / "slow.jpg", (200, 30, 30))
+    fast = jpeg(tmp_path / "fast.jpg", (30, 120, 200))
+    page = login("RaceCrew")
+    page.add_init_script(DOWNSCALE_HOLD_INIT)
+    open_photos(page)
+
+    card(page, racer).get_by_role(
+        "button", name="Take a photo of Scouts1 Racer"
+    ).click()
+    capture = sheet(page).locator('[data-photo-sheet="head"]')
+    capture.locator("[data-pick]").set_input_files(str(slow))
+    page.wait_for_function("() => Boolean(window.__heldDownscales['slow.jpg'])")
+
+    if how == "superseded":
+        capture.locator("[data-pick]").set_input_files(str(fast))
+        expect(capture.locator("[data-preview]")).to_contain_text("fast.jpg")
+    else:
+        sheet(page).get_by_role("button", name="Close").click()
+        expect(sheet(page)).to_be_hidden()
+
+    page.evaluate("() => window.__heldDownscales['slow.jpg'].fail()")
+    expect(toast(page, "That photo could not be read. Try another one.")).to_have_count(
+        0
+    )
+
+
+def test_closing_sheet_drops_pending_photo_for_next_racer(
+    login, event, folders, tmp_path
+):
+    first, second = add_racers(event, "Scouts", 2, 101)
+    slow = jpeg(tmp_path / "slow.jpg", (200, 30, 30))
+    page = login("RaceCrew")
+    page.add_init_script(DOWNSCALE_HOLD_INIT)
+    open_photos(page)
+
+    card(page, first).get_by_role(
+        "button", name="Take a photo of Scouts1 Racer"
+    ).click()
+    capture = sheet(page).locator('[data-photo-sheet="head"]')
+    capture.locator("[data-pick]").set_input_files(str(slow))
+    page.wait_for_function("() => Boolean(window.__heldDownscales['slow.jpg'])")
+
+    sheet(page).get_by_role("button", name="Close").click()
+    expect(sheet(page)).to_be_hidden()
+
+    card(page, second).get_by_role(
+        "button", name="Take a photo of Scouts2 Racer"
+    ).click()
+    capture2 = sheet(page).locator('[data-photo-sheet="head"]')
+    expect(capture2).to_be_visible()
+    page.evaluate("() => window.__heldDownscales['slow.jpg'].release()")
+    expect(capture2.locator("[data-preview]")).to_be_hidden()
+    expect(capture2.get_by_role("button", name="Save photo")).to_be_disabled()
