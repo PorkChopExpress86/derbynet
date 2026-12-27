@@ -358,7 +358,7 @@ def test_the_move_sheet_on_a_desktop(login, event):
     row_menu(page, "Lions")
     menu_item(page, "Move to…")
     expect(sheet(page).locator("[data-move-sheet]")).to_be_visible()
-    shoot(page, "groups-move-sheet", full_page=False)
+    shoot(page, "groups-move-sheet-new-group", full_page=False)
 
 
 @pytest.mark.chromium_only(

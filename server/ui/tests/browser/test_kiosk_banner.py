@@ -30,7 +30,7 @@ from ui.tests.browser.test_kiosk_names import (  # noqa: F401
     long_names,
     open_rows,
 )
-from ui.tests.browser.test_kiosk_pages import open_kiosk
+from ui.tests.browser.test_kiosk_pages import open_kiosk, settled
 from ui.tests.race import race_setup, scheduled
 
 LONG = "White's Wolves"
@@ -176,6 +176,7 @@ def test_a_long_title_shows_whole_in_the_banner_on_a_phone(page, event, key):
     assert m["lines"] == 2, m
     assert m["fontSize"] == pytest.approx(0.36 * m["kBanner"], abs=0.1), m
     assert height(m) == pytest.approx(m["kBanner"], abs=0.5), m
+    settled(page)
     shoot(page, f"kiosk-banner-{name(key)}")
 
 
@@ -238,6 +239,7 @@ def test_a_title_of_three_lines_grows_the_banner_on_a_phone(page, event, key, gr
         }""",
         timeout=5000,
     )
+    settled(page)
     shoot(page, f"kiosk-banner-grows-{name(key)}-{len(group)}")
 
 
@@ -323,6 +325,7 @@ def test_a_title_that_grows_with_the_same_lineup_keeps_the_lanes_fitted(
     for lane in lanes:
         assert lane["photo"] is not None and min(lane["photo"]) >= -0.5, lanes
         assert min(lane["names"]) >= -0.5, lanes
+    settled(page)
     shoot(page, "kiosk-banner-grows-in-place")
 
 

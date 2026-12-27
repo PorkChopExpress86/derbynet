@@ -802,7 +802,7 @@ def test_phone_landscape_layout(browser, live_server, event, page_errors):
     expect(page.locator("[data-racer]")).to_have_count(4)
     no_sideways_scroll(page)
     expect(page.locator("[data-racer]").first).to_be_in_viewport()
-    shoot(page, "checkin-list")
+    shoot(page, "checkin-list-landscape")
     context.close()
 
 
