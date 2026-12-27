@@ -97,6 +97,9 @@ function track_frame_rate(settings) {
 // rate and its own rate among them.
 function frame_rate_choices(capabilities, current) {
   var range = (capabilities || {}).frameRate;
+  if (range && !(Number.isFinite(range.max) && range.max > 0)) {
+    range = {min: range.min};
+  }
   var found = REPLAY_FRAME_RATES.filter(function (f) { return _within(range, f); });
   [range && range.max, current].forEach(function (f) {
     f = Math.round(f || 0);
