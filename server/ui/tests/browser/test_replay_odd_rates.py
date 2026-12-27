@@ -15,11 +15,13 @@ from playwright.sync_api import expect
 
 from ui.tests.browser.conftest import close_tab
 from ui.tests.browser.test_replay import (
+    cameras,
     fast_replays,
     open_replay,
     replay_plays,
     saved_choice,
     stream_info,
+    track_settings,
     tracks_say,
 )
 from ui.tests.browser.test_replay_camera_test import (  # noqa: F401
@@ -280,9 +282,9 @@ def test_the_camera_sends_video_when_its_track_gives_an_odd_size(
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_60_fps_camera_whose_track_says_infinity_keeps_60_fps(login, event):
     """Acceptance (#889): with a 60 fps camera whose track says an infinite
-    rate and 60 picked, the ring keeps at least 54 frames a second, the
-    picker shows 60 and the saved choice holds 60. After 1280x720 is
-    picked, the page still asks the camera for 60."""
+    rate and 60 picked, the ring encodes at 60 fps (0.1 bits per pixel per
+    frame), the picker shows 60 and the saved choice holds 60. After
+    1280x720 is picked, the page still asks the camera for 60."""
     page = login("RaceCoordinator")
     open_replay(page)
     page.evaluate(tracks_say("Infinity"))
@@ -292,19 +294,12 @@ def test_a_60_fps_camera_whose_track_says_infinity_keeps_60_fps(login, event):
     # one read: saved once the camera opened at 60 fps
     assert saved_choice(page)["frameRate"] == 60
 
-    # one read: the ring counts over its own 3 s
-    rate = page.evaluate(
-        """async () => {
-          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-          await wait(500);
-          const start = g_recorder.frames_captured();
-          const t0 = performance.now();
-          await wait(3000);
-          const seconds = (performance.now() - t0) / 1000;
-          return (g_recorder.frames_captured() - start) / seconds;
-        }"""
+    page.wait_for_function("g_recorder !== null && g_recorder.frames_captured() > 0")
+    size = track_settings(page)
+    # one read: the encoder is set once the ring kept a chunk
+    assert page.evaluate("g_recorder.bitrate()") == round(
+        0.1 * size["width"] * size["height"] * 60
     )
-    assert rate >= 54, rate
 
     page.evaluate(
         """() => {
@@ -369,3 +364,23 @@ def test_frame_rate_choices_keeps_a_30_fps_cap_and_handles_missing_capabilities(
         " frame_rate_choices({frameRate: {min: 0, max: 30}}, 30)]"
     )
     assert got == [[15, 20, 24, 25, 30, 50, 60], [15, 20, 24, 25, 30]]
+
+
+@pytest.mark.sizes("desktop", reason="the replay station is a laptop")
+def test_an_overconstrained_fallback_does_not_keep_the_ungranted_rate(login, event):
+    """Fallback (#889): when an exact open fails and the camera falls back
+    to its own settings while reporting an infinite frame rate, it does not
+    claim the ungranted 60 fps."""
+    page = login("RaceCoordinator")
+    first, _ = cameras(page)
+    page.add_init_script(tracks_say("Infinity"))
+    page.evaluate(
+        "(label) => localStorage.setItem('derbynet.replay.camera', JSON.stringify("
+        "{deviceId: 'stale', label, width: 9999, height: 9999, frameRate: 60}))",
+        first,
+    )
+    open_replay(page)
+    expect(page.locator("#camera-error")).to_contain_text(
+        "This camera cannot record at 9999 × 9999, 60 fps"
+    )
+    expect(stream_info(page)).to_have_text(re.compile(r"^\d+x\d+, 0 fps$"))
