@@ -214,6 +214,7 @@ def test_picker_thumbnails_update_after_race_change(
     page_errors.allow(ABORTED_POLL)
     lane1, _ = race_and_award(event)
     steady_kiosk(event, "tv", name="Main")
+    steady_kiosk(event, "tv2", name="Bob's TV", page="kiosks/flag.kiosk")
     page = open_dashboard(login("RaceCoordinator"))
 
     tap(page, card(page, "tv").locator('[data-action="page"]'))
@@ -226,6 +227,8 @@ def test_picker_thumbnails_update_after_race_change(
         )
     ).to_have_text(lane1["name"])
     reused_frame = now_racing.locator("iframe").element_handle()
+    flag_frame = picker.locator('[data-page-choice="flag"] iframe').element_handle()
+    flag_frame.evaluate("el => { el.contentDocument.body._kept = true; }")
     sheet(page, "kiosks").locator("[data-close]").click()
     expect(sheet(page, "kiosks")).to_be_hidden()
 
@@ -246,6 +249,8 @@ def test_picker_thumbnails_update_after_race_change(
     tap(page, card(page, "tv").locator('[data-action="page"]'))
     picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
     expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Main")
+    # one read: unchanged iframe was not rewritten before cache is populated.
+    assert flag_frame.evaluate("el => el.contentDocument.body._kept === true")
     expect(picker.locator('[data-page-choice="standings"]')).not_to_have_attribute(
         "aria-current", "true"
     )
@@ -290,6 +295,28 @@ def test_picker_thumbnails_update_after_race_change(
     expect(picker.locator('[data-page-choice="standings"]')).not_to_have_attribute(
         "aria-current", re.compile(".*")
     )
+    sheet(page, "kiosks").locator("[data-close]").click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+
+    # Opening a second kiosk with an apostrophe updates the sheet title and
+    # hidden inputs so picking a page updates tv2 without changing tv.
+    tap(page, card(page, "tv2").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Bob's TV")
+    with htmx_post(page, "/kiosks/page/"):
+        picker.locator('[data-page-choice="standings"]').click()
+    expect(sheet(page, "kiosks")).to_be_hidden()
+    expect(card(page, "tv2").locator("[data-page]")).to_have_text(
+        PAGE_LABELS["standings"]
+    )
+    expect(card(page, "tv").locator("[data-page]")).to_have_text(PAGE_LABELS["flag"])
+
+    tap(page, card(page, "tv2").locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "kiosks").locator("[data-page-sheet]"))
+    expect(sheet(page, "kiosks").locator("h2")).to_have_text("Page for Bob's TV")
+    expect(picker.locator('[data-page-choice="standings"]')).to_have_attribute(
+        "aria-current", "true"
+    )
 
 
 def test_scenes_picker_reuses_iframes_and_updates(
@@ -305,6 +332,9 @@ def test_scenes_picker_reuses_iframes_and_updates(
     scene = Scene.objects.create(event=event, name="Racing", sort_order=1)
     SceneKiosk.objects.create(
         event=event, scene=scene, kiosk_name="Main", page="kiosks/standings.kiosk"
+    )
+    SceneKiosk.objects.create(
+        event=event, scene=scene, kiosk_name="Bob's TV", page="kiosks/flag.kiosk"
     )
     page = login("RaceCoordinator")
     page.goto(f"/kiosks/scenes/?scene={scene.pk}")
@@ -351,6 +381,27 @@ def test_scenes_picker_reuses_iframes_and_updates(
     ).to_have_text(updated_name)
     # one read: verify the exact same <iframe> DOM node was reused across openings.
     assert reused_frame.evaluate("el => el.isConnected")
+    sheet(page, "scenes").locator("[data-close]").click()
+    expect(sheet(page, "scenes")).to_be_hidden()
+
+    # Opening a second scene entry with an apostrophe updates the sheet title
+    # and hidden inputs so picking a page updates Bob's TV without changing Main.
+    entry2 = page.locator('[data-entry="Bob\'s TV"]')
+    tap(page, entry2.locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "scenes").locator("[data-page-sheet]"))
+    expect(sheet(page, "scenes").locator("h2")).to_have_text("Page for Bob's TV")
+    with htmx_post(page, "/kiosks/scenes/page/"):
+        picker.locator('[data-page-choice="now-racing"]').click()
+    expect(sheet(page, "scenes")).to_be_hidden()
+    expect(entry2.locator("[data-page]")).to_have_text(PAGE_LABELS["now-racing"])
+    expect(entry.locator("[data-page]")).to_have_text(PAGE_LABELS["standings"])
+
+    tap(page, entry2.locator('[data-action="page"]'))
+    picker = ready(page, sheet(page, "scenes").locator("[data-page-sheet]"))
+    expect(sheet(page, "scenes").locator("h2")).to_have_text("Page for Bob's TV")
+    expect(picker.locator('[data-page-choice="now-racing"]')).to_have_attribute(
+        "aria-current", "true"
+    )
 
 
 def test_the_dashboard_at_each_size(login, event):
