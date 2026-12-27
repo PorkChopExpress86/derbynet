@@ -54,6 +54,21 @@ A browser may slow a page that is out of sight. Keep the browser timer's window 
 
 The browser timer page in the v0.1.0-rc1 image cannot load its scripts, so it never shows the scan (#312, fixed for the next release by #314). With that image, connect the timer with `derby-timer.jar`.
 
+### Waiting between heats
+
+Wait ten seconds after a heat finishes before opening the gate for the next heat. After each heat, the browser timer waits 10 seconds before it resets the timer and sends the next heat's lane masks, so the timer's display stays readable after the finish. To make that wait shorter, change `delay-reset-after-race` under "Timer settings" on the timer page.
+
+On a timer that reports when the gate opens or a race starts, opening the gate during that ten-second wait still works: the browser timer keeps the times without resetting the timer in mid-race. A heat started this way keeps the previous heat's lane masks, so any lane that was empty in the previous heat stays masked on a timer that masks lanes and its time will not come.
+
+Four timers report no start:
+
+- FastTrack P-series
+- NewBold DT, TURBO, or DerbyStick
+- JIT Racemaster
+- Super Timer II
+
+If a heat runs during the ten-second wait on one of those timers, the browser timer drops the times because it cannot tell them apart from late times of the heat before, and shows on the browser timer page and in its log that the timer was not ready and the heat must be raced again. `derby-timer.jar` has the same ten-second wait (set with `-delay-reset-after-race`) and loses times from any heat started during the wait.
+
 ## Test the timer
 
 Before race day, test the timer on the track. Open "Timer test" on the timer page. Turn on "Simulate racing", and the server sends the timer a test heat with no schedule. Tap a lane to leave it empty or put a car in it. Race cars down the track, and the times and places show in the table.
@@ -102,7 +117,7 @@ If you gave Timer a password on Roles and passwords, add `-p` and the password.
 java -jar derby-timer.jar -x -simulate-timer -lanes 4 http://localhost/
 ```
 
-`derby-timer.jar` can also send OBS a hot key when a heat starts or finishes (see [Live streaming](live-streaming.md)).
+`derby-timer.jar` can also send OBS a hot key when a heat starts or finishes (see [Live streaming](live-streaming.md)). Like the browser timer, it waits 10 seconds after a heat before resetting the timer (set with `-delay-reset-after-race`), and loses times if the next heat starts during that wait.
 
 ## Timer logs
 

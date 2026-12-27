@@ -41,6 +41,10 @@ class TimerProxy {
   // PARTIAL_LANE_RESULT_TIME.
   partialResultLane = null;
 
+  // [lanemask, lanes] waiting for MASK_LANES while delay-reset-after-race runs.
+  pending_mask_lanes = null;
+  warned_not_ready = false;
+
   static async create(port_wrapper, profile) {
     this.destroy();
     g_timer_proxy = new TimerProxy(port_wrapper, profile);
@@ -184,6 +188,8 @@ class TimerProxy {
   }
 
   async teardown() {
+    this.pending_mask_lanes = null;
+    TimerEvent.cancel('MASK_LANES');
     this.port_wrapper.close();
   }
 
@@ -197,6 +203,15 @@ class TimerProxy {
     if (this.sm) {
       // A LANE_COUNT event may arise during probing, before we have a state machine.
       this.sm.onEvent(event, args);
+    }
+
+    // Cancel any pending MASK_LANES before awaiting profile.on[event], so a
+    // timer firing during the 50 ms drain cannot reset the track mid-race.
+    if (event == 'RACE_STARTED' && this.pending_mask_lanes != null) {
+      var lanemask = this.pending_mask_lanes[0];
+      this.pending_mask_lanes = null;
+      TimerEvent.cancel('MASK_LANES');
+      this.result = new HeatResult(lanemask);
     }
 
     if (this.profile.hasOwnProperty('on') && this.profile.on.hasOwnProperty(event)) {
@@ -215,17 +230,29 @@ class TimerProxy {
     switch (event) {
     case 'PREPARE_HEAT_RECEIVED': {
       this.overdue_time = 0;  // Insurance, not really necessary
+      this.result = null;
+      this.warned_not_ready = false;
       this.roundid = args[0];
       this.heat = args[1];
+      this.pending_mask_lanes = [args[2], args[3]];
       var pause = Math.max(0,
                            this.lastFinishTime + Flag.delay_reset_after_race.value * 1000 - Date.now());
       TimerEvent.sendAfterMs(pause, 'MASK_LANES', [/*lanemask=*/args[2], /*lanes=*/args[3]]);
       break;
     }
     case 'MASK_LANES':
+      if (this.pending_mask_lanes == null) {
+        return;
+      }
+      this.pending_mask_lanes = null;
       this.maskLanes(args[0], args[1]);
       break;
     case 'ABORT_HEAT_RECEIVED':
+      this.pending_mask_lanes = null;
+      TimerEvent.cancel('MASK_LANES');
+      this.result = null;
+      this.warned_not_ready = false;
+      this.overdue_time = 0;
       this.lastFinishTime = 0;
       this.roundid = this.heat = 0;
       break;
@@ -262,6 +289,15 @@ class TimerProxy {
         if (valid && this.result.isFilled() && !was_filled) {
           TimerEvent.sendImmediately('RACE_FINISHED', this.argsForRaceFinished());
         }
+      } else if (this.pending_mask_lanes != null) {
+        g_logger.internal_msg(
+          'LANE_RESULT dropped while timer was not ready; heat must be raced again (lane ' +
+            args[0] + ', time ' + args[1] + ').');
+        if (!this.warned_not_ready) {
+          this.warned_not_ready = true;
+          Gui.trouble_message(
+            'Timer was not ready; result dropped and the heat must be raced again.');
+        }
       }
       break;
     }
@@ -285,6 +321,8 @@ class TimerProxy {
       break;
     case 'LOST_CONNECTION':
       console.log('TimerProxy sees lost connection', this);
+      this.pending_mask_lanes = null;
+      TimerEvent.cancel('MASK_LANES');
       TimerEvent.unregister(this);  // TODO
       break;
     }
