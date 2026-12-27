@@ -274,8 +274,6 @@ class TimerProxy {
       this.heat = 0;
       this.result = null;
       this.overdue_time = 0;
-      this.pending_mask_lanes = null;
-      this.warned_not_ready = false;
       break;
     case 'LANE_RESULT': {
       if (this.result != null) {

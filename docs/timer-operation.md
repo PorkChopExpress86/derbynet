@@ -67,7 +67,7 @@ Four timers report no start:
 - JIT Racemaster
 - Super Timer II
 
-If a heat runs during the ten-second wait on one of those timers, the browser timer drops the times because it cannot tell them apart from late times of the heat before, and shows on the timer page and in its log that the timer was not ready and the heat must be raced again. `derby-timer.jar` has the same ten-second wait (set with `-delay-reset-after-race`) and loses times from any heat started during the wait.
+If a heat runs during the ten-second wait on one of those timers, the browser timer drops the times because it cannot tell them apart from late times of the heat before, and shows on the browser timer page and in its log that the timer was not ready and the heat must be raced again. `derby-timer.jar` has the same ten-second wait (set with `-delay-reset-after-race`) and loses times from any heat started during the wait.
 
 ## Test the timer
 

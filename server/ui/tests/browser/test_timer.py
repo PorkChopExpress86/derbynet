@@ -1093,8 +1093,30 @@ def test_fast_start_records_times_within_wait_with_no_reset(login, event):
     page = login("RaceCoordinator")
     wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
     page.wait_for_function("() => g_timer_proxy.sm.state === 'SET'")
-    page.evaluate("window.__serialFake.gateOpen = true")
+    page.evaluate(
+        """() => {
+          const origDrain = g_timer_proxy.port_wrapper.drain.bind(
+            g_timer_proxy.port_wrapper
+          );
+          window.__raceStartDrainStates = [];
+          g_timer_proxy.port_wrapper.drain = async function(ms) {
+            if (g_logger.scope === 'event.on' && ms === 50) {
+              window.__raceStartDrainStates.push({
+                pending: g_timer_proxy.pending_mask_lanes,
+                hasResult: g_timer_proxy.result !== null,
+              });
+              TimerEvent.sendImmediately('MASK_LANES', [3, 2]);
+            }
+            return origDrain(ms);
+          };
+          window.__serialFake.gateOpen = true;
+        }"""
+    )
     _wait_for_running(page, after_heat1)
+    # one read: RACE_STARTED cleared pending_mask_lanes before profile.on drain.
+    assert page.evaluate("window.__raceStartDrainStates") == [
+        {"pending": None, "hasResult": True}
+    ]
     # one read: writes recorded up to heat 2's RACE_STARTED `rg` command.
     start_writes = page.evaluate("window.__serialFake.writes.length")
     # one read: verifies the injected times land before the 5 s wait ends.
@@ -1133,12 +1155,24 @@ def test_fast_start_records_times_after_wait_with_no_mid_race_reset(login, event
     sent between start and times."""
     page = login("RaceCoordinator")
     wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    page.evaluate(
+        """() => {
+          window.__maskLanesEvents = 0;
+          TimerEvent.register({
+            onEvent(ev) {
+              if (ev === 'MASK_LANES') window.__maskLanesEvents += 1;
+            },
+          });
+        }"""
+    )
     page.wait_for_function("() => g_timer_proxy.sm.state === 'SET'")
     page.evaluate("window.__serialFake.gateOpen = true")
     _wait_for_running(page, after_heat1)
     # one read: writes recorded up to heat 2's RACE_STARTED `rg` command.
     start_writes = page.evaluate("window.__serialFake.writes.length")
     page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
+    # one read: clock-worker's MASK_LANES timer was cancelled, never fired.
+    assert page.evaluate("window.__maskLanesEvents") == 0
     _push_and_wait_finished(page, "A=3.201!\nB=3.202!\n")
     assert _heat_times(wolves, 2) == [3.201, 3.202]
     # one read: all serial commands written since the prior heat finished.
@@ -1251,22 +1285,34 @@ def test_abort_during_wait_clears_pending_reset_and_leaves_next_heat_clean(
     login, event
 ):
     """#878: aborting during the 5 s `delay-reset-after-race` wait
-    (`5000 - 4500 = 500 ms` slack) cancels `MASK_LANES` so no delayed reset
+    (`5000 - 3000 = 2000 ms` slack) cancels `MASK_LANES` so no delayed reset
     runs past the 5 s wait, and re-staging heat 2 finishes cleanly."""
     page = login("RaceCoordinator")
     wolves, _, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    page.evaluate(
+        """() => {
+          window.__maskLanesEvents = 0;
+          TimerEvent.register({
+            onEvent(ev) {
+              if (ev === 'MASK_LANES') window.__maskLanesEvents += 1;
+            },
+          });
+        }"""
+    )
     # one read: confirms abort runs well inside the 5 s wait.
-    assert page.evaluate("Date.now()") < finish_at + 4500
+    assert page.evaluate("Date.now()") < finish_at + 3000
     assert heats.select_heat(event, now_racing=False) is None
     page.wait_for_function(
         "() => g_timer_proxy.sm.state === 'IDLE'"
         " && g_timer_proxy.heat === 0"
         " && g_timer_proxy.lastFinishTime === 0"
     )
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
+    # one read: clock-worker's MASK_LANES timer was cancelled by the abort.
+    assert page.evaluate("window.__maskLanesEvents") == 0
     # An already-queued MASK_LANES or idle LANE_RESULT after abort is ignored.
     page.evaluate("TimerEvent.sendImmediately('MASK_LANES', [3, 2])")
     page.evaluate("window.__serialFake.push('A=3.999!\\n')")
-    page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
     expect(page.locator("#messages p")).to_have_count(0)
     # one read: no delayed reset ran after the abort.
     writes_during_abort = page.evaluate(
@@ -1284,3 +1330,109 @@ def test_abort_during_wait_clears_pending_reset_and_leaves_next_heat_clean(
     _wait_for_running(page, before_restage, rg_count=2)
     _push_and_wait_finished(page, "A=3.501!\nB=3.502!\n")
     assert _heat_times(wolves, 2) == [3.501, 3.502]
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_timer_proxy_cleanup_across_prepare_abort_teardown_and_disconnect(
+    login, event, page_errors
+):
+    """#878: `PREPARE_HEAT_RECEIVED`, `ABORT_HEAT_RECEIVED`, `teardown()`, and
+    `LOST_CONNECTION` each clear pending `MASK_LANES` state and timers with a
+    3 s `delay-reset-after-race` wait (`3000 - 2000 = 1000 ms` slack)."""
+    page_errors.allow(r"^pageerror: (?:connection lost|Reader is closed)$")
+    page = login("RaceCoordinator")
+    wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 3)
+
+    # Step A: PREPARE_HEAT_RECEIVED resets stale result and warned_not_ready.
+    # one read: confirms dropped time runs well inside the 3 s wait.
+    assert page.evaluate("Date.now()") < finish_at + 2000
+    page.evaluate("window.__serialFake.push('A=3.601!\\n')")
+    expect(page.locator("#messages p")).to_have_count(1)
+    page.evaluate(
+        "roundId => {"
+        " g_timer_proxy.result = new HeatResult(3);"
+        " TimerEvent.sendImmediately('PREPARE_HEAT_RECEIVED',"
+        "   [roundId, 2, 3, 2, 1, 'Wolves']);"
+        "}",
+        wolves.pk,
+    )
+    # one read: PREPARE_HEAT_RECEIVED cleared result and warned_not_ready.
+    assert page.evaluate(
+        "() => [g_timer_proxy.result, g_timer_proxy.warned_not_ready]"
+    ) == [None, False]
+    page.evaluate("window.__serialFake.push('A=3.602!\\n')")
+    expect(page.locator("#messages p")).to_have_count(2)
+
+    # Step B: ABORT_HEAT_RECEIVED clears result, overdue_time, warned_not_ready.
+    page.wait_for_function("() => g_timer_proxy.sm.state === 'SET'")
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, after_heat1)
+    sent_before_abort = len(sent)
+    assert heats.select_heat(event, now_racing=False) is None
+    page.wait_for_function("() => g_timer_proxy.sm.state === 'IDLE'")
+    # one read: active heat fields cleared on abort.
+    assert page.evaluate(
+        "() => [g_timer_proxy.result, g_timer_proxy.overdue_time,"
+        " g_timer_proxy.warned_not_ready]"
+    ) == [None, 0, False]
+    page.evaluate("window.__serialFake.push('A=3.603!\\n')")
+    page.wait_for_timeout(200)
+    expect(page.locator("#messages p")).to_have_count(2)
+    assert not any("message=FINISHED" in b for b in sent[sent_before_abort:])
+
+    # Step C: teardown() clears pending_mask_lanes and cancels MASK_LANES.
+    # one read: teardown runs synchronously and returns the wait deadline.
+    teardown_deadline = page.evaluate(
+        """roundId => {
+          window.__maskLanesEvents = 0;
+          TimerEvent.register({
+            onEvent(ev) {
+              if (ev === 'MASK_LANES') window.__maskLanesEvents += 1;
+            },
+          });
+          const now = Date.now();
+          g_timer_proxy.lastFinishTime = now;
+          TimerEvent.sendImmediately(
+            'PREPARE_HEAT_RECEIVED', [roundId, 2, 3, 2, 1, 'Wolves']);
+          window.__tornDown = g_timer_proxy;
+          TimerProxy.destroy();
+          return now + 3500;
+        }""",
+        wolves.pk,
+    )
+    # one read: teardown cleared pending_mask_lanes.
+    assert page.evaluate("window.__tornDown.pending_mask_lanes") is None
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=teardown_deadline)
+    # one read: teardown cancelled clock-worker's MASK_LANES timer.
+    assert page.evaluate("window.__maskLanesEvents") == 0
+
+    # Step D: LOST_CONNECTION clears pending_mask_lanes and cancels MASK_LANES.
+    page.evaluate("g_prober.probe_until_found()")
+    page.wait_for_function("() => Boolean(window.g_timer_proxy && g_timer_proxy.sm)")
+    # one read: arms lost connection and returns the wait deadline.
+    lost_deadline = page.evaluate(
+        """roundId => {
+          window.__maskLanesEvents = 0;
+          const now = Date.now();
+          g_timer_proxy.lastFinishTime = now;
+          TimerEvent.sendImmediately(
+            'PREPARE_HEAT_RECEIVED', [roundId, 2, 3, 2, 1, 'Wolves']);
+          window.__lostProxy = g_timer_proxy;
+          g_prober.give_up = true;
+          TimerProxy.destroy = () => {};
+          g_timer_proxy.port_wrapper.simulate_lost_connection = true;
+          return now + 3500;
+        }""",
+        wolves.pk,
+    )
+    page.wait_for_function("() => window.__lostProxy.pending_mask_lanes === null")
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=lost_deadline)
+    # one read: LOST_CONNECTION cancelled clock-worker's MASK_LANES timer.
+    assert page.evaluate("window.__maskLanesEvents") == 0
