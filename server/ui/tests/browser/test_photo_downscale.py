@@ -286,7 +286,7 @@ SWAP_OUT = """(input) => document.addEventListener(
     ("meanwhile", "read", "previews"),
     [
         (SECOND_PICK, ["first.jpg", "second.jpg"], 1),
-        (CLOSE, ["first.jpg"], 1),
+        (CLOSE, ["first.jpg"], 0),
         (SWAP_OUT, ["first.jpg"], 0),
     ],
     ids=["second-pick", "closed", "swapped-out"],
@@ -301,9 +301,9 @@ def test_a_picked_photos_object_url_is_revoked_whatever_comes_next(
     previews,
 ):
     """A second pick, the sheet closing or the sheet leaving the page while
-    the page still reads the first photo. Once it is done, no object URL is
-    left but the preview's, which goes with the sheet. #897 is about which
-    pick is uploaded."""
+    the page still reads the first photo. Closing or leaving drops the
+    pending photo (#897), so no object URL is left but the second pick's
+    preview, which goes with the sheet."""
     racer = add_racers(event, "Scouts", 1, 101)[0]
     page = open_car_photo(login, racer, page_errors)
     (folders / "first.jpg").write_bytes(as_jpeg(drawn_photo(1680, 1260)))
