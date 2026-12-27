@@ -1011,14 +1011,29 @@ def _wait_for_running(page, since_idx: int, rg_count: int = 1) -> None:
 
 def _sync_timer_sources() -> None:
     """Keep copied JS under `ui/static/timer/` current when `timer/derbynet-timer`
-    is edited or mutated between runs (`timer_build.built()` checks existence only)."""
+    is edited or mutated between runs (`timer_build.built()` checks existence only).
+    Atomic rename avoids truncating a file while another xdist worker serves it."""
     import fcntl
     import tempfile
     from pathlib import Path
 
+    target_dir = timer_build.ASSETS / "js" / "timer"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    def _atomic_copy(name: str) -> None:
+        src = timer_build.TIMER_SRC / "js" / name
+        with tempfile.NamedTemporaryFile(
+            "wb", dir=target_dir, delete=False, suffix=".tmp"
+        ) as out:
+            out.write(src.read_bytes())
+        tmp = Path(out.name)
+        tmp.chmod(timer_build.PUBLIC_FILE)
+        tmp.replace(target_dir / name)
+
     with (Path(tempfile.gettempdir()) / "derbynet-timer-sync.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        timer_build.copy_sources()
+        _atomic_copy("events.js")
+        _atomic_copy("timer_proxy.js")
 
 
 def _start_and_finish_heat_1(page, event, delay_s: int):
