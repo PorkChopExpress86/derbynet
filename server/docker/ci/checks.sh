@@ -95,6 +95,9 @@
 #   timer      /timer.php as RaceCoordinator, at / and /derbynet/: every
 #              script, image and stylesheet it links, and the worker and
 #              images its scripts load, answer 200 with their type (#312)
+#   static     collected static files carry a ?v= content hash, answer 200
+#              with immutable caching on ?v=, still answer 200 for an older
+#              ?v= or no query, and carry DERBYNET_URL_PREFIX (#903)
 #   backup     server/docker/README.md's backup and restore, with compose:
 #              an event with a racer photo, a car photo and a video, backed
 #              up, restored into fresh volumes, and all there, with Caddy's
@@ -108,8 +111,9 @@
 #              redirect; X-Forwarded-Proto and the client's address through
 #              Caddy, and a client's forged headers ignored; tls/ with
 #              one of cert.pem and key.pem alone logs one line naming the
-#              missing one and uses Caddy's authority; a
-#              malformed DERBYNET_ADDRESS stops Caddy (D116-D119)
+#              missing one and uses Caddy's authority; DERBYNET_ACME_CA
+#              without a domain logs that it is not used and still serves
+#              both ports; a malformed DERBYNET_ADDRESS stops Caddy (D116-D119)
 #   old-cert   a volume the v0.1.0-rc2 image made keeps its certificate
 #              under compose.yaml's Caddy, with and without a name sent, and
 #              its tls/ becomes the host user's; an expired pair put there
@@ -131,8 +135,9 @@
 #              the default list, since it builds the image itself: image.yml
 #              runs it on a runner of its own
 #   acme       with DERBYNET_DOMAIN and DERBYNET_ACME_CA, Caddy gets a
-#              certificate for the domain from Pebble, over a pair in tls/
-#              (D119, D121)
+#              certificate for the domain from Pebble, over a pair in tls/,
+#              and still serves HTTPS for localhost and DERBYNET_ADDRESS
+#              from its own authority (D119, D121)
 #
 # IMAGE names the image (default derbynet_server:dev).  DERBYNET_TEST_PREFIX
 # (default derbynet-checks) prefixes every container and volume, and each
@@ -972,10 +977,26 @@ check_caddy() {
         "${compose[@]}" down --volumes
     done
 
+    say "DERBYNET_ACME_CA without a domain logs that it is not used and still serves both ports"
+    DERBYNET_ACME_CA="https://example.invalid/dir" compose_up "${compose[@]}"
+    http="$lan:$(caddy_port 80 "${compose[@]}" | sed 's/.*://')"
+    https="$lan:$(caddy_port 443 "${compose[@]}" | sed 's/.*://')"
+    out="$("${compose[@]}" logs caddy 2>&1)"
+    echo "$out" | grep 'derbynet-caddy'
+    grep -q "DERBYNET_ACME_CA is not used without DERBYNET_DOMAIN" <<<"$out" \
+        || fail "Caddy did not log that DERBYNET_ACME_CA is not used"
+    code="$(in_dev curl -sS -m 30 -o /dev/null -w '%{http_code}' "http://$http/index.php")"
+    [[ "$code" == [23]?? ]] || fail "http://$http/index.php answered $code with DERBYNET_ACME_CA set"
+    in_dev curl -fsS -m 30 -o "$work/root3.crt" "http://$http/derbynet-ca.crt" \
+        || fail "http://$http/derbynet-ca.crt serves no root with DERBYNET_ACME_CA set"
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root3.crt" -o /dev/null -w '%{http_code}' "https://$https/index.php")"
+    [[ "$code" == [23]?? ]] || fail "https://$https/index.php answered $code with DERBYNET_ACME_CA set"
+    "${compose[@]}" down --volumes
+
     say "a DERBYNET_ADDRESS that is no address stops Caddy with a message"
     status=0
     # Bounded: a Caddy that takes the value runs on, and would hold the check.
-    out="$(DERBYNET_ADDRESS='192.168.1.20;x' timeout 60 "${compose[@]}" run --rm --no-deps -T caddy 2>&1)" || status=$?
+    out="$(DERBYNET_ADDRESS='192.168.1.20;x' timeout 60 "${compose[@]}" run --rm --no-deps -T caddy </dev/null 2>&1)" || status=$?
     echo "$out" | tail -1
     echo "exit status $status"
     # 124 is timeout's: Caddy ran on past the message.
@@ -1364,10 +1385,12 @@ check_readme_develop() {
 # Pebble, through server/docker/ci/compose.pebble.yaml, stands in for
 # Let's Encrypt.
 check_acme() {
-    local project="$PREFIX-acme" https out
+    local project="$PREFIX-acme" work="$RUNNER_TEMP_DIR/acme" lan http https out code
     local compose=(docker compose -p "$project" -f "$ROOT/server/docker/compose.yaml"
                    -f "$ROOT/server/docker/ci/compose.pebble.yaml")
-    export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=127.0.0.1:0 DERBYNET_HTTPS_PORT=127.0.0.1:0
+    lan="$(lan_address)"
+    mkdir -p "$work"
+    export DERBYNET_IMAGE="$IMAGE" DERBYNET_HTTP_PORT=0 DERBYNET_HTTPS_PORT=0 DERBYNET_ADDRESS="$lan"
     say "DERBYNET_DOMAIN=derby.test, DERBYNET_ACME_CA=https://pebble:14000/dir, over a pair in tls/ (D119)"
     "${compose[@]}" create
     expired_pair "$RUNNER_TEMP_DIR/acme-pair"
@@ -1379,6 +1402,7 @@ check_acme() {
         sleep 1
     done
     grep -E 'derbynet-caddy|certificate obtained' <<<"$out" || true
+    http="$(caddy_port 80 "${compose[@]}")"
     https="$(caddy_port 443 "${compose[@]}")"
     out="$(in_dev timeout 30 openssl s_client -connect "$https" -servername derby.test </dev/null 2>/dev/null \
         | in_dev -i openssl x509 -noout -issuer -ext subjectAltName)"
@@ -1386,7 +1410,16 @@ check_acme() {
     # OpenSSL 3.0 prints "issuer=CN = Pebble ..."; 3.5, the dev image's, drops the spaces.
     [[ "$out" == issuer=*"Pebble Intermediate CA"* && "$out" == *"DNS:derby.test"* ]] \
         || fail "Caddy serves no certificate from Pebble for derby.test"
+
+    say "localhost and $lan still serve HTTPS from Caddy's own authority"
+    in_dev curl -fsS -m 30 -o "$work/root.crt" "http://127.0.0.1:${http##*:}/derbynet-ca.crt" \
+        || fail "http://127.0.0.1:${http##*:}/derbynet-ca.crt serves no root"
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://localhost:${https##*:}/index.php")"
+    [[ "$code" == [23]?? ]] || fail "https://localhost:${https##*:}/index.php answered $code"
+    code="$(in_dev curl -sS -m 30 --cacert "$work/root.crt" -o /dev/null -w '%{http_code}' "https://$lan:${https##*:}/index.php")"
+    [[ "$code" == [23]?? ]] || fail "https://$lan:${https##*:}/index.php answered $code"
     "${compose[@]}" down --volumes
+    unset DERBYNET_ADDRESS
 }
 
 # stop_st1 <what> <bound in ms> [exit status] [least ms]: docker stop of st1
@@ -2112,6 +2145,50 @@ check_docs() {
         || fail "the guide's links are not relative"
 }
 
+check_static() {
+    start ststatic "$PREFIX-static" -p 127.0.0.1::80
+    local url="http://$(docker port "$PREFIX-ststatic" 80/tcp)"
+    local html="$RUNNER_TEMP_DIR/static-setup.html"
+    local hdr="$RUNNER_TEMP_DIR/static-headers.txt"
+    local body1="$RUNNER_TEMP_DIR/static-body1.js"
+    local body2="$RUNNER_TEMP_DIR/static-body2.js"
+    in_dev curl -m 120 -fsSL -o "$html" "$url/" || fail "setup page did not answer"
+    local js_url css_url
+    js_url="$(grep -m 1 -oE '/static/ui/app\.js\?v=[0-9a-f]{12}' "$html" || true)"
+    css_url="$(grep -m 1 -oE '/static/ui/app\.css\?v=[0-9a-f]{12}' "$html" || true)"
+    [ -n "$js_url" ] || fail "setup page has no versioned /static/ui/app.js?v=<12-hex>"
+    [ -n "$css_url" ] || fail "setup page has no versioned /static/ui/app.css?v=<12-hex>"
+    say "versioned static URLs: $js_url and $css_url"
+
+    local code
+    code="$(in_dev curl -m 120 -sS -D "$hdr" -o "$body1" -w '%{http_code}' "$url$js_url")"
+    [ "$code" = 200 ] || fail "$js_url answered $code"
+    grep -qiE '^Cache-Control:.*max-age=31536000' "$hdr" || fail "$js_url missing max-age=31536000"
+    grep -qiE '^Cache-Control:.*immutable' "$hdr" || fail "$js_url missing immutable"
+
+    say "an older ?v= hash still answers 200 with the same file"
+    code="$(in_dev curl -m 120 -sS -o "$body2" -w '%{http_code}' "$url/static/ui/app.js?v=000000000000")"
+    [ "$code" = 200 ] || fail "older ?v= answered $code"
+    cmp -s "$body1" "$body2" || fail "older ?v= body differs from current app.js"
+
+    say "unversioned /static/ui/app.js answers 200 with no-cache"
+    code="$(in_dev curl -m 120 -sS -D "$hdr" -o /dev/null -w '%{http_code}' "$url/static/ui/app.js")"
+    [ "$code" = 200 ] || fail "unversioned app.js answered $code"
+    grep -qiE '^Cache-Control:.*no-cache' "$hdr" || fail "unversioned app.js missing no-cache"
+    stop ststatic
+
+    say "under DERBYNET_URL_PREFIX=/derbynet"
+    start ststatic-p "$PREFIX-static" -p 127.0.0.1::80 -e DERBYNET_URL_PREFIX=/derbynet
+    url="http://$(docker port "$PREFIX-ststatic-p" 80/tcp)"
+    in_dev curl -m 120 -fsSL -o "$html" "$url/derbynet/" || fail "/derbynet/ setup page did not answer"
+    js_url="$(grep -m 1 -oE '/derbynet/static/ui/app\.js\?v=[0-9a-f]{12}' "$html" || true)"
+    [ -n "$js_url" ] || fail "/derbynet/ page has no versioned /derbynet/static/ui/app.js?v=<12-hex>"
+    code="$(in_dev curl -m 120 -sS -o /dev/null -w '%{http_code}' "$url$js_url")"
+    [ "$code" = 200 ] || fail "$js_url answered $code"
+    code="$(in_dev curl -m 120 -sS -o /dev/null -w '%{http_code}' "$url/derbynet/static/ui/app.js?v=000000000000")"
+    [ "$code" = 200 ] || fail "/derbynet/ older ?v= answered $code"
+}
+
 # The page's own files: each <script src>, <img src> and stylesheet href,
 # whichever order the attributes come in and whichever quotes they use.  The
 # page is read as one line, since a tag may span lines.
@@ -2224,7 +2301,7 @@ readme_ports_free() {
 
 [ $# -gt 0 ] || set -- tls secret user upload bind-mount uid-env uid-root uid-takeover \
     uid-exec client-ip forwarded-proto stop events \
-    reload timeout engine postgres-password exec-database root bad-env allowed-hosts docs timer \
+    reload timeout engine postgres-password exec-database root bad-env allowed-hosts docs static timer \
     caddy old-cert readme-compose acme
 [[ " $* " != *" readme-compose "* ]] || readme_ports_free
 RUNNER_TEMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$PREFIX.XXXXXX")"
@@ -2263,6 +2340,7 @@ for check in "$@"; do
         readme-develop) check_readme_develop ;;
         acme) check_acme ;;
         docs) check_docs ;;
+        static) check_static ;;
         timer) check_timer ;;
         -*) fail "no check named $check: checks.sh takes check names, not options;" \
             "the source checks' quick run is server/tools/source-checks.sh --quick" ;;

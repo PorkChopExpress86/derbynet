@@ -27,7 +27,7 @@ redirected. Add `--profile postgres` to every `docker compose` command to keep
 the race in Postgres instead of SQLite. The file pulls the image's `latest`
 tag, which only a full release sets (D89); until the first one, add a line
 naming a test release to `.env`, such as
-`DERBYNET_IMAGE=ghcr.io/porkchopexpress86/derbynet_server:v0.1.0-rc3`. `server/docker/ci/checks.sh
+`DERBYNET_IMAGE=ghcr.io/porkchopexpress86/derbynet_server:v0.1.0-rc4`. `server/docker/ci/checks.sh
 readme-compose` runs this file and these commands, with the image under test
 in `DERBYNET_IMAGE` and the project named for the run.
 
@@ -161,7 +161,9 @@ services:
 configs:
   # Caddy's start: it writes the Caddyfile and runs Caddy.  The certificate
   # for HTTPS is, in this order (D119):
-  # - with DERBYNET_DOMAIN, one from Let's Encrypt, or DERBYNET_ACME_CA;
+  # - with DERBYNET_DOMAIN, one from Let's Encrypt, or DERBYNET_ACME_CA, plus
+  #   certificates from Caddy's own authority for localhost, 127.0.0.1 and
+  #   each DERBYNET_ADDRESS;
   # - with tls/cert.pem and key.pem on the server's volume, those two, as
   #   they are, for every name and address;
   # - otherwise one from Caddy's own certificate authority, for localhost,
@@ -191,38 +193,54 @@ configs:
       set -- $$addresses
       first=$${1:-}
       tls=/derbynet/tls
+      local_sites="https://localhost, https://127.0.0.1"
+      for address in $$addresses; do
+        [ "$$address" = "$$DERBYNET_DOMAIN" ] || local_sites="$$local_sites, https://$$address"
+      done
       fallback=""
       if [ -n "$$DERBYNET_DOMAIN" ]; then
         say "a certificate for $$DERBYNET_DOMAIN from $${DERBYNET_ACME_CA:-Let's Encrypt}"
         sites="https://$$DERBYNET_DOMAIN"
         tls_line=""
-      elif [ -f "$$tls/cert.pem" ] && [ -f "$$tls/key.pem" ]; then
-        say "serving tls/cert.pem and tls/key.pem from the server's volume"
-        sites="https://"
-        tls_line="tls $$tls/cert.pem $$tls/key.pem"
-      else
-        if [ -e "$$tls/cert.pem" ] && [ ! -e "$$tls/key.pem" ]; then
-          say "tls/ has no key.pem beside cert.pem; using Caddy's own certificate authority"
-        elif [ -e "$$tls/key.pem" ] && [ ! -e "$$tls/cert.pem" ]; then
-          say "tls/ has no cert.pem beside key.pem; using Caddy's own certificate authority"
+        if [ -n "$$DERBYNET_ACME_CA" ]; then
+          tls_line="tls {
+        ca $$DERBYNET_ACME_CA
+      }"
         fi
-        sites="https://localhost, https://127.0.0.1"
-        for address in $$addresses; do sites="$$sites, https://$$address"; done
-        say "certificates from Caddy's own authority for $$sites"
-        tls_line="tls internal"
-        fallback="https:// {
+        fallback="$$local_sites {
+        tls internal
+        import derbynet
+      }"
+      else
+        if [ -n "$$DERBYNET_ACME_CA" ]; then
+          say "DERBYNET_ACME_CA is not used without DERBYNET_DOMAIN"
+        fi
+        if [ -f "$$tls/cert.pem" ] && [ -f "$$tls/key.pem" ]; then
+          say "serving tls/cert.pem and tls/key.pem from the server's volume"
+          sites="https://"
+          tls_line="tls $$tls/cert.pem $$tls/key.pem"
+        else
+          if [ -e "$$tls/cert.pem" ] && [ ! -e "$$tls/key.pem" ]; then
+            say "tls/ has no key.pem beside cert.pem; using Caddy's own certificate authority"
+          elif [ -e "$$tls/key.pem" ] && [ ! -e "$$tls/cert.pem" ]; then
+            say "tls/ has no cert.pem beside key.pem; using Caddy's own certificate authority"
+          fi
+          sites="$$local_sites"
+          say "certificates from Caddy's own authority for $$sites"
+          tls_line="tls internal"
+          fallback="https:// {
         tls internal {
           on_demand
         }
         import derbynet
       }"
+        fi
       fi
       cat > /config/Caddyfile <<END
       {
         auto_https disable_redirects
         skip_install_trust
         $${first:+default_sni $$first}
-        $${DERBYNET_ACME_CA:+acme_ca $$DERBYNET_ACME_CA}
       }
       (derbynet) {
         handle /derbynet-ca.crt {

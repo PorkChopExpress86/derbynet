@@ -276,6 +276,15 @@ STATIC_URL = "static/"
 # /opt/derbynet/static, and its nginx serves `/static/` from there, since
 # Django serves static files only with DEBUG on. Unset, collectstatic refuses.
 STATIC_ROOT = os.environ.get("DERBYNET_STATIC_ROOT") or None
+if STATIC_ROOT:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "derbynet.staticfiles.VersionedStaticFilesStorage",
+        },
+    }
 
 # The guides under /docs/, as `manage.py build_docs` renders them from docs/
 # (#61). The Docker image renders them at build time into /opt/derbynet/docs.

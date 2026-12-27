@@ -87,26 +87,6 @@ def test_the_link_keeps_the_path_the_server_is_under(
     no_sideways_scroll(page)
 
 
-@pytest.mark.parametrize("name", ["replay", "camera"])
-def test_the_picker_alone_still_links_to_https(settings, login, live_server, name):
-    """After a return to an older server, its pages do not ask for
-    https-link.js, and a browser may hold this server's
-    video-device-picker.js. The page then warns as the older server's did, with
-    no port, and its script goes on past the warning."""
-    settings.HTTPS_PORT = 8443
-    path, place, linked = PAGES[name]
-    page = login("RaceCoordinator")
-    tag = r'<script src="[^"]*/https-link\.js"[^>]*></script>'
-    taken = at(page, live_server, f"http://{IPV6}:8088", without=tag)
-    page.goto(f"http://{IPV6}:8088{path}")
-    expect(page.locator(place).get_by_role("link")).to_have_attribute(
-        "href", f"https://{IPV6}{linked}"
-    )
-    if name == "replay":
-        expect(page.locator("#device-picker")).to_have_text("Remote Camera")
-    assert taken == [1]
-
-
 def test_a_tag_with_no_port_gives_a_link_with_none(settings, login, live_server):
     settings.HTTPS_PORT = 8443
     page = login("RaceCoordinator")

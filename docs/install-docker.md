@@ -2,7 +2,7 @@
 
 DerbyNet runs in Docker. The container is the only way to install DerbyNet (D3). A laptop at the race and a server on the internet run the same image.
 
-The DerbyNet container serves plain HTTP. A second container, Caddy, serves HTTPS in front of it (D107), which the phone cameras and the browser timer need. Docker Compose starts the two together from one file.
+The DerbyNet container serves plain HTTP. A second container, Caddy, serves HTTPS in front of it (D107), which the phone cameras and the browser timer need, and a third, `media`, takes a livestreaming camera. Docker Compose starts all three together from one file.
 
 This guide covers:
 
@@ -60,15 +60,15 @@ What each line of `.env` does:
 | `DERBYNET_ADDRESS` | This computer's address on the race's network, which phones open. Caddy makes the HTTPS certificate for it (D116). `hostname -I` prints the addresses of a Linux computer, and the command keeps the first. When the computer has several, as with a VPN, put the one the phones reach. |
 | `TZ` | The race's time zone. |
 
-Compose starts two containers, `server` and `caddy`, and keeps their data in two volumes, `derbynet_data` and `derbynet_caddy`. Both restart after a reboot, until you stop them. Docker downloads the images the first time, which takes a minute or two. On Linux, put `sudo` in front of each `docker` command unless your user is in the `docker` group. Run the commands from your own user's shell, not a root shell: the shell fills in `$(id -u)` before `sudo` runs, so it is still your own id, but in a root shell it is 0, and the server refuses to run as root.
+Compose starts three containers, `server`, `caddy` and `media` (which takes a livestreaming camera), and keeps their data in two volumes, `derbynet_data` and `derbynet_caddy`. All three restart after a reboot, until you stop them. Docker downloads the images the first time, which takes a minute or two. On Linux, put `sudo` in front of each `docker` command unless your user is in the `docker` group. Run the commands from your own user's shell, not a root shell: the shell fills in `$(id -u)` before `sudo` runs, so it is still your own id, but in a root shell it is 0, and the server refuses to run as root.
 
-The Compose file uses the published image's `latest` tag, which only a full release sets (D89). Until the first one, only test releases are published, so add a line naming the newest test release from the project's [Releases page](https://github.com/PorkChopExpress86/derbynet/releases) to `.env`, for example `DERBYNET_IMAGE=ghcr.io/porkchopexpress86/derbynet_server:v0.1.0-rc3`. If the image is not found, build it from a copy of the repository instead: from the folder that holds `compose.yaml` in a copy of the repository, run `docker compose up -d --build`.
+The Compose file uses the published image's `latest` tag, which only a full release sets (D89). Until the first one, only test releases are published, so add a line naming the newest test release from the project's [Releases page](https://github.com/PorkChopExpress86/derbynet/releases) to `.env`, for example `DERBYNET_IMAGE=ghcr.io/porkchopexpress86/derbynet_server:v0.1.0-rc4`. If the image is not found, build it from a copy of the repository instead: from the folder that holds `compose.yaml` in a copy of the repository, run `docker compose up -d --build`.
 
 When the computer's address changes, as on another network, put the new one in `.env` and run `docker compose up -d` again. Until then, phones see a certificate warning for the new address, which they can accept.
 
 ### If port 80 or 443 is taken
 
-Another web server on the computer may already use port 80 or 443. Docker then refuses to start Caddy and names the port. Either stop the other server, or publish DerbyNet on other ports, with lines such as `DERBYNET_HTTP_PORT=8080` and `DERBYNET_HTTPS_PORT=8443` in `.env`. Then add the port to every address in this guide, as in `http://localhost:8080/`. The timer, replay and replay camera pages, opened over plain HTTP, link to their HTTPS address on the port that `DERBYNET_HTTPS_PORT` names. Name one port there: from a range, Docker takes another port at each start, so the pages cannot name it and link to port 443.
+Another web server on the computer may already use port 80 or 443. Docker then refuses to start Caddy and names the port. Either stop the other server, or publish DerbyNet on other ports, with lines such as `DERBYNET_HTTP_PORT=8080` and `DERBYNET_HTTPS_PORT=8443` in `.env`. Then add the port to every address in this guide, as in `http://localhost:8080/`. The timer, replay and replay camera pages, opened over plain HTTP, link to their HTTPS address on the port that `DERBYNET_HTTPS_PORT` names. Name one port there: from a range, Docker takes another port at each start, so the pages cannot name it and link to port 443. If another program uses port 1935 or UDP port 8189 for `media`, change them in `.env` the same way with `DERBYNET_RTMP_PORT` and `DERBYNET_WEBRTC_PORT`.
 
 ### Plain HTTP with one command
 
@@ -164,13 +164,13 @@ Caddy serves HTTPS on port 443, and plain HTTP on port 80, and passes both to th
 
 Caddy picks the certificate for HTTPS in this order (D119):
 
-1. With a `DERBYNET_DOMAIN` line in `.env`, such as `DERBYNET_DOMAIN=derby.example.org`, a certificate from Let's Encrypt for that domain. The domain must reach this computer from the internet, on ports 80 and 443. Every phone trusts it with no step.
+1. With a `DERBYNET_DOMAIN` line in `.env`, such as `DERBYNET_DOMAIN=derby.example.org`, a certificate from Let's Encrypt for that domain. The domain must reach this computer from the internet, on ports 80 and 443. Every phone trusts it with no step. `localhost`, `127.0.0.1` and each `DERBYNET_ADDRESS` also get certificates from Caddy's own authority, without making on-demand certificates for other names.
 2. With `cert.pem` and `key.pem` in the `tls` folder of the data volume, as an install from before Caddy made them, those two, as they are, even once expired. Phones that accepted that certificate before keep it.
 3. Otherwise a certificate from Caddy's own certificate authority, for `localhost`, `127.0.0.1` and each address in `DERBYNET_ADDRESS`. A phone that opens another name or address gets one too, with a warning it can accept. With only one of the two files in `tls`, Caddy uses its authority, and its log names the file that is missing, as in "tls/ has no key.pem beside cert.pem".
 
 Caddy's certificate authority belongs to this install alone. Its root lasts years, and Caddy renews the certificates it signs by itself. Install the root once on each device, as [Secure contexts](secure-contexts.md) shows, and keep the `derbynet_caddy` volume: a new one makes a new authority, which every phone must install again.
 
-`DERBYNET_ACME_CA` points Caddy at another ACME server than Let's Encrypt, such as Let's Encrypt's staging server, `https://acme-staging-v02.api.letsencrypt.org/directory`, while you try a domain out.
+`DERBYNET_ACME_CA` points Caddy at another ACME server than Let's Encrypt, such as Let's Encrypt's staging server, `https://acme-staging-v02.api.letsencrypt.org/directory`, while you try a domain out. It is used only when `DERBYNET_DOMAIN` is set; without a domain, Caddy logs that it is not used and keeps serving.
 
 ## Use Postgres instead of SQLite
 
@@ -210,7 +210,7 @@ Caddy and the media service read these, from `.env`:
 |---|---|---|
 | `DERBYNET_ADDRESS` | unset | This computer's address on the race's network, such as `192.168.1.20`, for the certificate. Several are separated by commas. |
 | `DERBYNET_DOMAIN` | unset | A domain name for a Let's Encrypt certificate. |
-| `DERBYNET_ACME_CA` | Let's Encrypt | Another ACME server's directory URL. |
+| `DERBYNET_ACME_CA` | Let's Encrypt | Another ACME server's directory URL, used with `DERBYNET_DOMAIN` (ignored without it). |
 | `DERBYNET_HTTP_PORT`, `DERBYNET_HTTPS_PORT` | `80`, `443` | The ports Caddy publishes. The server reads the second too, for its pages' links to HTTPS. |
 | `DERBYNET_MEDIA_SECRET` | none | The secret the media service sends with each question it asks the server about a livestream; with none, there is no livestream (#736). |
 | `DERBYNET_RTMP_HOST` | the first `DERBYNET_ADDRESS` | The name the settings page gives the camera's app for its livestream, such as `rtmp.example.com`, which must resolve to this computer (#736). |

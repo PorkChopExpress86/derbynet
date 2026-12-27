@@ -191,7 +191,10 @@ if [ -n "$prefix" ]; then
     prefix_locations="
         location = /$prefix { return 301 /$prefix/; }
         location = /$prefix/events { include /etc/nginx/derbynet-events.conf; }
-        location /$prefix/static/ { alias /opt/derbynet/static/; }
+        location /$prefix/static/ {
+            alias /opt/derbynet/static/;
+            add_header Cache-Control \$derbynet_static_cache;
+        }
         location /$prefix/ {
             include /etc/nginx/derbynet-proxy.conf;
             proxy_pass http://django/;
@@ -255,6 +258,11 @@ http {
 
     client_max_body_size $MAX_UPLOAD_SIZE;
 
+    map \$arg_v \$derbynet_static_cache {
+        ""      "no-cache";
+        default "public, max-age=31536000, immutable";
+    }
+
     # A trusted proxy in front of this one (DERBYNET_TRUSTED_PROXIES) says
     # the client's scheme, address (X-Forwarded-For, which sets
     # \$remote_addr) and port (X-Real-Port); for anyone else they are this
@@ -293,7 +301,10 @@ $trusted_geo    }
         listen 80 default_server;
         absolute_redirect off;
 $prefix_locations$events_location
-        location /static/ { alias /opt/derbynet/static/; }
+        location /static/ {
+            alias /opt/derbynet/static/;
+            add_header Cache-Control \$derbynet_static_cache;
+        }
         location / {
             include /etc/nginx/derbynet-proxy.conf;
             proxy_pass http://django;
