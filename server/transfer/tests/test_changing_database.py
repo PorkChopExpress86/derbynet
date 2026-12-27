@@ -2,6 +2,7 @@
 -journal side file cannot be followed (#894)."""
 
 import io
+import os
 import re
 import shlex
 import shutil
@@ -20,6 +21,7 @@ from transfer.tests.legacy import (
     crashed_source,
     legacy_folder,
     source_rows,
+    wal_source,
 )
 from transfer.tests.php_layouts import php_install
 
@@ -85,6 +87,19 @@ def _intercept_next_copy(monkeypatch, on_copy):
     monkeypatch.setattr(legacy_source.shutil, "copyfile", wrapped)
 
 
+def _intercept_copy_of(monkeypatch, target: Path, on_copy):
+    """Run `on_copy(real_copyfile, src, dst, follow_symlinks)` when `target` copies."""
+    real_copyfile = shutil.copyfile
+
+    def wrapped(src, dst, *, follow_symlinks=True):
+        if Path(src) == target:
+            monkeypatch.setattr(legacy_source.shutil, "copyfile", real_copyfile)
+            return on_copy(real_copyfile, src, dst, follow_symlinks)
+        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(legacy_source.shutil, "copyfile", wrapped)
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 def test_untouched_delete_database_imports_cleanly(tmp_path, command):
     database = _installed_database(tmp_path)
@@ -104,21 +119,9 @@ def test_untouched_delete_database_imports_cleanly(tmp_path, command):
 @pytest.mark.parametrize("command", COMMANDS)
 def test_untouched_wal_database_imports_cleanly(tmp_path, command):
     database = _installed_database(tmp_path)
-    writer = sqlite3.connect(database)
-    writer.execute("PRAGMA journal_mode=WAL")
-    writer.execute("PRAGMA wal_autocheckpoint=0")
-    writer.execute(
-        "UPDATE RegistrationInfo SET carname = 'From WAL' WHERE carnumber = 101"
-    )
-    writer.commit()
-    # Keep the -wal uncheckpointed beside the database, with no active writer.
-    frozen = tmp_path / "frozen"
-    frozen.mkdir()
-    shutil.copyfile(database, frozen / database.name)
-    shutil.copyfile(f"{database}-wal", frozen / f"{database.name}-wal")
-    writer.close()
-    shutil.copyfile(frozen / database.name, database)
-    shutil.copyfile(f"{frozen / database.name}-wal", f"{database}-wal")
+    wal = wal_source(tmp_path / "wal")
+    shutil.copyfile(wal, database)
+    shutil.copyfile(f"{wal}-wal", f"{database}-wal")
 
     before = _folder_states(database.parent)
     assert f"{database.name}-wal" in before
@@ -132,26 +135,29 @@ def test_untouched_wal_database_imports_cleanly(tmp_path, command):
 @pytest.mark.parametrize("command", COMMANDS)
 def test_side_file_symlink_to_real_file_still_imports(tmp_path, command):
     database = _installed_database(tmp_path)
-    wal_holder = tmp_path / "wal-holder"
-    wal_holder.mkdir()
-    writer = sqlite3.connect(database)
-    writer.execute("PRAGMA journal_mode=WAL")
-    writer.execute("PRAGMA wal_autocheckpoint=0")
-    writer.execute(
-        "UPDATE RegistrationInfo SET carname = 'From Linked WAL' WHERE carnumber = 101"
-    )
-    writer.commit()
-    shutil.copyfile(database, wal_holder / "db.sqlite3")
-    real_wal = wal_holder / "real-wal"
-    shutil.copyfile(f"{database}-wal", real_wal)
-    writer.close()
-    shutil.copyfile(wal_holder / "db.sqlite3", database)
-    Path(f"{database}-wal").symlink_to(real_wal)
+    wal = wal_source(tmp_path / "wal")
+    shutil.copyfile(wal, database)
+    Path(f"{database}-wal").symlink_to(f"{wal}-wal")
     before_names = {p.name for p in database.parent.iterdir()}
 
     command(database)
 
-    assert _car_name(101) == "From Linked WAL"
+    assert _car_name(101) == "From WAL"
+    assert {p.name for p in database.parent.iterdir()} == before_names
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_journal_symlink_to_real_hot_journal_keeps_rollback_message(tmp_path, command):
+    database = _installed_database(tmp_path)
+    crashed = crashed_source(tmp_path / "live")
+    shutil.copyfile(crashed, database)
+    Path(f"{database}-journal").symlink_to(f"{crashed}-journal")
+    before_names = {p.name for p in database.parent.iterdir()}
+
+    with pytest.raises(CommandError, match=r"unfinished write.*-journal"):
+        command(database)
+
+    assert not Event.objects.exists()
     assert {p.name for p in database.parent.iterdir()} == before_names
 
 
@@ -345,6 +351,114 @@ def test_wal_write_after_database_copy_is_refused(tmp_path, monkeypatch, command
     assert not Event.objects.exists()
 
 
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_side_file_appearing_during_copy_is_refused(
+    tmp_path, monkeypatch, command, suffix
+):
+    database = _installed_database(tmp_path)
+    side = database.with_name(database.name + suffix)
+    assert not side.exists()
+
+    def create_side(real_copyfile, src, dst, follow_symlinks):
+        result = real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        side.write_bytes(b"late side file")
+        return result
+
+    _intercept_next_copy(monkeypatch, create_side)
+
+    with pytest.raises(CommandError, match=_changing_match(database)):
+        command(database)
+
+    assert not Event.objects.exists()
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_side_file_changing_during_its_copy_is_refused(
+    tmp_path, monkeypatch, command, suffix
+):
+    database = _installed_database(tmp_path)
+    if suffix == "-wal":
+        wal = wal_source(tmp_path / "wal")
+        shutil.copyfile(wal, database)
+        shutil.copyfile(f"{wal}-wal", f"{database}-wal")
+    else:
+        crashed = crashed_source(tmp_path / "live")
+        shutil.copytree(crashed.parent, database.parent, dirs_exist_ok=True)
+        shutil.copytree(FIXTURES / "v10-photos", database.parent, dirs_exist_ok=True)
+    side = database.with_name(database.name + suffix)
+
+    def mutate_side(real_copyfile, src, dst, follow_symlinks):
+        assert Path(src) == side
+        result = real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        with side.open("ab") as f:
+            f.write(b"\x00")
+        return result
+
+    _intercept_copy_of(monkeypatch, side, mutate_side)
+
+    with pytest.raises(CommandError, match=_changing_match(database)):
+        command(database)
+
+    assert not Event.objects.exists()
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_size_change_with_preserved_mtime_and_inode_is_refused(
+    tmp_path, monkeypatch, command
+):
+    database = _installed_database(tmp_path)
+    before_names = {p.name for p in database.parent.iterdir()}
+
+    def grow_with_same_mtime(real_copyfile, src, dst, follow_symlinks):
+        result = real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        st = database.stat()
+        with database.open("ab") as f:
+            f.write(b"\x00" * 4096)
+        os.utime(database, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert database.stat().st_ino == st.st_ino
+        assert database.stat().st_mtime_ns == st.st_mtime_ns
+        assert database.stat().st_size != st.st_size
+        return result
+
+    _intercept_next_copy(monkeypatch, grow_with_same_mtime)
+
+    with pytest.raises(CommandError, match=_changing_match(database)):
+        command(database)
+
+    assert not Event.objects.exists()
+    assert {p.name for p in database.parent.iterdir()} == before_names
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_inode_change_with_preserved_size_and_mtime_is_refused(
+    tmp_path, monkeypatch, command
+):
+    database = _installed_database(tmp_path)
+    before_names = {p.name for p in database.parent.iterdir()}
+
+    def replace_inode(real_copyfile, src, dst, follow_symlinks):
+        result = real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        st = database.stat()
+        replacement = database.with_name(database.name + ".replacement")
+        replacement.write_bytes(database.read_bytes())
+        os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+        replacement.replace(database)
+        assert database.stat().st_size == st.st_size
+        assert database.stat().st_mtime_ns == st.st_mtime_ns
+        assert database.stat().st_ino != st.st_ino
+        return result
+
+    _intercept_next_copy(monkeypatch, replace_inode)
+
+    with pytest.raises(CommandError, match=_changing_match(database)):
+        command(database)
+
+    assert not Event.objects.exists()
+    assert {p.name for p in database.parent.iterdir()} == before_names
+
+
 def test_linked_database_refusal_names_the_link(tmp_path, monkeypatch):
     real = legacy_folder(tmp_path, "v10", photos=False)
     link = tmp_path / "event" / "derbynet.sqlite3"
@@ -420,5 +534,65 @@ def test_side_symlink_into_unsearchable_folder_is_refused(
             match=rf"cannot copy {re.escape(str(database))}: .*{re.escape(str(side))}",
         ):
             command(database)
+
+    assert not Event.objects.exists()
+
+
+def _linked_db(tmp_path: Path) -> tuple[Path, Path]:
+    real = legacy_folder(tmp_path, "v10", photos=False)
+    link = tmp_path / "event" / "derbynet.sqlite3"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    return link, real
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+@pytest.mark.parametrize(
+    "target_for, reason",
+    [
+        (lambda tmp, _side: tmp / "missing", "No such file or directory"),
+        (lambda _tmp, side: side.name, "Too many levels of symbolic links"),
+    ],
+)
+def test_linked_database_dangling_or_looping_side_symlink_is_refused(
+    tmp_path, suffix, target_for, reason
+):
+    link, real = _linked_db(tmp_path)
+    side = real.with_name(real.name + suffix)
+    side.symlink_to(target_for(tmp_path, side))
+
+    with pytest.raises(
+        CommandError,
+        match=(
+            rf"cannot copy {re.escape(str(link))}: .*{reason}.*"
+            rf"{re.escape(str(side))}"
+        ),
+    ):
+        _import_derbynet(link)
+
+    assert not Event.objects.exists()
+
+
+@not_as_root
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+@pytest.mark.parametrize("mode", [0o000, 0o444, 0o644])
+def test_linked_database_unsearchable_side_symlink_is_refused(tmp_path, suffix, mode):
+    link, real = _linked_db(tmp_path)
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    target = secret / f"target{suffix}"
+    target.write_bytes(b"data")
+    side = real.with_name(real.name + suffix)
+    side.symlink_to(target)
+
+    with locked(secret, mode):
+        with pytest.raises(
+            CommandError,
+            match=(
+                rf"cannot copy {re.escape(str(link))}: .*Permission denied.*"
+                rf"{re.escape(str(side))}"
+            ),
+        ):
+            _import_derbynet(link)
 
     assert not Event.objects.exists()
