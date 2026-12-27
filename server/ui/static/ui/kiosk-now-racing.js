@@ -16,11 +16,20 @@
   var board, columns, lingerMs;
   var shown = {roundid: 0, heat: 0, results: 0};
   var lingerUntil = 0;
+  var lingerTimer = 0;
   var animate = true;
   var racers = 0;
 
   function okToChange() {
     return Date.now() > lingerUntil;
+  }
+
+  // Poll once just past `okToChange()` turning true, replacing any earlier
+  // linger timer (#829).
+  function startLinger() {
+    lingerUntil = Date.now() + lingerMs;
+    clearTimeout(lingerTimer);
+    lingerTimer = setTimeout(Kiosk.pollNow, lingerMs + 1);
   }
 
   function lanes() {
@@ -246,7 +255,7 @@
         return wait(400);
       });
     });
-    return chain.then(function () { lingerUntil = Date.now() + lingerMs; });
+    return chain.then(startLinger);
   }
 
   function best(data) {
@@ -315,9 +324,11 @@
         Kiosk.paused = true;
       } else if (e.data === 'replay-ended') {
         Kiosk.paused = false;
-        if (columns) return;
-        lingerUntil = Date.now() + lingerMs;
-        animate = true;
+        if (!columns) {
+          startLinger();
+          animate = true;
+        }
+        Kiosk.pollNow();
       }
     });
     // 500 ms after each reply (now-racing-poller.js:33-43).
