@@ -308,6 +308,7 @@ def test_a_title_that_grows_with_the_same_lineup_keeps_the_lanes_fitted(
     assert before["lines"] == 1, before
 
     Group.objects.filter(event=event, name="Lions").update(name=LONGER)
+    page.evaluate("kioskNudge()")
 
     expect(page.locator("[data-banner-title]")).to_have_text(
         f"{LONGER}, Heat 1 of 4", timeout=8000

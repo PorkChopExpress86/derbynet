@@ -10,13 +10,17 @@ says only in a rare case, such as the same token twice."""
 
 import json
 import time
+from collections import Counter
 from datetime import datetime
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from django.utils import timezone
 from playwright.sync_api import expect
 
+from core.models import RaceSettings
 from core.services import KIOSK_NAMES
+from kiosks import stream_limits
 from kiosks.models import Kiosk, Scene
 from kiosks.services import assign, request_reload
 from racing.services import heats
@@ -24,6 +28,7 @@ from roster.models import Racer
 from roster.services.racers import pass_racer
 from ui.tests.browser.helpers import pause_clock_at, post_message, wait_until
 from ui.tests.browser.test_kiosk_pages import ADDRESS, day, open_kiosk  # noqa: F401
+from ui.tests.race import run_heat
 from ui.tests.roles import PASSWORDS
 
 pytestmark = pytest.mark.sizes("desktop", reason="a kiosk is a TV")
@@ -600,7 +605,7 @@ NOW_RACING_POLL = "query=poll&"
 def test_a_notice_in_a_replay_brings_no_poll_until_it_ends(page, event, day, change):  # noqa: F811
     """Now racing holds its polls through a replay (D137): the one a notice
     asks for, and the one more that a notice asks for while a reply is out.
-    It asks again 500 ms after the replay, and not before."""
+    It asks again at once when the replay ends (#829)."""
     content = asked(page, NOW_RACING_POLL)
     open_kiosk(page, event, "kiosks/now-racing.kiosk")
     exactly(page, content, 2)
@@ -615,9 +620,6 @@ def test_a_notice_in_a_replay_brings_no_poll_until_it_ends(page, event, day, cha
     exactly(page, content, 3)
 
     post_message(page, "replay-ended")
-    page.clock.run_for(499)
-    exactly(page, content, 3)
-    page.clock.run_for(1)
 
     exactly(page, content, 4)
 
@@ -717,3 +719,528 @@ def test_a_stream_that_ended_for_good_is_opened_again_5_to_10_s_later(
     page.clock.run_for(1)
 
     exactly(page, content, 2)
+
+
+# ----- stretched content polls while the stream is open (#829) -----
+
+STRETCH_MS = 15_000
+HEAT_WITHIN_MS = 1000
+OWN_POLL_MS = 500
+LINGER_MS = 2000
+COUNT_WINDOW_MS = 20_000
+
+RECORD_TIMEOUTS = """(() => {
+  window.queuedDelays = [];
+  const origSetTimeout = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => {
+    window.queuedDelays.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  };
+})();"""
+
+
+def test_stretched_now_racing_shows_a_finished_heat_within_1_s(page, event, day):  # noqa: F811
+    """AC1 (#829): with the stream open and the content poll stretched to
+    15 s (`STRETCH_MS`), a heat that finishes shows its times on now racing
+    within 1 s (`HEAT_WITHIN_MS`). Slack is `HEAT_WITHIN_MS - READ_SECONDS`
+    (1000 - 200 = 800 ms) less the poll's round trip. A 2 s quiet watch
+    before `run_heat` confirms no 500 ms timed poll is running, and the
+    recorded `setTimeout` delays confirm `STRETCH_MS` was queued."""
+    from kiosks.stream_limits import READ_SECONDS
+
+    assert READ_SECONDS == 0.2
+    page.add_init_script(HEAR)
+    page.add_init_script(RECORD_TIMEOUTS)
+    content = asked(page, NOW_RACING_POLL)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first race token")
+    wait_until(page, lambda: len(content) >= 2, "initial and token polls")
+    after_init = len(content)
+    page.wait_for_timeout(2000)
+    assert len(content) == after_init, content
+    # one read: queuedDelays records every setTimeout delay since page load.
+    delays = page.evaluate("queuedDelays")
+    assert STRETCH_MS in delays, delays
+    before = len(content)
+
+    run_heat(event, times=(2.5, 2.6, 2.7, 2.8))
+
+    expect(page.locator('[data-lane="1"] [data-time]')).to_have_text(
+        "2.500", timeout=HEAT_WITHIN_MS
+    )
+    assert len(content) == before + 1
+
+
+def test_next_heat_shows_within_1_s_of_linger_end_with_no_notice(page, event, day):  # noqa: F811
+    """AC2 (#829): with the stream open and no further notice, the next heat
+    shows within 1 s (`HEAT_WITHIN_MS`) of the 2 s linger's end
+    (`LINGER_MS`). Slack is `HEAT_WITHIN_MS` less the poll's round trip.
+    Fails if `startLinger()`'s poll at linger end is removed, because the
+    stretched poll is 15 s (`STRETCH_MS`) away."""
+    RaceSettings.objects.filter(event=event).update(now_racing_linger_ms=LINGER_MS)
+    page.add_init_script(HEAR)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    expect(page.locator("[data-banner-title]")).to_have_text("Lions, Heat 1 of 4")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first race token")
+
+    run_heat(event, times=(2.5, 2.6, 2.7, 2.8))
+    for lane_num in range(1, 5):
+        expect(page.locator(f'[data-lane="{lane_num}"] [data-place]')).not_to_be_empty(
+            timeout=5000
+        )
+    notices_at_land = heard(page, "race")
+
+    expect(page.locator("[data-banner-title]")).to_have_text(
+        "Lions, Heat 2 of 4", timeout=LINGER_MS + HEAT_WITHIN_MS
+    )
+    assert heard(page, "race") == notices_at_land
+
+
+def test_places_start_landing_again_within_1_s_of_replay_ended(page, event, day):  # noqa: F811
+    """AC3 (#829): with the stream open and no further notice, places start
+    to land again within 1 s (`HEAT_WITHIN_MS`) of `replay-ended`, blanking
+    and re-landing on rows. Slack is `HEAT_WITHIN_MS` less the poll's round
+    trip. Fails if `Kiosk.pollNow()` or `!columns` on `replay-ended` is
+    removed."""
+    RaceSettings.objects.filter(event=event).update(now_racing_linger_ms=10_000)
+    page.add_init_script(HEAR)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    expect(page.locator("[data-banner-title]")).to_have_text("Lions, Heat 1 of 4")
+    run_heat(event, times=(2.5, 2.6, 2.7, 2.8))
+    expect(page.locator("[data-place].k-shown")).to_have_count(4, timeout=5000)
+
+    post_message(page, "replay-started")
+    page.wait_for_function("window.Kiosk.paused === true")
+    page.evaluate(
+        """() => {
+          window.placeCleared = false;
+          const obs = new MutationObserver(() => {
+            for (const el of document.querySelectorAll('[data-place]')) {
+              if (el.textContent === '') window.placeCleared = true;
+            }
+          });
+          for (const el of document.querySelectorAll('[data-place]')) {
+            obs.observe(el, {childList: true, characterData: true, subtree: true});
+          }
+        }"""
+    )
+    notices_before = heard(page, "race")
+    content = asked(page, NOW_RACING_POLL)
+
+    post_message(page, "replay-ended")
+
+    wait_until(
+        page, lambda: len(content) >= 1, "replay-ended poll", HEAT_WITHIN_MS / 1000
+    )
+    page.wait_for_function("window.placeCleared === true", timeout=HEAT_WITHIN_MS)
+    expect(page.locator("[data-place].k-shown")).to_have_count(4, timeout=5000)
+    assert heard(page, "race") == notices_before
+
+
+def test_columnar_polls_on_replay_ended_without_linger_or_relanding(
+    page,
+    event,
+    day,  # noqa: F811
+):
+    """AC3 (#829): with the stream open, a columnar now-racing page polls
+    within 1 s (`HEAT_WITHIN_MS`) of `replay-ended`, and neither lingers nor
+    lands places again. Slack is `HEAT_WITHIN_MS` less the poll's round
+    trip."""
+    RaceSettings.objects.filter(event=event).update(now_racing_linger_ms=10_000)
+    page.add_init_script(HEAR)
+    open_kiosk(page, event, "kiosks/now-racing-columnar.kiosk")
+    expect(page.locator("[data-banner-title]")).to_have_text("Lions, Heat 1 of 4")
+    run_heat(event, times=(2.5, 2.6, 2.7, 2.8))
+    expect(page.locator("[data-place].k-shown")).to_have_count(4, timeout=5000)
+
+    post_message(page, "replay-started")
+    page.wait_for_function("window.Kiosk.paused === true")
+    page.evaluate(
+        """() => {
+          window.placeCleared = false;
+          const obs = new MutationObserver(() => {
+            for (const el of document.querySelectorAll('[data-place]')) {
+              if (el.textContent === '') window.placeCleared = true;
+            }
+          });
+          for (const el of document.querySelectorAll('[data-place]')) {
+            obs.observe(el, {childList: true, characterData: true, subtree: true});
+          }
+        }"""
+    )
+    notices_before = heard(page, "race")
+    content = asked(page, NOW_RACING_POLL)
+
+    post_message(page, "replay-ended")
+
+    wait_until(
+        page,
+        lambda: len(content) >= 1,
+        "columnar replay-ended poll",
+        HEAT_WITHIN_MS / 1000,
+    )
+    page.wait_for_timeout(500)
+    # one read: placeCleared records whether any [data-place] cleared.
+    assert not page.evaluate("window.placeCleared")
+    expect(page.locator("[data-place].k-shown")).to_have_count(4)
+    assert heard(page, "race") == notices_before
+
+
+@pytest.mark.usefixtures("paused")
+def test_replay_ended_replaces_earlier_linger_timer(page, event, day):  # noqa: F811
+    """Scope (#829): `startLinger()` on `replay-ended` replaces an earlier
+    linger timer set at the end of `results()`, so passing the first linger
+    end fires no early poll; a replay starting before linger ends still
+    pauses the poll."""
+    linger_ms = 5000
+    RaceSettings.objects.filter(event=event).update(now_racing_linger_ms=linger_ms)
+    content = asked(page, NOW_RACING_POLL)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, content, 2)
+
+    with page.expect_response(lambda r: NOW_RACING_POLL in r.url):
+        run_heat(event, times=(2.5, 2.6, 2.7, 2.8))
+    expect(page.locator("[data-place].k-shown")).to_have_count(1)
+    for _ in range(4):
+        page.clock.run_for(400)
+    expect(page.locator("[data-place].k-shown")).to_have_count(4)
+
+    page.clock.run_for(2000)
+    post_message(page, "replay-started")
+    page.wait_for_function("window.Kiosk.paused === true")
+    page.clock.run_for(500)
+    exactly(page, content, 3)
+
+    with page.expect_response(lambda r: NOW_RACING_POLL in r.url):
+        post_message(page, "replay-ended")
+    exactly(page, content, 4)
+
+    for _ in range(4):
+        page.clock.run_for(400)
+    # Now at t0 + 4100 (901 ms before first linger end at t0 + 5001),
+    # and poll.busy is false. Advancing 1000 ms passes t0 + 5001.
+    page.clock.run_for(1000)
+    exactly(page, content, 4)
+
+    page.clock.run_for(linger_ms)
+    wait_until(page, lambda: len(content) >= 5, "second linger end poll")
+
+
+@pytest.mark.usefixtures("paused")
+def test_stream_502_drops_to_own_intervals_and_recovers_to_stretched(
+    page,
+    page_errors,
+    event,
+    day,  # noqa: F811
+):
+    """AC4 (#829): when the stream ends with 502, the page polls at its own
+    500 ms interval (`OWN_POLL_MS`) immediately; once the stream is served
+    again, it returns to 15 s (`STRETCH_MS`). Runs in Chromium and WebKit."""
+    page_errors.allow(r"^console: Failed to load resource: .* status of 502 ")
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
+    page_errors.allow(r"^console: event stream refused: \S+/events\?")
+    page_errors.allow(r"^request failed: \S+/events\?\S+ net::ERR_ABORTED$")
+    page.add_init_script("Math.random = () => 0")
+    content = asked(page, NOW_RACING_POLL)
+
+    fail_stream = False
+    streams = []
+
+    def handle_events(route):
+        streams.append(route.request.url)
+        if fail_stream:
+            route.fulfill(status=502, body="Bad Gateway")
+        else:
+            route.continue_()
+
+    page.route(EVENTS, handle_events)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, content, 2)
+
+    # Stream is open: 1000 ms brings no 500 ms poll.
+    page.clock.run_for(1000)
+    exactly(page, content, 2)
+
+    # Advance to just before the 15 s silence timeout, then trigger 502.
+    page.clock.run_for(STRETCH_MS - 1000 - 1)
+    exactly(page, content, 2)
+    fail_stream = True
+    page.clock.run_for(1)
+    wait_until(page, lambda: len(streams) >= 2, "502 stream")
+    before_502 = len(content)
+
+    # During 502 backoff (5000 ms), page polls at 500 ms. Wait for each
+    # response so the 'after' timer for the next 500 ms poll is queued.
+    with page.expect_response(lambda r: NOW_RACING_POLL in r.url):
+        page.clock.run_for(OWN_POLL_MS)
+    assert len(content) == before_502 + 1
+    with page.expect_response(lambda r: NOW_RACING_POLL in r.url):
+        page.clock.run_for(OWN_POLL_MS)
+    assert len(content) == before_502 + 2
+
+    # Recover stream at 5000 ms reopen.
+    fail_stream = False
+    page.clock.run_for(5000 - 2 * OWN_POLL_MS)
+    wait_until(page, lambda: len(streams) >= 3, "recovered stream")
+    wait_until(page, lambda: heard(page, "race") >= 2, "recovered token")
+    page.wait_for_timeout(WATCH_MS)
+    after_recover = len(content)
+
+    # Back to stretched 15 s: 2000 ms brings no poll.
+    page.clock.run_for(2000)
+    exactly(page, content, after_recover)
+
+
+@pytest.mark.usefixtures("paused")
+def test_silent_open_stream_for_15_s_drops_back_to_own_intervals(
+    page,
+    page_errors,
+    monkeypatch,
+    event,
+    day,  # noqa: F811
+    change,
+):
+    """AC5 (#829): an open stream that sends nothing for 15 s (`STRETCH_MS`)
+    is closed, a new stream is opened, and the page drops back to its own
+    500 ms (`OWN_POLL_MS`) intervals immediately."""
+    page_errors.allow(r"^console: Failed to load resource: .* status of 502 ")
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
+    page_errors.allow(r"^console: event stream refused: \S+/events\?")
+    page_errors.allow(r"^request failed: \S+/events\?\S+ net::ERR_ABORTED$")
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 999)
+    content = asked(page, NOW_RACING_POLL)
+    streams = []
+
+    def handle_events(route):
+        streams.append(route.request.url)
+        if len(streams) == 1:
+            route.continue_()
+        else:
+            route.fulfill(status=502, body="Bad Gateway")
+
+    page.route(EVENTS, handle_events)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, content, 2)
+
+    # Hold a notice poll for 1000 ms so its 15 s timer ends 1000 ms after
+    # silentTimer; only dropStream() can reschedule it to 500 ms.
+    held = Held(page, NOW_RACING_POLL)
+    change()
+    held.wait()
+    page.clock.run_for(1000)
+    held.release()
+    exactly(page, content, 3)
+
+    # Just before 15 s: still stretched, no polls.
+    page.clock.run_for(STRETCH_MS - 1000 - 1)
+    exactly(page, content, 3)
+    assert len(streams) == 1
+
+    # At 15 s: silence watchdog closes dead stream, opens stream 2, and
+    # reschedules stretched poll to 500 ms.
+    page.clock.run_for(1)
+    wait_until(page, lambda: len(streams) == 2, "reopened stream")
+    before = len(content)
+    page.clock.run_for(OWN_POLL_MS)
+    wait_until(page, lambda: len(content) >= before + 1, "own-rate poll after silence")
+
+
+@pytest.mark.usefixtures("paused")
+def test_failed_notice_poll_retries_at_own_500_ms_interval(
+    page,
+    page_errors,
+    event,
+    day,  # noqa: F811
+    change,
+):
+    """AC6 (#829): with the stream open, a notice-triggered now-racing poll
+    that gets HTTP 500 retries at its own 500 ms (`OWN_POLL_MS`) interval,
+    not 15 s (`STRETCH_MS`). Fails if the reject path queues `interval(poll)`."""
+    page_errors.allow(r"^console: Failed to load resource: .* status of 500 ")
+    content = asked(page, NOW_RACING_POLL)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, content, 2)
+
+    fail_next = True
+
+    def handle_poll(route):
+        nonlocal fail_next
+        if fail_next:
+            fail_next = False
+            route.fulfill(status=500, body="Server Error")
+        else:
+            route.continue_()
+
+    page.route(lambda url: NOW_RACING_POLL in url, handle_poll)
+    change()
+    exactly(page, content, 3)
+
+    page.clock.run_for(OWN_POLL_MS - 1)
+    exactly(page, content, 3)
+    page.clock.run_for(1)
+    exactly(page, content, 4)
+
+
+@pytest.mark.usefixtures("paused")
+def test_onerror_in_connecting_keeps_silent_timer_and_unstretched_poll(
+    page,
+    page_errors,
+    monkeypatch,
+    event,
+    day,  # noqa: F811
+):
+    """AC4/AC5 (#829): when an open stream drops into `CONNECTING`
+    (`readyState === 0`), `onerror` drops polls to 500 ms (`OWN_POLL_MS`)
+    and does not clear `silentTimer`, so `onSilent()` still reopens after
+    15 s (`STRETCH_MS`); a second `onerror` while already unstretched does
+    not reset the pending 500 ms poll timer."""
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 999)
+    page_errors.allow(r"^console: Failed to load resource: .* status of 502 ")
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
+    page_errors.allow(r"^console: event stream refused: \S+/events\?")
+    page_errors.allow(r"^request failed: \S+/events\?\S+ net::ERR_ABORTED$")
+    content = asked(page, NOW_RACING_POLL)
+    streams = []
+
+    def handle_events(route):
+        streams.append(route.request.url)
+        if len(streams) == 1:
+            route.fulfill(
+                status=200,
+                headers={"Content-Type": "text/event-stream"},
+                body="event: race\ndata: 1:1\n\n",
+            )
+        else:
+            route.fulfill(status=502, body="Bad Gateway")
+
+    page.route(EVENTS, handle_events)
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, content, 2)
+
+    # Stream 1 hit EOF -> readyState CONNECTING (0), dropped to 500 ms.
+    # Advancing 250 ms leaves 250 ms on the 500 ms timer.
+    page.clock.run_for(OWN_POLL_MS // 2)
+    exactly(page, content, 2)
+    held = Held(page, NOW_RACING_POLL)
+    page.clock.run_for(OWN_POLL_MS // 2)
+    held.wait()
+    exactly(page, content, 3)
+
+    # Hold poll 3 until 250 ms before 15 s so the next 500 ms timer is due at
+    # 15_250 ms (250 ms after onSilent() calls dropStream() at 15_000 ms).
+    page.clock.run_for(STRETCH_MS - OWN_POLL_MS - OWN_POLL_MS // 2)
+    held.release()
+    page.wait_for_timeout(WATCH_MS)
+
+    # silentTimer was not cleared on CONNECTING error, so it fires at 15 s
+    # and opens a new stream immediately.
+    before = len(content)
+    streams_before = len(streams)
+    page.clock.run_for(OWN_POLL_MS // 2)
+    wait_until(
+        page,
+        lambda: len(streams) > streams_before,
+        "reopened after silence",
+        timeout_s=0.2,
+    )
+
+    # dropStream() at 15 s must not reset the already-unstretched 500 ms timer.
+    page.clock.run_for(OWN_POLL_MS // 2)
+    wait_until(
+        page,
+        lambda: len(content) >= before + 1,
+        "unstretched poll not reset",
+        timeout_s=1,
+    )
+
+
+@pytest.mark.usefixtures("paused")
+def test_slideshow_and_poll_kiosk_keep_their_intervals_with_stream_open(
+    page,
+    event,
+    day,  # noqa: F811
+):
+    """AC7 (#829): with the stream open, slideshow still polls `slide.next`
+    every 10 s and `poll.kiosk` still runs every 5 s."""
+    slides = asked(page, "query=slide.next")
+    kiosks = asked(page, KIOSK_POLL)
+    open_kiosk(page, event, "kiosks/slideshow.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "first token")
+    exactly(page, kiosks, 1)
+    exactly(page, slides, 0)
+
+    page.clock.run_for(POLL_MS)
+    exactly(page, kiosks, 2)
+    exactly(page, slides, 0)
+
+    page.clock.run_for(POLL_MS)
+    exactly(page, kiosks, 3)
+    exactly(page, slides, 1)
+
+
+@pytest.mark.usefixtures("paused")
+def test_please_check_in_keeps_30_s_interval_with_stream_open(
+    page,
+    monkeypatch,
+    event,
+    day,  # noqa: F811
+):
+    """AC7 (#829): with the stream open, `please-check-in` still polls every
+    30 s (`2 * STRETCH_MS`), not 15 s (`STRETCH_MS`)."""
+    monkeypatch.setattr(stream_limits, "ALIVE_SECONDS", 0.2)
+    checkins = asked(page, CHECK_IN)
+    open_kiosk(page, event, "kiosks/please-check-in.kiosk")
+    wait_until(page, lambda: heard(page, "race") >= 1, "check-in first token")
+    exactly(page, checkins, 1)
+
+    for _ in range(2):
+        page.clock.run_for(10_000)
+        page.wait_for_timeout(300)
+    exactly(page, checkins, 1)
+
+    page.clock.run_for(10_000)
+    exactly(page, checkins, 2)
+
+
+def _count_requests_for_20_s(page, event, block_stream: bool) -> Counter:
+    counts = Counter()
+
+    def record(req):
+        parsed = urlparse(req.url)
+        qs = parse_qs(parsed.query)
+        label = qs["query"][0] if "query" in qs else parsed.path
+        counts[label] += 1
+
+    if block_stream:
+        page.route(EVENTS, lambda route: route.abort())
+    open_kiosk(page, event, "kiosks/now-racing.kiosk")
+    expect(page.locator("[data-banner-title]")).to_have_text("Lions, Heat 1 of 4")
+    page.wait_for_timeout(1000)
+    counts.clear()
+    page.on("request", record)
+    page.wait_for_timeout(COUNT_WINDOW_MS)
+    page.remove_listener("request", record)
+    return counts
+
+
+def test_20_s_now_racing_request_counts_open_vs_blocked(page, page_errors, event, day):  # noqa: F811
+    """AC8 (#829): counts requests sent by one now-racing kiosk in 20 s
+    (`COUNT_WINDOW_MS`) with `/events` open vs blocked, by endpoint, and
+    asserts the open stream sends fewer."""
+    page_errors.allow(r"^request failed: \S+/events\?\S+ ")
+    page_errors.allow(r"^console: Failed to load resource: net::ERR_FAILED$")
+    page_errors.allow(r"^console: event stream ended: \S+/events\?")
+
+    open_counts = _count_requests_for_20_s(page, event, block_stream=False)
+    blocked_counts = _count_requests_for_20_s(page, event, block_stream=True)
+
+    print(f"20s open: {dict(open_counts)} total={sum(open_counts.values())}")
+    print(f"20s blocked: {dict(blocked_counts)} total={sum(blocked_counts.values())}")
+    assert sum(open_counts.values()) < sum(blocked_counts.values())
+    assert open_counts["poll"] < blocked_counts["poll"]
+    assert open_counts["/events"] == 0

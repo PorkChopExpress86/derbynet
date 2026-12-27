@@ -14,9 +14,15 @@
 // - The page listens to `/events` (#818), which says that something it
 //   polls for changed (D21, ADR-15, #820): a `kiosk` notice runs the kiosk
 //   poll, and a `race` notice the content polls, but for one registered with
-//   `{notices: false}`. A notice carries no data, and the polls above go on
-//   as they are, so a page with no stream, or a browser with no
-//   EventSource, only hears later.
+//   `{notices: false}`. While the stream is open (#829), each notice-taking
+//   content poll is stretched to at least 15 s (so now racing, awards, on
+//   deck and results by racer poll every 15 s, please check in stays at
+//   30 s, slideshow stays at 10 s, and `poll.kiosk` stays at 5 s). On a
+//   poll failure, the retry is queued at the poll's own `ms`. When the
+//   stream closes, errors, or hears nothing (`onopen`, `alive`, `kiosk`,
+//   `race`) for 15 s, the page drops back to its own `ms` at once and
+//   reopens a silent stream. `Kiosk.pollNow()` triggers the notice-taking
+//   content polls.
 // - `kioskNudge()` runs the kiosk poll and every content poll at once, for
 //   the tests.
 // - `Kiosk.paused` holds the content polls: each queues its next turn and
@@ -147,12 +153,18 @@
   };
 
   // Register a content poll. `fetch` returns a promise (or nothing). With
-  // `{notices: false}` as `options`, no notice of the stream runs it.
+  // `{notices: false}` as `options`, no notice of the stream runs it, and
+  // its interval is not stretched while the stream is open.
+  var STRETCH_MS = 15000;
+  var SILENT_MS = 15000;
+  var streamOpen = false;
+
   Kiosk.poll = function (fetchFn, ms, mode, options) {
     var poll = {
       fetch: fetchFn, ms: ms, mode: mode || 'after', timer: 0, busy: false,
       notices: !options || options.notices !== false,
       again: false,  // a notice came while it was out
+      stretched: false,
     };
     polls.push(poll);
     if (poll.mode === 'every') {
@@ -161,29 +173,40 @@
     return poll;
   };
 
-  function queue(poll) {
+  function interval(poll) {
+    return streamOpen && poll.notices ? STRETCH_MS : poll.ms;
+  }
+
+  function queue(poll, ms) {
     if (poll.mode !== 'after') return;
     clearTimeout(poll.timer);
-    poll.timer = setTimeout(function () { run(poll); }, poll.ms);
+    poll.stretched = ms > poll.ms;
+    poll.timer = setTimeout(function () {
+      poll.stretched = false;
+      run(poll);
+    }, ms);
   }
 
   function run(poll) {
     if (poll.busy) return;
     if (Kiosk.paused) {
-      queue(poll);
+      queue(poll, interval(poll));
       return;
     }
     poll.busy = true;
-    var done = function () {
+    var finish = function (ms) {
       poll.busy = false;
       if (poll.again) {
         poll.again = false;
         run(poll);
       } else {
-        queue(poll);
+        queue(poll, ms);
       }
     };
-    Promise.resolve().then(poll.fetch).then(done, done);
+    Promise.resolve().then(poll.fetch).then(
+      function () { finish(interval(poll)); },
+      function () { finish(poll.ms); }
+    );
   }
 
   // Fetch every poll endpoint now.
@@ -201,6 +224,17 @@
     else run(poll);
   }
 
+  Kiosk.pollNow = function () {
+    polls.forEach(runForNotice);
+  };
+
+  function dropStream() {
+    streamOpen = false;
+    polls.forEach(function (poll) {
+      if (poll.stretched) queue(poll, poll.ms);
+    });
+  }
+
   // The browser reconnects a stream that dropped by itself. It gives up on
   // a reply that is no event stream, such as nginx's 502 or the 204 of a
   // server that cannot stream, and the page then opens a new one after
@@ -215,9 +249,22 @@
     var tokens = {};
     var stream = new EventSource(
       config.events + '?topics=' + (config.address ? 'kiosk,race' : 'race'));
+    var silentTimer = 0;
+
+    function resetSilent() {
+      clearTimeout(silentTimer);
+      silentTimer = setTimeout(onSilent, SILENT_MS);
+    }
+
+    function onSilent() {
+      stream.close();
+      dropStream();
+      listen();
+    }
 
     function on(topic, act) {
       stream.addEventListener(topic, function (e) {
+        resetSilent();
         if (tokens[topic] === e.data) return;
         tokens[topic] = e.data;
         act();
@@ -227,13 +274,21 @@
     // The server sends every topic's token on each connection, and the first
     // ones all count as new, whatever they say: a change made while the page
     // was not connected brought no notice.
-    stream.onopen = function () { tokens = {}; };
+    stream.onopen = function () {
+      tokens = {};
+      streamOpen = true;
+      resetSilent();
+    };
+    stream.addEventListener('alive', resetSilent);
     on('kiosk', Kiosk.pollKiosk);
-    on('race', function () { polls.forEach(runForNotice); });
+    on('race', Kiosk.pollNow);
     stream.onerror = function () {
+      dropStream();
       if (stream.readyState !== EventSource.CLOSED) return;
+      clearTimeout(silentTimer);
       setTimeout(listen, REOPEN_MS + Math.random() * REOPEN_MS);
     };
+    resetSilent();
   }
 
   Kiosk.start = function () {
