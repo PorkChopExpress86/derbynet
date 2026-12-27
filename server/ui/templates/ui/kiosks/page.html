@@ -18,8 +18,9 @@
 </div>
 {% endblock %}
 {% block sheets %}
-{# One sheet for a kiosk's page picker, name and Configure form. Its body loads when a control opens it. #}
+{# One sheet for a kiosk's page picker, name and Configure form. Its body loads when a control opens it; #kiosks-page-picker keeps the page picker's 15 thumbnail frames alive across openings so WebKit does not leak frame memory (#893). #}
 {% component "sheet" name="kiosks" title="" title_x="$store.kioskSheet.title" %}
+  <div id="kiosks-page-picker" hidden></div>
   <div id="kiosks-sheet-body" aria-live="polite"><p class="py-6 text-center text-ink-muted">Loading…</p></div>
 {% endcomponent %}
 {% endblock %}

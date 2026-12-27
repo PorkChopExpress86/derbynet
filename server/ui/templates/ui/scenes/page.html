@@ -39,8 +39,9 @@
 </div>
 {% endblock %}
 {% block sheets %}
-{# One sheet for New scene, Delete scene, Add kiosk name, a page picker and a Configure form. Its body loads when a control opens it. #}
+{# One sheet for New scene, Delete scene, Add kiosk name, a page picker and a Configure form. Its body loads when a control opens it; #scenes-page-picker keeps the page picker's 15 thumbnail frames alive across openings (#893). #}
 {% component "sheet" name="scenes" title="" title_x="$store.sceneSheet.title" %}
+  <div id="scenes-page-picker" hidden></div>
   <div id="scenes-sheet-body" aria-live="polite"><p class="py-6 text-center text-ink-muted">Loading…</p></div>
 {% endcomponent %}
 {% endblock %}

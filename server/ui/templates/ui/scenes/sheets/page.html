@@ -1,5 +1,5 @@
 {% load ui %}{# The page a kiosk name shows in the scene (#46), or none, which takes the name out of the scene. Each page has a thumbnail of that page with no parameters (#237). #}
-<div x-data x-init="sceneSheet.show('Page for {{ name|escapejs }}')" data-page-sheet>
+<div x-data x-init="sceneSheet.show('Page for {{ name|escapejs }}')" data-page-sheet data-sheet-title="Page for {{ name }}">
   <form hx-post="{% url 'scenes-page' %}" hx-target="#{{ sheet_body }}" hx-swap="innerHTML" hx-include="this" hx-sync="this:drop">
     <input type="hidden" name="scene" value="{{ scene_id }}">
     <input type="hidden" name="name" value="{{ name }}">
