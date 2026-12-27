@@ -50,6 +50,7 @@ control unbound once its task ends fails the test (#46 retro).
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -1445,9 +1446,59 @@ def htmx_post(page, path: str):
     htmx_settled(page)
 
 
+_SHOOT_OWNERS: Path | None = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _shoot_owners(tmp_path_factory):
+    """A directory shared across all xdist workers of one pytest run to
+    record which test wrote each screenshot name (#888)."""
+    global _SHOOT_OWNERS
+    base = tmp_path_factory.getbasetemp()
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        base = base.parent
+    owners = base / "shoot-owners"
+    owners.mkdir(parents=True, exist_ok=True)
+    _SHOOT_OWNERS = owners
+    yield
+    _SHOOT_OWNERS = None
+
+
+def _current_test_id() -> str:
+    raw = os.environ.get("PYTEST_CURRENT_TEST", "").split(" (", 1)[0]
+    raw = re.sub(r"\[\d+-\d+\]$", "", raw)
+    return re.sub(r"-\d+-\d+\]$", "]", raw)
+
+
+def _claim_screenshot(name: str, size: str, browser_name: str) -> None:
+    if _SHOOT_OWNERS is None:
+        return
+    test_id = _current_test_id()
+    owner_file = _SHOOT_OWNERS / f"{name}-{size}-{browser_name}.owner"
+    owner_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=_SHOOT_OWNERS)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(test_id)
+        try:
+            os.link(tmp_name, owner_file)
+        except FileExistsError:
+            other = owner_file.read_text(encoding="utf-8")
+            if other != test_id:
+                raise AssertionError(
+                    f"duplicate screenshot {name}-{size}.png ({browser_name}): "
+                    f"written by {other} and {test_id}"
+                ) from None
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
+
+
 def shoot(page, name: str, full_page: bool = True) -> Path:
     """`full_page=False` for an open sheet, which is fixed to the screen."""
     no_sideways_scroll(page)
+    browser = getattr(getattr(page.context, "browser", None), "browser_type", None)
+    browser_name = browser.name if browser is not None else "unknown"
+    _claim_screenshot(name, page.size, browser_name)
     path = SCREENSHOTS / f"{name}-{page.size}.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=path, full_page=full_page)

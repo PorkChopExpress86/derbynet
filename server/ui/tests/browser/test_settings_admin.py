@@ -163,7 +163,7 @@ def test_weigh_in_in_ounces_shows_at_check_in(login, event):
     with htmx_post(page, "/settings/weigh-in/"):
         row.get_by_role("button", name="Save").click()
     expect(section.locator('[data-weigh-in="Outlaws"] [data-saved]')).to_be_visible()
-    shoot(page, "settings-weigh-in")
+    shoot(page, "settings-weigh-in-ounces")
 
     page.goto("/checkin/")
     racer = page.locator(f'[data-racer="{outlaw.pk}"]')
@@ -286,7 +286,7 @@ def test_purge_racers_on_a_phone(login, event):
     page.goto("/setup/")
     data = page.locator('[data-section="data"]')
     data.scroll_into_view_if_needed()
-    shoot(page, "setup-data", full_page=False)
+    shoot(page, "setup-purge-data", full_page=False)
     data.get_by_role("button", name="Delete racers…").click()
     sheet = page.locator('[data-sheet="setup"]')
     confirm = sheet.get_by_role("button", name="Delete 42 racers")
