@@ -80,6 +80,10 @@ class TimerEvent {
     this.sendAfterMs(when - Date.now(), event, args);
   }
 
+  static cancel(event) {
+    g_clock_worker.postMessage([event]);
+  }
+
   static sendImmediately(event, args) {
     this.handleEvent(event, args);
   }

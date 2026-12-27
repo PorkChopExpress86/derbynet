@@ -901,3 +901,386 @@ def test_the_log_tail_backs_off(login, event):
         assert want - 10 <= gap < ceiling, (gaps, expected)
     text = page.locator("[data-log-text]").text_content()
     assert text == big + "end of log\n"
+
+
+def _fake_champ_serial() -> str:
+    return """(() => {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let controller = null;
+  let readBuf = "";
+  const fake = {
+    gateOpen: false,
+    lanes: 2,
+    writes: [],
+    push(text) {
+      controller.enqueue(encoder.encode(text));
+    },
+  };
+  window.__serialFake = fake;
+
+  const port = {
+    readable: null,
+    writable: null,
+    getInfo() {
+      return { usbVendorId: 0x0403, usbProductId: 0x6001 };
+    },
+    async open() {
+      readBuf = "";
+      port.readable = new ReadableStream({
+        start(c) { controller = c; },
+        cancel() { controller = null; },
+      });
+      port.writable = new WritableStream({
+        write(chunk) {
+          readBuf += decoder.decode(chunk);
+          let idx;
+          while ((idx = readBuf.indexOf("\\r")) >= 0) {
+            const cmd = readBuf.slice(0, idx);
+            readBuf = readBuf.slice(idx + 1);
+            fake.writes.push({ cmd, at: Date.now() });
+            const replies = {
+              v: () => "eTekGadget SmartLine Timer\\n",
+              on: () => fake.lanes + "\\n",
+              rs: () => (fake.gateOpen ? "1\\n" : "0\\n"),
+            };
+            if (cmd in replies) {
+              fake.push(replies[cmd]());
+            }
+          }
+        },
+      });
+    },
+    async close() {
+      controller = null;
+    },
+  };
+
+  Object.defineProperty(navigator, "serial", {
+    configurable: true,
+    value: {
+      getPorts: async () => [port],
+      requestPort: async () => port,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+})();"""
+
+
+def _heat_times(round_, heat: int) -> list[float | None]:
+    return list(
+        HeatLane.objects.filter(round=round_, heat=heat)
+        .order_by("lane")
+        .values_list("finish_time", flat=True)
+    )
+
+
+def _post_has(response, needle: str) -> bool:
+    body = response.request.post_data
+    return body is not None and needle in body
+
+
+def _push_and_wait_finished(page, text: str) -> None:
+    with page.expect_response(lambda r: _post_has(r, "message=FINISHED")):
+        page.evaluate("t => window.__serialFake.push(t)", text)
+
+
+def _wait_for_mask_lanes(page, since_idx: int, min_at_ms: int = 0) -> None:
+    page.wait_for_function(
+        "([sinceIdx, minAt]) => Date.now() >= minAt"
+        " && g_timer_proxy.sm.state === 'SET'"
+        " && g_timer_proxy.result !== null"
+        " && window.__serialFake.writes.slice(sinceIdx).some("
+        "w => w.cmd === 'om0')"
+        " && window.__serialFake.writes.slice(sinceIdx).some("
+        "w => w.cmd === 'rg')",
+        arg=[since_idx, min_at_ms],
+    )
+
+
+def _wait_for_running(page, since_idx: int, rg_count: int = 1) -> None:
+    page.wait_for_function(
+        "([sinceIdx, rgCount]) => g_timer_proxy.sm.state === 'RUNNING'"
+        " && g_timer_proxy.overdue_time > 0"
+        " && window.__serialFake.writes.slice(sinceIdx).filter("
+        "w => w.cmd === 'rg').length === rgCount",
+        arg=[since_idx, rg_count],
+    )
+
+
+def _sync_timer_sources() -> None:
+    """Keep copied JS under `ui/static/timer/` current when `timer/derbynet-timer`
+    is edited or mutated between runs (`timer_build.built()` checks existence only)."""
+    import fcntl
+    import tempfile
+    from pathlib import Path
+
+    with (Path(tempfile.gettempdir()) / "derbynet-timer-sync.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        timer_build.copy_sources()
+
+
+def _start_and_finish_heat_1(page, event, delay_s: int):
+    """Connect `/timer.php` to the stand-in Champ serial port, configure
+    `delay-reset-after-race`, race heat 1 to completion, and return
+    `(wolves_round, sent_messages, heat1_finish_ms, writes_after_heat1)`
+    once heat 2 is staged on the timer."""
+    _sync_timer_sources()
+    wolves = race_setup(event, groups=(("Wolves", 2),), lanes=2)["Wolves"]
+    scheduled(wolves, runs=1, race=True)
+
+    sent = []
+
+    def record_action(route):
+        sent.append(route.request.post_data)
+        route.continue_()
+
+    page.route("**/action.php", record_action)
+    page.add_init_script(_fake_champ_serial())
+    with page.expect_response(lambda r: _post_has(r, "message=FLAGS")):
+        page.goto("/timer.php")
+    page.wait_for_function(
+        "() => Boolean(window.g_timer_proxy && g_timer_proxy.sm"
+        " && window.g_host_poller && g_host_poller.identified"
+        " && g_timer_proxy.detected_lane_count === 2)"
+    )
+
+    timer.assign_flag(event, "delay-reset-after-race", str(delay_s))
+    page.wait_for_function(
+        "delayS => Flag.find('delay-reset-after-race').value === delayS",
+        arg=delay_s,
+    )
+
+    # Heat 1 starts after MASK_LANES and GATE_CLOSED debounce into SET.
+    page.wait_for_function(
+        "() => g_timer_proxy.sm.state === 'SET'"
+        " && g_timer_proxy.result !== null"
+        " && window.__serialFake.writes.some(w => w.cmd === 'rg')"
+    )
+    heat1_writes = page.evaluate("window.__serialFake.writes.length")
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, heat1_writes)
+    # Close the gate while RUNNING so heat 2's MARK -> SET begins at once.
+    page.evaluate("window.__serialFake.gateOpen = false")
+    _push_and_wait_finished(page, "A=3.001!\nB=3.002!\n")
+    page.wait_for_function(
+        "() => g_timer_proxy.lastFinishTime > 0 && g_timer_proxy.heat === 2"
+    )
+    assert _heat_times(wolves, 1) == [3.001, 3.002]
+    finish_at = page.evaluate("g_timer_proxy.lastFinishTime")
+    write_count = page.evaluate("window.__serialFake.writes.length")
+    return wolves, sent, finish_at, write_count
+
+
+def _non_poll_commands(writes: list[dict]) -> list[str]:
+    return [w["cmd"] for w in writes if w["cmd"] != "rs"]
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_fast_start_records_times_within_wait_with_no_reset(login, event):
+    """#878: with a 5 s `delay-reset-after-race` wait (`5000 - 2000 = 3000 ms`
+    slack for gate debounce), heat 2 starts and gets both lane times before
+    the 5 s wait ends, both times are recorded, and no reset goes to the
+    timer after the start."""
+    page = login("RaceCoordinator")
+    wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    page.wait_for_function("() => g_timer_proxy.sm.state === 'SET'")
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, after_heat1)
+    # one read: writes recorded up to heat 2's RACE_STARTED `rg` command.
+    start_writes = page.evaluate("window.__serialFake.writes.length")
+    # one read: verifies the injected times land before the 5 s wait ends.
+    assert page.evaluate("Date.now()") < finish_at + 5000
+    _push_and_wait_finished(page, "A=3.101!\nB=3.102!\n")
+    assert _heat_times(wolves, 2) == [3.101, 3.102]
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
+    # one read: all serial commands written since the prior heat finished.
+    writes = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", after_heat1
+    )
+    assert _non_poll_commands(writes) == ["rg"]
+    # one read: no reset command was sent after heat 2 started.
+    after_start = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", start_writes
+    )
+    assert _non_poll_commands(after_start) == []
+    assert any(
+        "message=FINISHED" in b and "lane1=3.101" in b and "lane2=3.102" in b
+        for b in sent
+    )
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_fast_start_records_times_after_wait_with_no_mid_race_reset(login, event):
+    """#878: with a 5 s `delay-reset-after-race` wait (`5000 - 2000 = 3000 ms`
+    slack for gate debounce), heat 2 starts within the wait and its times
+    arrive after the 5 s wait expires; both times are recorded with no reset
+    sent between start and times."""
+    page = login("RaceCoordinator")
+    wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    page.wait_for_function("() => g_timer_proxy.sm.state === 'SET'")
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, after_heat1)
+    # one read: writes recorded up to heat 2's RACE_STARTED `rg` command.
+    start_writes = page.evaluate("window.__serialFake.writes.length")
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
+    _push_and_wait_finished(page, "A=3.201!\nB=3.202!\n")
+    assert _heat_times(wolves, 2) == [3.201, 3.202]
+    # one read: all serial commands written since the prior heat finished.
+    writes = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", after_heat1
+    )
+    assert _non_poll_commands(writes) == ["rg"]
+    # one read: no reset command was sent between start and times.
+    after_start = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", start_writes
+    )
+    assert _non_poll_commands(after_start) == []
+    assert any(
+        "message=FINISHED" in b and "lane1=3.201" in b and "lane2=3.202" in b
+        for b in sent
+    )
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_heat_starting_after_wait_sends_reset_and_records_times(login, event):
+    """#878: with a 3 s `delay-reset-after-race` wait, keeping the gate closed
+    past the 3 s wait lets `MASK_LANES` run `om0` and `rg` before the gate
+    opens; opening the gate then sends `STARTED` and `rg`, and records
+    heat 2."""
+    page = login("RaceCoordinator")
+    wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 3)
+    _wait_for_mask_lanes(page, after_heat1, finish_at + 3000)
+    # one read: writes up through the delayed MASK_LANES reset.
+    prep_writes = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", after_heat1
+    )
+    assert _non_poll_commands(prep_writes) == ["om0", "rg"]
+    sent_before_start = len(sent)
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, after_heat1, rg_count=2)
+    _push_and_wait_finished(page, "A=3.301!\nB=3.302!\n")
+    assert _heat_times(wolves, 2) == [3.301, 3.302]
+    # one read: all serial commands written since the prior heat finished.
+    all_writes = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", after_heat1
+    )
+    assert _non_poll_commands(all_writes) == ["om0", "rg", "rg"]
+    assert any("message=STARTED" in b for b in sent[sent_before_start:])
+    assert any(
+        "message=FINISHED" in b and "lane1=3.301" in b and "lane2=3.302" in b
+        for b in sent[sent_before_start:]
+    )
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_times_without_start_during_wait_are_dropped_and_warned(login, event, tmp_path):
+    """#878: with a 5 s `delay-reset-after-race` wait and no `RACE_STARTED`,
+    lane times arriving inside the wait (`5000 - 4000 = 1000 ms` slack) are
+    dropped, `#messages` shows 1 warning, `g_logger` logs the drop, and
+    racing heat 2 after the wait records its times."""
+    RaceSettings.objects.filter(event=event).update(
+        logs_directory=str(tmp_path), timer_send_logs=True
+    )
+    page = login("RaceCoordinator")
+    wolves, sent, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    page.wait_for_function("() => window.g_logger && g_logger.do_logging")
+    sent_before_drop = len(sent)
+    # one read: confirms the dropped times land well inside the 5 s wait.
+    assert page.evaluate("Date.now()") < finish_at + 4000
+    with page.expect_response(lambda r: _post_has(r, "not ready")):
+        page.evaluate("window.__serialFake.push('A=3.401!\\nB=3.402!\\n')")
+
+    messages = page.locator("#messages p")
+    expect(messages).to_have_count(1)
+    expect(messages).to_contain_text("not ready")
+    expect(messages).to_contain_text("raced again")
+
+    log_read = timer.read_log(event, 0)
+    assert log_read.found
+    assert "not ready" in log_read.data
+    assert _heat_times(wolves, 2) == [None, None]
+    assert not any("message=FINISHED" in b for b in sent[sent_before_drop:])
+
+    # After the wait completes, the crew can race heat 2 cleanly.
+    _wait_for_mask_lanes(page, after_heat1, finish_at + 5000)
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, after_heat1, rg_count=2)
+    _push_and_wait_finished(page, "A=3.411!\nB=3.412!\n")
+    assert _heat_times(wolves, 2) == [3.411, 3.412]
+
+
+@pytest.mark.chromium_only(
+    reason=(
+        "Web Serial (navigator.serial), which /timer.php needs: WebKit has none and "
+        "goes to /timer/no-serial/ (D72), where PHP's page shows its no-Web-Serial "
+        "dialog (templates/timer.html:180-184)"
+    )
+)
+@pytest.mark.sizes("desktop", reason="the browser timer needs desktop Chrome or Edge")
+def test_abort_during_wait_clears_pending_reset_and_leaves_next_heat_clean(
+    login, event
+):
+    """#878: aborting during the 5 s `delay-reset-after-race` wait
+    (`5000 - 4500 = 500 ms` slack) cancels `MASK_LANES` so no delayed reset
+    runs past the 5 s wait, and re-staging heat 2 finishes cleanly."""
+    page = login("RaceCoordinator")
+    wolves, _, finish_at, after_heat1 = _start_and_finish_heat_1(page, event, 5)
+    # one read: confirms abort runs well inside the 5 s wait.
+    assert page.evaluate("Date.now()") < finish_at + 4500
+    assert heats.select_heat(event, now_racing=False) is None
+    page.wait_for_function(
+        "() => g_timer_proxy.sm.state === 'IDLE'"
+        " && g_timer_proxy.heat === 0"
+        " && g_timer_proxy.lastFinishTime === 0"
+    )
+    # An already-queued MASK_LANES or idle LANE_RESULT after abort is ignored.
+    page.evaluate("TimerEvent.sendImmediately('MASK_LANES', [3, 2])")
+    page.evaluate("window.__serialFake.push('A=3.999!\\n')")
+    page.wait_for_function("deadline => Date.now() >= deadline", arg=finish_at + 5500)
+    expect(page.locator("#messages p")).to_have_count(0)
+    # one read: no delayed reset ran after the abort.
+    writes_during_abort = page.evaluate(
+        "since => window.__serialFake.writes.slice(since)", after_heat1
+    )
+    assert _non_poll_commands(writes_during_abort) == []
+
+    # Re-staging heat 2 resets immediately and races cleanly.
+    # one read: baseline write count before re-staging heat 2.
+    before_restage = page.evaluate("window.__serialFake.writes.length")
+    assert heats.select_heat(event, round_id=wolves.pk, heat=2, now_racing=True) is None
+    page.wait_for_function("() => g_timer_proxy.heat === 2")
+    _wait_for_mask_lanes(page, before_restage)
+    page.evaluate("window.__serialFake.gateOpen = true")
+    _wait_for_running(page, before_restage, rg_count=2)
+    _push_and_wait_finished(page, "A=3.501!\nB=3.502!\n")
+    assert _heat_times(wolves, 2) == [3.501, 3.502]
