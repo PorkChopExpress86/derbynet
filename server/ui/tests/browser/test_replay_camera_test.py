@@ -1019,6 +1019,12 @@ def test_a_second_replay_during_the_first_plays_before_the_choice_opens_again(
 
 @pytest.mark.sizes("desktop", reason="the replay station is a laptop")
 def test_a_camera_chosen_during_the_replay_that_stopped_a_test_stands(login, event):
+    """A resolution chosen while a replay is playing stands after the
+    replay ends instead of restoring the camera test's setting. The 3
+    showings leave a slow test time to pick the resolution while the clip
+    still plays. The wait for ``setup`` is 180 s (60 s x 3 showings),
+    matching the 60 s per showing of the test above, so most of the wait
+    is slack."""
     RaceSettings.objects.filter(event=event).update(
         replay_num_showings=3, replay_rate=100, replay_skipback_ms=2000
     )
@@ -1032,7 +1038,7 @@ def test_a_camera_chosen_during_the_replay_that_stopped_a_test_stands(login, eve
     page.get_by_label("Resolution").select_option("1280x720")
     expect(stream_info(page)).to_have_text("1280x720, 30 fps")
     expect(page.locator("#replay")).to_have_attribute(
-        "data-replay-state", "setup", timeout=20000
+        "data-replay-state", "setup", timeout=180000
     )
     page.wait_for_timeout(1500)  # a stale restore would reopen 640x480 here
     expect(stream_info(page)).to_have_text("1280x720, 30 fps")
