@@ -250,10 +250,12 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
 
     The ring holds 1250 ms before RACE_STARTS is sent, the pre-roll and
     the poll's 250 ms. Playback runs until `g_last_clip.ring === null`,
-    failing if no frame is decoded for `DECODE_STALL_S` (30 s, over ten
-    times the longest decode gap seen under load in #915) or if more frames
-    are decoded than the encoder gave, with an outer limit of
-    `PLAYBACK_TIMEOUT_S` (300 s)."""
+    failing if no frame is decoded for `DECODE_STALL_S` (30 s:
+    `30 - 2.5 = 27.5 s` slack over the 2.5 s max decode gap seen under
+    load in #915) or if more frames are decoded than the encoder gave,
+    with an outer limit of `PLAYBACK_TIMEOUT_S` (300 s:
+    `300 - 103.8 = 196.2 s` slack over the 103.8 s forced slow playback
+    in #915)."""
     fast_replays(event)
     page = login("RaceCoordinator")
     page.add_init_script(RECORD_ENCODING)
@@ -332,9 +334,9 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
         state = page.evaluate(
             "({done: g_last_clip.ring === null, total: window.__decoded.total})"
         )
+        assert state["total"] <= len(chunks), (state, len(chunks))
         if state["done"]:
             break
-        assert state["total"] <= len(chunks), (state, len(chunks))
         last_total = state["total"]
     else:
         raise AssertionError(f"playback did not finish within {PLAYBACK_TIMEOUT_S} s")
@@ -343,6 +345,7 @@ def test_a_9999_ms_heat_replays_from_the_pre_roll_to_the_post_roll(login, event)
     # one read: the ring's constant
     ahead = page.evaluate("DECODE_AHEAD")
     assert decoded["total"] >= clip["frames"], decoded
+    assert decoded["total"] <= len(chunks), (decoded, len(chunks))
     assert decoded["most"] <= ahead, decoded
     assert decoded["open"] == 0, decoded
 
