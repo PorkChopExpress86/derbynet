@@ -292,14 +292,14 @@ def test_a_60_fps_camera_whose_track_says_infinity_keeps_60_fps(login, event):
     # one read: saved once the camera opened at 60 fps
     assert saved_choice(page)["frameRate"] == 60
 
-    # one read: the ring counts over its own 1.5 s
+    # one read: the ring counts over its own 3 s
     rate = page.evaluate(
         """async () => {
           const wait = (ms) => new Promise((r) => setTimeout(r, ms));
           await wait(500);
           const start = g_recorder.frames_captured();
           const t0 = performance.now();
-          await wait(1500);
+          await wait(3000);
           const seconds = (performance.now() - t0) / 1000;
           return (g_recorder.frames_captured() - start) / seconds;
         }"""
