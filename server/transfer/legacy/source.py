@@ -5,6 +5,7 @@ column names in lower case, as PHP reads them through `PDO::CASE_LOWER`.
 """
 
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -75,22 +76,53 @@ def read_source(path):
     return Source(path, "snapshot", tables, photos)
 
 
+def _file_stamp(file_path: Path):
+    """Size, modification time and inode of `file_path`, or None if absent.
+
+    `os.lstat` checks presence without following a link, so a dangling,
+    looping or unsearchable symlink still triggers `os.stat` and raises.
+    """
+    try:
+        os.lstat(file_path)
+    except FileNotFoundError:
+        return None
+    st = os.stat(file_path)
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
 def _read_sqlite(path):
     """Read a private copy of the database and its -wal and -journal files.
 
     Opening the source itself would write a -shm next to a WAL database, and
     fails in a read-only folder. Of a database that is a link, SQLite keeps
-    the two files beside the file it leads to (#872).
+    the two files beside the file it leads to (#872). Checking each file's
+    stamp before and after copying refuses a database that changed mid-copy
+    (#894).
     """
+    changed = (
+        f"{path} changed while it was being copied:"
+        " stop the PHP server and import again."
+    )
     with tempfile.TemporaryDirectory(prefix="derbynet-import-") as private:
         copy = Path(private) / "source.sqlite3"
         try:
             real = path.resolve(strict=True)
+            files = (
+                real,
+                real.with_name(real.name + "-wal"),
+                real.with_name(real.name + "-journal"),
+            )
+            before = {f: _file_stamp(f) for f in files}
             shutil.copyfile(real, copy)
-            for suffix in ("-wal", "-journal"):
-                side = real.with_name(real.name + suffix)
-                if side.exists():
-                    shutil.copyfile(side, copy.with_name(copy.name + suffix))
+            for suffix, side in zip(("-wal", "-journal"), files[1:], strict=True):
+                if before[side] is not None:
+                    try:
+                        shutil.copyfile(side, copy.with_name(copy.name + suffix))
+                    except FileNotFoundError:
+                        raise SourceError(changed) from None
+            after = {f: _file_stamp(f) for f in files}
+            if after != before:
+                raise SourceError(changed)
         except OSError as error:
             raise SourceError(f"cannot copy {path}: {error}") from None
         return _read_tables(path, real, copy)
