@@ -4,7 +4,7 @@
 # Django check runs with only docker, bash, git and gh on the host and each
 # test gets the outcome CI gets at the same head (D146).
 #
-# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [--network NET [--detach NAME]] [-p SPEC]... [-v HOST:PATH[:ro]]... [--label KEY=VALUE]... [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
+# Usage: server/tools/dev.sh [--pg] [--lock] [--gh] [--git-write] [--network NET [--detach NAME]] [--pid SPEC] [-p SPEC]... [-v HOST:PATH[:ro]]... [--label KEY=VALUE]... [-e VAR=VALUE]... [--] COMMAND [ARGUMENT ...]
 #
 #   cd server && tools/dev.sh uv run pytest -n auto
 #   cd server && tools/dev.sh --pg uv run pytest -n auto
@@ -94,7 +94,7 @@ die() {
 # The first gh with `gh auth status --json`, which --gh reads (its 2.81.0
 # release notes).
 GH_MIN=2.81.0
-PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=() JOIN= DETACH= PUBLISH=() BINDS=() LABELS=()
+PG_WANTED= LOCK_WANTED= GH_WANTED= GIT_MODE=:ro EXTRA=() JOIN= DETACH= PID_NS= PUBLISH=() BINDS=() LABELS=()
 # `takes OPTION VALUE`: VALUE is a word, not missing or the next option.
 takes() {
   [[ -n "${2:-}" && "$2" != -* ]] || die "$1 takes a value, not '${2:-}'"
@@ -107,6 +107,7 @@ while [ $# -gt 0 ]; do
     --git-write) GIT_MODE=; shift ;;
     --network) takes "$1" "${2:-}"; JOIN="$2"; shift 2 ;;
     --detach) takes "$1" "${2:-}"; DETACH="$2"; shift 2 ;;
+    --pid) takes "$1" "${2:-}"; PID_NS="$2"; shift 2 ;;
     -p) takes "$1" "${2:-}"; PUBLISH+=(-p "$2"); shift 2 ;;
     -v)
       [[ "${2:-}" =~ ^/[^:]*:/[^:]*(:ro)?$ ]] ||
@@ -322,6 +323,7 @@ fi
 if [ -n "$DETACH" ]; then
   # No --rm: the volumes are named (D115), and the image declares no VOLUME.
   docker run -d --init --cidfile "$CIDFILE" --name "$NAME" --network "$NETWORK" \
+    ${PID_NS:+--pid "$PID_NS"} \
     --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${BINDS[@]}" "${ENV[@]}" "${EXTRA[@]}" -w "$WORKDIR" \
     "$IMAGE" "$@" >/dev/null || die "docker could not start $NAME"
   STARTED=1
@@ -333,6 +335,7 @@ if [ -t 0 ] && [ -t 1 ]; then TTY=(-t); fi
 # In the background, so a signal reaches the traps at once; `<&0` keeps
 # this script's stdin, which bash gives a background command as /dev/null.
 docker run --rm -i "${TTY[@]}" --init --name "$NAME" --network "$NETWORK" \
+  ${PID_NS:+--pid "$PID_NS"} \
   --shm-size=2g "${LABELS[@]}" "${PUBLISH[@]}" "${MOUNTS[@]}" "${BINDS[@]}" "${ENV[@]}" "${EXTRA[@]}" \
   -w "$WORKDIR" \
   "$IMAGE" "$@" <&0 &

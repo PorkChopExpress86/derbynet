@@ -253,7 +253,7 @@ http {
 
     log_format derbynet '\$remote_addr - \$remote_user [\$time_local] "\$request" '
                         '\$status \$body_bytes_sent "\$http_referer" '
-                        '"\$http_user_agent" \$request_time';
+                        '"\$http_user_agent" \$request_time \$msec';
     access_log /dev/stdout derbynet;
 
     client_max_body_size $MAX_UPLOAD_SIZE;
