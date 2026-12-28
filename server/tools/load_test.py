@@ -459,6 +459,14 @@ SERVER_LABELS = {
     "rss_start_mb": "RSS at start, MB",
     "rss_max_mb": "RSS peak, MB",
     "rss_end_mb": "RSS at end, MB",
+    "events_processes": "Events gunicorn processes",
+    "events_rss_start_mb": "Events gunicorn RSS at start, MB",
+    "events_rss_max_mb": "Events gunicorn RSS peak, MB",
+    "events_rss_end_mb": "Events gunicorn RSS at end, MB",
+    "without_events_processes": "Processes without events gunicorn",
+    "without_events_rss_start_mb": "RSS without events gunicorn at start, MB",
+    "without_events_rss_max_mb": "RSS without events gunicorn peak, MB",
+    "without_events_rss_end_mb": "RSS without events gunicorn at end, MB",
     "host_cpu_mean_pct": "Host CPU, mean % of all cores",
     "host_cpu_max_pct": "Host CPU, highest 1 s % of all cores",
     "error": "Error",
@@ -575,15 +583,40 @@ class ProcUsage:
     processes: int
 
 
-def read_proc_tree(
+@dataclass(frozen=True)
+class SplitProcUsage:
+    """A process tree split between the `/events` gunicorn (identified by
+    `gthread` and `events.sock` on its command line, plus its descendants)
+    and everything else (#830)."""
+
+    total: ProcUsage
+    events: ProcUsage
+    without_events: ProcUsage
+
+
+def _is_events_gunicorn(entry: Path) -> bool:
+    try:
+        cmdline = (
+            (entry / "cmdline")
+            .read_bytes()
+            .replace(b"\x00", b" ")
+            .decode("utf-8", "replace")
+        )
+    except OSError:
+        return False
+    return "gthread" in cmdline and "events.sock" in cmdline
+
+
+def read_proc_tree_split(
     pid: int, root: Path = Path("/proc"), ticks: int | None = None
-) -> ProcUsage | None:
-    """The CPU time and resident memory of `pid` and all its descendants
-    (gunicorn's workers), or None when `pid` is gone."""
+) -> SplitProcUsage | None:
+    """The CPU time and resident memory of `pid` and all its descendants,
+    split into the events gunicorn subtree and the remainder (#830)."""
     if ticks is None:
         ticks = os.sysconf("SC_CLK_TCK")
     parents: dict[int, int] = {}
     cpu: dict[int, int] = {}
+    events_roots: list[int] = []
     for entry in root.iterdir() if root.is_dir() else ():
         if not entry.name.isdigit():
             continue
@@ -592,8 +625,11 @@ def read_proc_tree(
         except OSError:
             continue
         fields = stat.rsplit(")", 1)[1].split()
-        parents[int(entry.name)] = int(fields[1])
-        cpu[int(entry.name)] = int(fields[11]) + int(fields[12])
+        member = int(entry.name)
+        parents[member] = int(fields[1])
+        cpu[member] = int(fields[11]) + int(fields[12])
+        if _is_events_gunicorn(entry):
+            events_roots.append(member)
     if pid not in cpu:
         return None
     tree, frontier = {pid}, [pid]
@@ -603,16 +639,42 @@ def read_proc_tree(
             if ppid == parent and child not in tree:
                 tree.add(child)
                 frontier.append(child)
-    rss = 0
-    for member in tree:
-        try:
-            status = (root / str(member) / "status").read_text()
-        except OSError:
-            continue
-        match = re.search(r"^VmRSS:\s*(\d+)\s*kB", status, re.MULTILINE)
-        if match:
-            rss += int(match.group(1)) * 1024
-    return ProcUsage(sum(cpu[m] for m in tree) / ticks, rss, len(tree))
+    events_tree: set[int] = set()
+    frontier = [member for member in events_roots if member in tree]
+    events_tree.update(frontier)
+    while frontier:
+        parent = frontier.pop()
+        for child, ppid in parents.items():
+            if ppid == parent and child in tree and child not in events_tree:
+                events_tree.add(child)
+                frontier.append(child)
+
+    def _sum(members: set[int]) -> ProcUsage:
+        rss = 0
+        for member in members:
+            try:
+                status = (root / str(member) / "status").read_text()
+            except OSError:
+                continue
+            match = re.search(r"^VmRSS:\s*(\d+)\s*kB", status, re.MULTILINE)
+            if match:
+                rss += int(match.group(1)) * 1024
+        return ProcUsage(sum(cpu[m] for m in members) / ticks, rss, len(members))
+
+    return SplitProcUsage(
+        total=_sum(tree),
+        events=_sum(events_tree),
+        without_events=_sum(tree - events_tree),
+    )
+
+
+def read_proc_tree(
+    pid: int, root: Path = Path("/proc"), ticks: int | None = None
+) -> ProcUsage | None:
+    """The CPU time and resident memory of `pid` and all its descendants
+    (gunicorn's workers), or None when `pid` is gone."""
+    split = read_proc_tree_split(pid, root=root, ticks=ticks)
+    return None if split is None else split.total
 
 
 def cpu_percent(before: ProcUsage, after: ProcUsage, seconds: float) -> float:
@@ -638,11 +700,11 @@ class ProcSampler(threading.Thread):
     def __init__(self, pid: int, stop: threading.Event):
         super().__init__(daemon=True, name="proc-sampler")
         self.pid, self.stop = pid, stop
-        self.samples: list[tuple[float, ProcUsage]] = []
+        self.samples: list[tuple[float, SplitProcUsage]] = []
         self.host: list[tuple[float, float]] = []
 
     def sample(self) -> None:
-        usage = read_proc_tree(self.pid)
+        usage = read_proc_tree_split(self.pid)
         if usage is not None:
             self.samples.append((time.monotonic(), usage))
         host = _host_cpu()
@@ -658,9 +720,10 @@ class ProcSampler(threading.Thread):
         self.sample()
         if len(self.samples) < 2:
             return {"pid": self.pid, "error": "no samples; is the process running?"}
-        (t0, first), (t1, last) = self.samples[0], self.samples[-1]
+        (t0, first_split), (t1, last_split) = self.samples[0], self.samples[-1]
+        first, last = first_split.total, last_split.total
         steps = [
-            cpu_percent(a, b, tb - ta)
+            cpu_percent(a.total, b.total, tb - ta)
             for (ta, a), (tb, b) in zip(self.samples, self.samples[1:], strict=False)
         ]
         mb = 1024 * 1024
@@ -670,8 +733,26 @@ class ProcSampler(threading.Thread):
             "cpu_mean_pct": round(cpu_percent(first, last, t1 - t0), 1),
             "cpu_max_pct": round(max(steps), 1),
             "rss_start_mb": round(first.rss_bytes / mb, 1),
-            "rss_max_mb": round(max(u.rss_bytes for _, u in self.samples) / mb, 1),
+            "rss_max_mb": round(
+                max(u.total.rss_bytes for _, u in self.samples) / mb, 1
+            ),
             "rss_end_mb": round(last.rss_bytes / mb, 1),
+            "events_processes": last_split.events.processes,
+            "events_rss_start_mb": round(first_split.events.rss_bytes / mb, 1),
+            "events_rss_max_mb": round(
+                max(u.events.rss_bytes for _, u in self.samples) / mb, 1
+            ),
+            "events_rss_end_mb": round(last_split.events.rss_bytes / mb, 1),
+            "without_events_processes": last_split.without_events.processes,
+            "without_events_rss_start_mb": round(
+                first_split.without_events.rss_bytes / mb, 1
+            ),
+            "without_events_rss_max_mb": round(
+                max(u.without_events.rss_bytes for _, u in self.samples) / mb, 1
+            ),
+            "without_events_rss_end_mb": round(
+                last_split.without_events.rss_bytes / mb, 1
+            ),
         }
         if len(self.host) >= 2:
             host_steps = [
@@ -911,6 +992,230 @@ class DashboardPoller:
 
     def tick(self) -> None:
         self.session.request("poll.kiosk.all", "GET", {"query": "poll.kiosk.all"})
+
+
+# `STRETCH_MS = 15000` and `SILENT_MS = 15000` in
+# `server/ui/static/ui/kiosk.js` (#829).
+PUSH_STRETCH_SECONDS = 15.0
+PUSH_SILENT_SECONDS = 15.0
+
+
+class StreamTracker:
+    """Counts open `/events` streams across all push kiosks (#830)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.open_now = 0
+        self.open_peak = 0
+        self.connects = 0
+        self.drops = 0
+
+    def opened(self) -> None:
+        with self._lock:
+            self.open_now += 1
+            self.connects += 1
+            self.open_peak = max(self.open_peak, self.open_now)
+
+    def closed(self, was_open: bool) -> None:
+        with self._lock:
+            if was_open:
+                self.open_now = max(0, self.open_now - 1)
+                self.drops += 1
+
+    def snapshot(self, mode: str) -> dict:
+        with self._lock:
+            return {
+                "mode": mode,
+                "open_peak": self.open_peak,
+                "open_end": self.open_now,
+                "connects": self.connects,
+                "drops": self.drops,
+            }
+
+
+class EventStreamClient(threading.Thread):
+    """One kiosk's `/events` SSE listener, using only the standard library
+    (`http.client`). Mirrors `server/ui/static/ui/kiosk.js` (#820, #829, #830)."""
+
+    def __init__(
+        self,
+        base_url: str,
+        stop: threading.Event,
+        *,
+        on_kiosk: Callable[[], None] | None = None,
+        on_race: Callable[[], None] | None = None,
+        on_state: Callable[[bool], None] | None = None,
+        tracker: StreamTracker | None = None,
+        silent_seconds: float = PUSH_SILENT_SECONDS,
+        reconnect_delay: float = 0.5,
+    ):
+        super().__init__(daemon=True, name="event-stream")
+        parts = urlsplit(base_url)
+        if parts.scheme != "http":
+            raise SetupError(f"only http:// URLs are supported, not {base_url}")
+        self.host = parts.hostname or "127.0.0.1"
+        self.port = parts.port or 80
+        self.path = parts.path.rstrip("/") + "/events?topics=kiosk,race"
+        self.stop = stop
+        self.on_kiosk = on_kiosk
+        self.on_race = on_race
+        self.on_state = on_state
+        self.tracker = tracker
+        self.silent_seconds = silent_seconds
+        self.reconnect_delay = reconnect_delay
+        self._conn_lock = threading.Lock()
+        self._conn: http.client.HTTPConnection | None = None
+
+    def close(self) -> None:
+        with self._conn_lock:
+            conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                if conn.sock is not None:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _dispatch(self, event_name: str) -> None:
+        if event_name == "kiosk" and self.on_kiosk is not None:
+            self.on_kiosk()
+        elif event_name == "race" and self.on_race is not None:
+            self.on_race()
+
+    def _read_stream(self) -> None:
+        conn = http.client.HTTPConnection(
+            self.host, self.port, timeout=self.silent_seconds
+        )
+        with self._conn_lock:
+            if self.stop.is_set():
+                conn.close()
+                return
+            self._conn = conn
+        is_open = False
+        try:
+            conn.request(
+                "GET",
+                self.path,
+                headers={"Accept": "text/event-stream", "Cache-Control": "no-cache"},
+            )
+            resp = conn.getresponse()
+            if resp.status != 200:
+                resp.read()
+                return
+            is_open = True
+            if self.tracker is not None:
+                self.tracker.opened()
+            if self.on_state is not None:
+                self.on_state(True)
+
+            event_name = "message"
+            has_data = False
+            while not self.stop.is_set():
+                raw = resp.fp.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if not line:
+                    if has_data:
+                        self._dispatch(event_name)
+                    event_name = "message"
+                    has_data = False
+                elif line.startswith(":"):
+                    continue
+                elif line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    has_data = True
+        except OSError, http.client.HTTPException, TimeoutError:
+            pass
+        finally:
+            if is_open:
+                if self.tracker is not None:
+                    self.tracker.closed(True)
+                if self.on_state is not None:
+                    self.on_state(False)
+            self.close()
+
+    def run(self) -> None:
+        while not self.stop.is_set():
+            self._read_stream()
+            if self.stop.wait(self.reconnect_delay):
+                break
+
+
+class PushNowRacingRunner:
+    """Runs `NowRacingPoller` under push mode (#830): polls at
+    `stretch_seconds` (15 s) while the `/events` stream is open, falls back
+    to `base_seconds` (0.5 s) when it drops, and polls at once (coalescing
+    in-flight polls via `again`) on a `race` notice."""
+
+    def __init__(
+        self,
+        actor: NowRacingPoller,
+        clock: Callable[[], float],
+        stop: threading.Event,
+        *,
+        base_seconds: float = 0.5,
+        stretch_seconds: float = PUSH_STRETCH_SECONDS,
+    ):
+        self.actor = actor
+        self.clock = clock
+        self.stop = stop
+        self.base_seconds = base_seconds
+        self.stretch_seconds = stretch_seconds
+        self._cond = threading.Condition()
+        self._stream_open = False
+        self._busy = False
+        self._again = False
+        self._wake_now = False
+        self._due = 0.0
+
+    def set_stream_open(self, is_open: bool) -> None:
+        with self._cond:
+            changed = self._stream_open != is_open
+            self._stream_open = is_open
+            if not is_open:
+                self._due = min(self._due, self.clock() + self.base_seconds)
+            if changed:
+                self._cond.notify_all()
+
+    def notify_race(self) -> None:
+        with self._cond:
+            if self._busy:
+                self._again = True
+            else:
+                self._wake_now = True
+            self._cond.notify_all()
+
+    def run(self, first_at: float, deadline: float) -> None:
+        initial_wait = max(0.0, first_at - self.clock())
+        if self.stop.wait(initial_wait):
+            return
+        while not self.stop.is_set() and self.clock() < deadline:
+            with self._cond:
+                self._busy = True
+                self._wake_now = False
+            _tick(self.actor)
+            with self._cond:
+                self._busy = False
+                if self._again:
+                    self._again = False
+                    continue
+                delay = self.stretch_seconds if self._stream_open else self.base_seconds
+                self._due = self.clock() + delay
+            while not self.stop.is_set() and self.clock() < deadline:
+                with self._cond:
+                    if self._wake_now:
+                        self._wake_now = False
+                        break
+                    remaining = self._due - self.clock()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(timeout=min(remaining, 0.25))
 
 
 # ----- the timer ---------------------------------------------------------------
@@ -1332,11 +1637,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     add("--seed", type=int, default=37)
     add("--server", default="", help="how the server runs, for the report")
     add("--note", default="", help="a line for the report")
+    add(
+        "--push",
+        action="store_true",
+        help="open /events on each kiosk and stretch content polls (#830)",
+    )
+    add(
+        "--ready-file",
+        type=Path,
+        help="write a marker file once --setup completes",
+    )
     return parser.parse_args(argv)
 
 
-def client_types(kiosks: int) -> list[ClientType]:
+def client_types(kiosks: int, push: bool = False) -> list[ClientType]:
     """Every client of the run, each rate defined here once."""
+    now_racing_pacer = After(PUSH_STRETCH_SECONDS) if push else After(0.5)
     return [
         ClientType(
             "kiosk poll.kiosk",
@@ -1349,7 +1665,7 @@ def client_types(kiosks: int) -> list[ClientType]:
         ClientType(
             "kiosk now-racing poll",
             kiosks,
-            After(0.5),
+            now_racing_pacer,
             "poll",
             browser="kiosk",
             start=(1.0, 1.5),
@@ -1381,6 +1697,9 @@ def run(args: argparse.Namespace, stop: threading.Event) -> dict:
     if args.setup:
         director.setup(args.racers, args.groups, args.lanes, addresses)
     director.start()
+    if args.ready_file:
+        args.ready_file.parent.mkdir(parents=True, exist_ok=True)
+        args.ready_file.write_text("ready\n")
 
     sim = TimerSim(
         args.lanes, random.Random(args.seed + 1), stage_seconds=args.stage_seconds
@@ -1395,7 +1714,9 @@ def run(args: argparse.Namespace, stop: threading.Event) -> dict:
     }
     browsers: dict[tuple[str, int], HttpSession] = {}
     actors = []
-    clients = client_types(args.kiosks)
+    clients = client_types(args.kiosks, push=args.push)
+    kiosk_pollers: list[KioskPoller] = []
+    now_racing_actors: list[NowRacingPoller] = []
     for client in clients:
         for i in range(client.instances):
             if client.browser is not None and (client.browser, i) in browsers:
@@ -1407,6 +1728,10 @@ def run(args: argparse.Namespace, stop: threading.Event) -> dict:
                 if client.browser is not None:
                     browsers[(client.browser, i)] = session
             actor = builders[client.endpoint](session, i)
+            if client.endpoint == "poll.kiosk":
+                kiosk_pollers.append(actor)
+            elif client.endpoint == "poll":
+                now_racing_actors.append(actor)
             actors.append((client, actor, rng.uniform(*client.start)))
 
     sampler = ProcSampler(args.pid, stop) if args.pid else None
@@ -1418,32 +1743,66 @@ def run(args: argparse.Namespace, stop: threading.Event) -> dict:
     )
     start = clock()
     deadline = start + args.duration
-    threads = [
-        threading.Thread(
-            target=run_actor,
-            args=(actor, client.pacer, start + offset, clock, stop.wait, deadline),
-            kwargs={
-                "spawn": pool.submit,
-                "lag": lambda seconds, name=client.name: stats.record_lag(
-                    name, seconds
-                ),
-            },
-            daemon=True,
-            name=type(actor).__name__,
-        )
-        for client, actor, offset in actors
-    ]
+
+    stream_tracker = StreamTracker()
+    stream_clients: list[EventStreamClient] = []
+    push_runners: dict[int, PushNowRacingRunner] = {}
+    if args.push:
+        for idx, nr_actor in enumerate(now_racing_actors):
+            runner = PushNowRacingRunner(nr_actor, clock, stop)
+            push_runners[id(nr_actor)] = runner
+            kiosk_actor = kiosk_pollers[idx]
+            stream_client = EventStreamClient(
+                args.url,
+                stop,
+                on_kiosk=lambda a=kiosk_actor: pool.submit(_tick, a),
+                on_race=runner.notify_race,
+                on_state=runner.set_stream_open,
+                tracker=stream_tracker,
+            )
+            stream_clients.append(stream_client)
+            stream_client.start()
+
+    threads = []
+    for client, actor, offset in actors:
+        if args.push and id(actor) in push_runners:
+            runner = push_runners[id(actor)]
+            thread = threading.Thread(
+                target=runner.run,
+                args=(start + offset, deadline),
+                daemon=True,
+                name="PushNowRacingRunner",
+            )
+        else:
+            thread = threading.Thread(
+                target=run_actor,
+                args=(actor, client.pacer, start + offset, clock, stop.wait, deadline),
+                kwargs={
+                    "spawn": pool.submit,
+                    "lag": lambda seconds, name=client.name: stats.record_lag(
+                        name, seconds
+                    ),
+                },
+                daemon=True,
+                name=type(actor).__name__,
+            )
+        threads.append(thread)
     for thread in threads:
         thread.start()
     while any(t.is_alive() for t in threads) and not stop.wait(0.2):
         pass
     elapsed = min(clock(), deadline) - start
     stop.set()
+    for sc in stream_clients:
+        sc.close()
     for thread in threads:
         thread.join(timeout=35)
+    for sc in stream_clients:
+        sc.join(timeout=5)
     pool.shutdown(wait=True, cancel_futures=True)
 
     report = summarize(stats, elapsed, clients)
+    report["streams"] = stream_tracker.snapshot("push" if args.push else "polling")
     report["timer"] = {
         "finished_sent": sim.finished_sent,
         "finished_ok": sim.finished_ok,

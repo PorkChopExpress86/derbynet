@@ -880,3 +880,180 @@ def test_command_samples_the_server_process(stub, tmp_path):
     server = json.loads(out.read_text())["server"]
     assert server["pid"] == os.getpid()
     assert server["rss_max_mb"] > 0
+
+
+def _write_fake_proc(
+    root: Path, pid: int, ppid: int, rss_kb: int, cmdline: str
+) -> None:
+    proc = root / str(pid)
+    proc.mkdir(parents=True, exist_ok=True)
+    # 52 fields total after `(comm)`; index 1 is ppid, 11 is utime, 12 is stime.
+    after_comm = ["S", str(ppid)] + ["0"] * 9 + ["10", "5"] + ["0"] * 10
+    (proc / "stat").write_text(f"{pid} (proc) " + " ".join(after_comm) + "\n")
+    (proc / "status").write_text(f"Name:\tproc\nVmRSS:\t{rss_kb} kB\n")
+    (proc / "cmdline").write_bytes(cmdline.replace(" ", "\x00").encode("utf-8"))
+
+
+def test_read_proc_tree_split_excludes_events_gunicorn_and_worker(tmp_path):
+    _write_fake_proc(tmp_path, 1, 0, 1000, "/bin/bash entrypoint.sh")
+    _write_fake_proc(tmp_path, 10, 1, 5000, "nginx: master process")
+    _write_fake_proc(
+        tmp_path,
+        20,
+        1,
+        20000,
+        "gunicorn derbynet.proxied_wsgi:application"
+        " --bind unix:/run/derbynet/gunicorn.sock --workers 4",
+    )
+    _write_fake_proc(tmp_path, 21, 20, 40000, "gunicorn: worker [derbynet]")
+    _write_fake_proc(
+        tmp_path,
+        30,
+        1,
+        30000,
+        "gunicorn derbynet.proxied_wsgi:application"
+        " --bind unix:/run/derbynet/events.sock --worker-class gthread --workers 1",
+    )
+    _write_fake_proc(tmp_path, 31, 30, 50000, "gunicorn: worker [events]")
+    # Unrelated process outside pid 1's tree.
+    _write_fake_proc(tmp_path, 99, 0, 99999, "unrelated")
+
+    split = lt.read_proc_tree_split(1, root=tmp_path, ticks=100)
+    assert split is not None
+    assert split.total.processes == 6
+    assert split.events.processes == 2
+    assert split.without_events.processes == 4
+    assert split.events.rss_bytes == (30000 + 50000) * 1024
+    assert split.without_events.rss_bytes == (1000 + 5000 + 20000 + 40000) * 1024
+    assert split.total.rss_bytes == (
+        split.events.rss_bytes + split.without_events.rss_bytes
+    )
+
+
+def test_push_client_polls_on_notice_stretches_and_falls_back_on_drop():
+    state = {
+        "poll_times": [],
+        "kiosk_times": [],
+        "send_race": threading.Event(),
+        "send_kiosk": threading.Event(),
+        "drop_stream": threading.Event(),
+        "stream_connected": threading.Event(),
+    }
+
+    class FakeSSEHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path.startswith("/events"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(b"event: alive\ndata: alive\n\n")
+                self.wfile.flush()
+                state["stream_connected"].set()
+                for _ in range(100):
+                    if state["drop_stream"].is_set():
+                        self.close_connection = True
+                        return
+                    if state["send_race"].is_set():
+                        state["send_race"].clear()
+                        self.wfile.write(b"event: race\ndata: 2\n\n")
+                        self.wfile.flush()
+                    if state["send_kiosk"].is_set():
+                        state["send_kiosk"].clear()
+                        self.wfile.write(b"event: kiosk\ndata: 2\n\n")
+                        self.wfile.flush()
+                    time.sleep(0.02)
+                return
+            if "query=poll.kiosk" in self.path:
+                state["kiosk_times"].append(time.monotonic())
+                body = b'{"kiosk-setting": {"name": "Main"}}'
+            elif "query=poll" in self.path:
+                state["poll_times"].append(time.monotonic())
+                body = b'{"current-heat": {"roundid": 1, "heat": 1}}'
+            else:
+                body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSSEHandler)
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+
+    stop = threading.Event()
+    stats = lt.Stats()
+    session = lt.HttpSession(url, stats)
+    kiosk_poller = lt.KioskPoller(session, "k1")
+    nr_poller = lt.NowRacingPoller(session, 200)
+    runner = lt.PushNowRacingRunner(
+        nr_poller,
+        time.monotonic,
+        stop,
+        base_seconds=0.1,
+        stretch_seconds=2.0,
+    )
+    tracker = lt.StreamTracker()
+    client = lt.EventStreamClient(
+        url,
+        stop,
+        on_kiosk=kiosk_poller.tick,
+        on_race=runner.notify_race,
+        on_state=runner.set_stream_open,
+        tracker=tracker,
+        silent_seconds=2.0,
+        reconnect_delay=5.0,
+    )
+    try:
+        client.start()
+        assert state["stream_connected"].wait(timeout=3.0)
+        t_thread = threading.Thread(
+            target=runner.run,
+            args=(time.monotonic(), time.monotonic() + 10.0),
+            daemon=True,
+        )
+        t_thread.start()
+
+        # Wait for the initial poll, then confirm stretched interval stays quiet.
+        for _ in range(30):
+            if state["poll_times"]:
+                break
+            time.sleep(0.02)
+        assert len(state["poll_times"]) == 1
+        time.sleep(0.35)
+        assert len(state["poll_times"]) == 1
+
+        # A race notice triggers an immediate poll without waiting 2.0 s.
+        state["send_race"].set()
+        for _ in range(40):
+            if len(state["poll_times"]) >= 2:
+                break
+            time.sleep(0.02)
+        assert len(state["poll_times"]) >= 2
+
+        # A kiosk notice triggers poll.kiosk immediately.
+        state["send_kiosk"].set()
+        for _ in range(40):
+            if state["kiosk_times"]:
+                break
+            time.sleep(0.02)
+        assert len(state["kiosk_times"]) >= 1
+
+        # Dropping the stream falls back to base_seconds (0.1 s).
+        before_drop = len(state["poll_times"])
+        state["drop_stream"].set()
+        time.sleep(0.45)
+        assert len(state["poll_times"]) >= before_drop + 2
+    finally:
+        stop.set()
+        client.close()
+        client.join(timeout=3)
+        server.shutdown()
+        server.server_close()

@@ -136,3 +136,15 @@ Browser and version:
 Pages that differ:
 Tickets for failures:
 ```
+
+## Polling vs. push on the Docker image (#56, #830)
+
+Run on the race-day desktop after the steps above (requires only `docker`, `bash`, and `git`):
+
+```bash
+server/tools/push-report.sh 15
+```
+
+1. **Wait for the push leg prompt.** The command runs 15 minutes of polling first, then prints `PUSH RUN STARTING (15 min): open on any kiosk laptop now:` with a `http://<host-ip>:<port>/kiosk.php?address=laptop-1` address.
+2. **Open the kiosk laptop.** Once that line prints, open the printed address on the kiosk laptop in Chrome or Chromium. Confirm in DevTools Network (or EventStream) that `/events` stays open (`200`, `text/event-stream`) across scene switches — this satisfies #56's `EventSource` browser check.
+3. **Paste the report on #56.** When the command finishes, paste `server/var/push-report-<time>/push-report.md` into a comment on #56, along with the laptop browser and version.

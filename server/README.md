@@ -423,6 +423,18 @@ server/tools/load-run.sh 30
 
 It runs for 30 minutes at the #37 thresholds, p95 300 ms and p99 1 s. It writes `server/var/load-report-<time>/load-report.md`, ready to paste into #37, with `load-report.json` and gunicorn's log next to it. A second argument sets the report folder. The first run downloads gunicorn. The load script runs on the same machine as the server, as the report notes, so its CPU counts in the host CPU row.
 
+### Polling vs. push comparison (#56, #830)
+
+`tools/load_test.py --push` opens a `/events` SSE stream for each simulated kiosk (`kiosk.js`, #820, #829). While a stream is open, `now-racing` content polls stretch to 15 s (`PUSH_STRETCH_SECONDS`) and fire immediately on a `race` notice; `kiosk` notices trigger `poll.kiosk` immediately in addition to the 5 s interval. If the stream drops or stays silent past 15 s, the kiosk falls back to 0.5 s polling until `/events` reconnects.
+
+`server/tools/push-report.sh` compares polling and push on the production Docker image (`server/docker/Dockerfile`), requiring only `docker`, `bash`, and `git` on the host:
+
+```sh
+server/tools/push-report.sh 15
+```
+
+It builds (or takes `--image TAG`), runs polling and then push for `MINUTES` (15 by default) on separate fresh volumes prefixed by `DERBYNET_TEST_PREFIX` (or `pushrep-$$`, never plain `derbynet`), drives three Playwright kiosks (`Main`, `Aux1`, `Aux2`) through alternating `scene.apply` switches, prints a reachable `kiosk.php?address=laptop-1` URL when the push leg starts, and writes `server/var/push-report-<time>/push-report.md`. The report splits the `/events` gunicorn process and its worker out of the polling memory total, reports `Requests/s` and `kiosk.php` scene-switch delays from nginx's `$msec` log, and exits non-zero if any push switch exceeds 1 s or is missed, if `database is locked` occurs, or if any timer `FINISHED` is dropped.
+
 ## Legacy handlers
 
 A handler lives in `legacy_api/handlers/` and registers under its exact PHP name with `@action(...)` or `@query(...)` from `legacy_api/registry.py`. Each declares its `permission`, a `Perm` from `accounts/permissions.py` or an `Access` value. The dispatcher checks it against the session's `role` and `permissions` keys before the handler runs. A handler resolves every id from a request with `ctx.resolve(Model, raw_id)`, which finds rows of the active event only, and writes through services, never the ORM. Each new endpoint adds a request to `LEAK_REQUESTS` in `legacy_api/tests/test_event_leak.py`. An endpoint whose reply differs from PHP's on purpose lists each difference in its `divergences`, as `<id>: <what>`, where the id is a row of #64, an owner decision or a quirk of #20.
